@@ -1,0 +1,224 @@
+package com.joinercode.android.store
+
+import com.joinercode.android.protocol.Account
+import com.joinercode.android.protocol.Attention
+import com.joinercode.android.protocol.BuildHostState
+import com.joinercode.android.protocol.RemoteJob
+import com.joinercode.android.protocol.Command
+import com.joinercode.android.protocol.CommandEnvelope
+import com.joinercode.android.protocol.HarnessInfo
+import com.joinercode.android.protocol.HostInfo
+import com.joinercode.android.protocol.JoinerWire
+import com.joinercode.android.protocol.MessageDelivery
+import com.joinercode.android.protocol.TurnMarker
+import com.joinercode.android.protocol.Project
+import com.joinercode.android.protocol.Proposal
+import com.joinercode.android.protocol.ServerEvent
+import com.joinercode.android.protocol.Session
+import com.joinercode.android.protocol.Subagent
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.json.JsonObject
+
+/** Everything the screens list, replaced as a whole on each change (cheap: lists of small values). */
+data class StoreState(
+    val projects: List<Project> = emptyList(),
+    val accounts: List<Account> = emptyList(),
+    val sessions: List<Session> = emptyList(),
+    val attention: List<Attention> = emptyList(),
+    val harnesses: List<HarnessInfo> = emptyList(),
+    val proposals: List<Proposal> = emptyList(),
+    val subagents: Map<String, List<Subagent>> = emptyMap(),
+    /** Bumps per session each time its readable turns change; feeds refetch when theirs moves. */
+    val turnsRevision: Map<String, Int> = emptyMap(),
+    /** Keyed "sessionID/subagentID". */
+    val subagentTurnsRevision: Map<String, Int> = emptyMap(),
+    val hasSnapshot: Boolean = false,
+    /** What the computer said it is, from the last snapshot. */
+    val host: HostInfo? = null,
+    /** Message deliveries by id: still sending, or settled lately. */
+    val deliveries: Map<String, MessageDelivery> = emptyMap(),
+    /** Turn starts and ends per session as they arrive (not in the snapshot), newest last, at most 200. */
+    val turnMarkers: Map<String, List<TurnMarker>> = emptyMap(),
+    /** The computer's build computers. Null: it sent none (no remote builds there, or an older computer). */
+    val buildHosts: List<BuildHostState>? = null,
+    /** Recent remote jobs, newest first. */
+    val remoteJobs: List<RemoteJob> = emptyList(),
+) {
+    fun remoteJob(id: String?) = id?.let { j -> remoteJobs.firstOrNull { it.id == j } }
+
+    fun session(id: String) = sessions.firstOrNull { it.id == id }
+    fun project(id: String) = projects.firstOrNull { it.id == id }
+    fun harness(id: String) = harnesses.firstOrNull { it.id == id }
+    fun account(id: String?) = id?.let { a -> accounts.firstOrNull { it.id == a } }
+    fun attentionFor(sessionID: String) = attention.firstOrNull { it.sessionID == sessionID }
+    /** The permissions and questions a session waits on, oldest first. Subagents can ask in parallel. */
+    fun requestsFor(sessionID: String) = attention.filter { it.sessionID == sessionID && it.asksOwner }.sortedBy { it.createdAt }
+    fun sessionsIn(projectID: String) = sessions.filter { it.projectID == projectID }.sortedBy { it.startedAt }
+
+    /** Permission and question items with their sessions, oldest first. */
+    val needsYou: List<Pair<Attention, Session>>
+        get() = attention.filter { it.asksOwner }
+            .mapNotNull { a -> session(a.sessionID)?.let { a to it } }
+            .sortedBy { it.first.createdAt }
+
+    /** Open proposals waiting on a decision (notices excluded), oldest first. */
+    val pendingProposals: List<Proposal>
+        get() = proposals.filter { it.isOpen && it.kind != "notice" }.sortedBy { it.createdAt }
+
+    val openProposals: List<Proposal>
+        get() = proposals.filter { it.isOpen }.sortedByDescending { it.createdAt }
+}
+
+class RequestError(message: String) : Exception(message) {
+    companion object {
+        // The same words as ClientStore.swift: ReadableFeedMerge.deliveryUncertain matches on them.
+        const val TIMEOUT = "The daemon did not answer in time."
+        const val LOST = "Lost the connection to the daemon."
+    }
+}
+
+/**
+ * Client mirror of the daemon's state (ClientStore.swift). It only applies `ServerEvent`s. Thread safe:
+ * events arrive on the transport's reader thread, requests come from the UI.
+ */
+class ClientStore(private val sendEnvelope: (CommandEnvelope) -> Unit) {
+    private val _state = MutableStateFlow(StoreState())
+    val state: StateFlow<StoreState> = _state
+
+    /** Every event after it is applied, for notifications. */
+    private val _events = MutableSharedFlow<ServerEvent>(extraBufferCapacity = 64)
+    val events: SharedFlow<ServerEvent> = _events
+
+    private val pending = HashMap<String, CompletableDeferred<String?>>()
+
+    @Synchronized
+    fun apply(event: ServerEvent) {
+        val s = _state.value
+        _state.value = when (event) {
+            is ServerEvent.Snapshot -> s.copy(
+                projects = event.state.projects, accounts = event.state.accounts, sessions = event.state.sessions,
+                attention = event.state.attention, harnesses = event.state.harnesses,
+                proposals = event.state.proposals ?: emptyList(), subagents = event.state.subagents ?: emptyMap(),
+                // Deliveries the snapshot no longer lists settled long ago: keep ours so a bubble doesn't go back to sending.
+                deliveries = pruned(s.deliveries + (event.state.deliveries ?: emptyList()).associateBy { it.id }, java.time.Instant.now()),
+                hasSnapshot = true,
+                host = event.state.host ?: s.host,
+                buildHosts = event.state.buildHosts ?: s.buildHosts,
+                remoteJobs = event.state.remoteJobs?.let(::newestFirst) ?: s.remoteJobs,
+            )
+            is ServerEvent.ProjectUpserted -> s.copy(projects = s.projects.upsert(event.project) { it.id })
+            is ServerEvent.ProjectRemoved -> s.copy(projects = s.projects.filter { it.id != event.id })
+            is ServerEvent.AccountUpserted -> s.copy(accounts = s.accounts.upsert(event.account) { it.id })
+            is ServerEvent.AccountRemoved -> s.copy(accounts = s.accounts.filter { it.id != event.id })
+            is ServerEvent.SessionUpserted -> s.copy(sessions = s.sessions.upsert(event.session) { it.id })
+            is ServerEvent.SessionRemoved -> s.copy(
+                sessions = s.sessions.filter { it.id != event.id },
+                subagents = s.subagents - event.id,
+                attention = s.attention.filter { it.sessionID != event.id },
+                turnMarkers = s.turnMarkers - event.id,
+                deliveries = s.deliveries.filterValues { it.sessionID != event.id },
+            )
+            is ServerEvent.AttentionRaised -> s.copy(attention = s.attention.upsert(event.attention) { it.id })
+            is ServerEvent.AttentionResolved -> s.copy(attention = s.attention.filter { it.id != event.id })
+            is ServerEvent.Harnesses -> s.copy(harnesses = event.list)
+            is ServerEvent.ProposalUpserted -> s.copy(proposals = s.proposals.upsert(event.proposal) { it.id })
+            is ServerEvent.ProposalRemoved -> s.copy(proposals = s.proposals.filter { it.id != event.id })
+            is ServerEvent.TurnsChanged -> s.copy(turnsRevision = s.turnsRevision + (event.sessionID to (s.turnsRevision[event.sessionID] ?: 0) + 1))
+            is ServerEvent.Subagents -> s.copy(subagents = if (event.list.isEmpty()) s.subagents - event.sessionID else s.subagents + (event.sessionID to event.list))
+            is ServerEvent.SubagentTurnsChanged -> {
+                val key = event.sessionID + "/" + event.subagentID
+                s.copy(subagentTurnsRevision = s.subagentTurnsRevision + (key to (s.subagentTurnsRevision[key] ?: 0) + 1))
+            }
+            is ServerEvent.Reply -> {
+                pending.remove(event.requestID)?.let { d ->
+                    if (event.ok) d.complete(event.payloadJSON) else d.completeExceptionally(RequestError(event.error ?: "Failed."))
+                }
+                s
+            }
+            is ServerEvent.Delivery -> s.copy(deliveries = pruned(s.deliveries + (event.delivery.id to event.delivery), event.delivery.updatedAt))
+            is ServerEvent.Turn -> {
+                val m = event.marker
+                s.copy(turnMarkers = s.turnMarkers + (m.sessionID to ((s.turnMarkers[m.sessionID] ?: emptyList()) + m).takeLast(200)))
+            }
+            is ServerEvent.BuildHosts -> s.copy(buildHosts = event.hosts)
+            is ServerEvent.RemoteJobUpserted -> s.copy(remoteJobs = newestFirst(s.remoteJobs.upsert(event.job) { it.id }).take(MAX_JOBS))
+            is ServerEvent.Notification, is ServerEvent.RemoteJobOutput, is ServerEvent.Unknown -> s
+        }
+        _events.tryEmit(event)
+    }
+
+    /** Build computers and jobs fetched with `buildHosts` and `remoteJobs` (computers send them in the snapshot too). */
+    @Synchronized
+    fun applyRemoteBuilds(hosts: List<BuildHostState>?, jobs: List<RemoteJob>?) {
+        val s = _state.value
+        _state.value = s.copy(buildHosts = hosts ?: s.buildHosts, remoteJobs = jobs?.let { newestFirst(it).take(MAX_JOBS) } ?: s.remoteJobs)
+    }
+
+    /** The saved copy shown before the Mac answers (read only). */
+    fun restore(saved: StoreState) {
+        if (!_state.value.hasSnapshot) _state.value = saved.copy(hasSnapshot = false)
+    }
+
+    /** The link dropped: nothing will answer the requests in flight, so they fail now. */
+    @Synchronized
+    fun connectionLost() {
+        val waiting = pending.values.toList()
+        pending.clear()
+        waiting.forEach { it.completeExceptionally(RequestError(RequestError.LOST)) }
+    }
+
+    /** Sends a command and waits for its reply's payload JSON, or throws the daemon's error. */
+    suspend fun request(command: Command, timeoutMs: Long = 30_000): String? {
+        val envelope = CommandEnvelope(command)
+        val d = CompletableDeferred<String?>()
+        synchronized(this) { pending[envelope.requestID] = d }
+        try {
+            withContext(Dispatchers.IO) { sendEnvelope(envelope) }
+        } catch (e: Exception) {
+            synchronized(this) { pending.remove(envelope.requestID) }
+            throw RequestError(e.message ?: RequestError.LOST)
+        }
+        val result = withTimeoutOrNull(timeoutMs) { runCatching { d.await() } }
+        synchronized(this) { pending.remove(envelope.requestID) }
+        return when {
+            result == null -> throw RequestError(RequestError.TIMEOUT)
+            result.isFailure -> throw result.exceptionOrNull()!!
+            else -> result.getOrNull()
+        }
+    }
+
+    suspend fun <T> request(command: Command, serializer: KSerializer<T>, timeoutMs: Long = 30_000): T {
+        val json = request(command, timeoutMs) ?: throw RequestError("Empty reply.")
+        return withContext(Dispatchers.Default) { JoinerWire.json.decodeFromString(serializer, json) }
+    }
+
+    companion object {
+        const val MAX_JOBS = 50
+
+        fun newestFirst(jobs: List<RemoteJob>) = jobs.sortedByDescending { it.queuedAt }
+
+        /** Drops deliveries that settled more than half an hour before `now`, so the map stays small. */
+        fun pruned(d: Map<String, MessageDelivery>, now: java.time.Instant): Map<String, MessageDelivery> {
+            val floor = now.minusSeconds(1800)
+            return if (d.values.none { it.deliveryState != com.joinercode.android.protocol.DeliveryState.SENDING && it.updatedAt.isBefore(floor) }) d
+            else d.filterValues { it.deliveryState == com.joinercode.android.protocol.DeliveryState.SENDING || !it.updatedAt.isBefore(floor) }
+        }
+
+        fun encodeEnvelope(e: CommandEnvelope): String = JoinerWire.json.encodeToString(JsonObject.serializer(), e.toJson())
+    }
+}
+
+private inline fun <T> List<T>.upsert(item: T, id: (T) -> String): List<T> {
+    val i = indexOfFirst { id(it) == id(item) }
+    if (i < 0) return this + item
+    if (this[i] == item) return this
+    return toMutableList().also { it[i] = item }
+}

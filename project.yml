@@ -11,6 +11,11 @@ configFiles:
 packages:
   JoinerCodePackage:
     path: .
+  # Terminal view for the iPhone app only (owner-approved single dependency).
+  SwiftTerm:
+    url: https://github.com/migueldeicaza/SwiftTerm
+    # Pinned: 1.12 to 1.18 ship Metal shaders (need the Metal toolchain), 1.19+ add a build tool plugin.
+    exactVersion: 1.11.2
 settings:
   base:
     SWIFT_VERSION: "6.0"
@@ -85,7 +90,167 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         GENERATE_INFOPLIST_FILE: NO
+  JoinerCodeiOS:
+    type: application
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: Apps/iOS
+        excludes:
+          - Info.plist
+          - JoinerCode.entitlements
+          - NotificationService/**
+          - Widgets/**
+    entitlements:
+      path: Apps/iOS/JoinerCode.entitlements
+      properties:
+        aps-environment: development
+        com.apple.security.application-groups:
+          - group.$(JC_BUNDLE_PREFIX)
+    dependencies:
+      - package: JoinerCodePackage
+        product: JoinerProtocol
+      - package: JoinerCodePackage
+        product: JoinerCore
+      - package: JoinerCodePackage
+        product: JoinerRemoteKit
+      # Tailscale's embeddable node, built by scripts/build-tailscalekit.sh.
+      - framework: Vendor/TailscaleKit.xcframework
+        embed: true
+        codeSign: true
+      - package: SwiftTerm
+        product: SwiftTerm
+      - target: JoinerCodeNotificationService
+        embed: true
+      - target: JoinerCodeWidgets
+        embed: true
+    info:
+      path: Apps/iOS/Info.plist
+      properties:
+        CFBundleName: JoinerCode
+        CFBundleDisplayName: JoinerCode
+        CFBundleShortVersionString: "1.1.0"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        UIUserInterfaceStyle: Dark
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UIBackgroundModes:
+          - remote-notification
+        ITSAppUsesNonExemptEncryption: false
+        NSCameraUsageDescription: JoinerCode uses the camera to scan the pairing code shown on your Mac and to take photos you send to your agents.
+        NSFaceIDUsageDescription: JoinerCode asks for Face ID before it opens and before it allows a risky command.
+        NSLocalNetworkUsageDescription: JoinerCode connects straight to your Mac when both are on the same network, which is faster than going through a relay.
+        NSMicrophoneUsageDescription: JoinerCode uses the microphone to dictate messages to your agents.
+        NSSpeechRecognitionUsageDescription: JoinerCode turns your speech into text for messages to your agents.
+        JCAppGroup: group.$(JC_BUNDLE_PREFIX)
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(JC_BUNDLE_PREFIX)
+        PRODUCT_NAME: JoinerCode
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SDKROOT: iphoneos
+        SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: NO
+        ENABLE_HARDENED_RUNTIME: NO
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: "Apple Development"
+        DEVELOPMENT_TEAM: $(JC_DEVELOPMENT_TEAM)
+        MACOSX_DEPLOYMENT_TARGET: ""
+  JoinerCodeNotificationService:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: Apps/iOS/NotificationService
+        excludes:
+          - Info.plist
+          - NotificationService.entitlements
+      # Patches the widgets' file when a push arrives while the app isn't running.
+      - path: Apps/iOS/Shared/GlanceStore.swift
+    entitlements:
+      path: Apps/iOS/NotificationService/NotificationService.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.$(JC_BUNDLE_PREFIX)
+    dependencies:
+      - package: JoinerCodePackage
+        product: JoinerProtocol
+      - package: JoinerCodePackage
+        product: JoinerRemoteKit
+    info:
+      path: Apps/iOS/NotificationService/Info.plist
+      properties:
+        CFBundleName: JoinerCodeNotificationService
+        CFBundleDisplayName: JoinerCode Notifications
+        CFBundleShortVersionString: "1.1.0"
+        CFBundleVersion: "1"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
+        JCAppGroup: group.$(JC_BUNDLE_PREFIX)
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(JC_BUNDLE_PREFIX).notifications
+        SDKROOT: iphoneos
+        SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: NO
+        ENABLE_HARDENED_RUNTIME: NO
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: "Apple Development"
+        DEVELOPMENT_TEAM: $(JC_DEVELOPMENT_TEAM)
+        MACOSX_DEPLOYMENT_TARGET: ""
+  # Home Screen and Lock Screen widgets. They read glance.json from the App Group. A watch app could
+  # reuse JoinerProtocol/Glance.swift the same way.
+  JoinerCodeWidgets:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: Apps/iOS/Widgets
+        excludes:
+          - Info.plist
+          - Widgets.entitlements
+      - path: Apps/iOS/Shared
+    entitlements:
+      path: Apps/iOS/Widgets/Widgets.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.$(JC_BUNDLE_PREFIX)
+    dependencies:
+      - package: JoinerCodePackage
+        product: JoinerProtocol
+    info:
+      path: Apps/iOS/Widgets/Info.plist
+      properties:
+        CFBundleName: JoinerCodeWidgets
+        CFBundleDisplayName: JoinerCode
+        CFBundleShortVersionString: "1.1.0"
+        CFBundleVersion: "1"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+        JCAppGroup: group.$(JC_BUNDLE_PREFIX)
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(JC_BUNDLE_PREFIX).widgets
+        SDKROOT: iphoneos
+        SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: NO
+        ENABLE_HARDENED_RUNTIME: NO
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: "Apple Development"
+        DEVELOPMENT_TEAM: $(JC_DEVELOPMENT_TEAM)
+        MACOSX_DEPLOYMENT_TARGET: ""
 schemes:
+  JoinerCodeiOS:
+    build:
+      targets:
+        JoinerCodeiOS: all
+    run:
+      config: Debug
   JoinerCode:
     build:
       targets:

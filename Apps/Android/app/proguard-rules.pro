@@ -1,0 +1,3 @@
+-keepattributes *Annotation*, InnerClasses
+-keepclassmembers class com.joinercode.android.** { *** Companion; }
+-keepclasseswithmembers class com.joinercode.android.** { kotlinx.serialization.KSerializer serializer(...); }
