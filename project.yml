@@ -1,0 +1,94 @@
+name: JoinerCode
+options:
+  bundleIdPrefix: com.joinercode
+  deploymentTarget:
+    macOS: "26.0"
+  createIntermediateGroups: true
+# Team ID and bundle prefix: Config/Signing.xcconfig, overridden by Config/Signing.local.xcconfig.
+configFiles:
+  Debug: Config/Signing.xcconfig
+  Release: Config/Signing.xcconfig
+packages:
+  JoinerCodePackage:
+    path: .
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MACOSX_DEPLOYMENT_TARGET: "26.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    ENABLE_HARDENED_RUNTIME: YES
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: "-"
+    DEVELOPMENT_TEAM: ""
+    ARCHS: arm64
+    ONLY_ACTIVE_ARCH: YES
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+targets:
+  JoinerCode:
+    type: application
+    platform: macOS
+    sources:
+      - path: App
+        excludes:
+          - Info.plist
+          - JoinerCode.entitlements
+      # Terminal fonts (OFL, licenses beside them), copied as Contents/Resources/Fonts and
+      # registered for the process at launch (BundledFonts).
+      - path: Resources/Fonts
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - package: JoinerCodePackage
+        product: JoinerMacUI
+    # Bundles the daemon and CLI built by `swift build -c release --product joinerd|joiner`
+    # (scripts/build-app.sh runs those first) into Contents/Helpers, ad hoc signed.
+    postCompileScripts:
+      - name: Bundle joinerd and joiner
+        basedOnDependencyAnalysis: false
+        script: |
+          HELPERS="${TARGET_BUILD_DIR}/${CONTENTS_FOLDER_PATH}/Helpers"
+          mkdir -p "$HELPERS"
+          for bin in joinerd joiner; do
+            src="${SRCROOT}/.build/release/$bin"
+            if [ -x "$src" ]; then
+              cp -f "$src" "$HELPERS/$bin"
+              codesign --force --sign - "$HELPERS/$bin" >/dev/null 2>&1 || true
+            else
+              echo "warning: $src not found; run scripts/build-app.sh" >&2
+            fi
+          done
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleName: JoinerCode
+        CFBundleDisplayName: JoinerCode
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        LSMinimumSystemVersion: "26.0"
+        LSUIElement: false
+        NSHumanReadableCopyright: "JoinerCode"
+        NSPrincipalClass: NSApplication
+        NSLocalNetworkUsageDescription: JoinerCode finds other Macs on your network so it can run builds on them.
+        NSAudioCaptureUsageDescription: JoinerCode mutes the sound of simulators, emulators and agent tools when you turn on Mute All Sound.
+        NSBonjourServices:
+          - _ssh._tcp
+        # APNs topic for pushes to the iPhone app: its bundle ID.
+        JCPushTopic: $(JC_BUNDLE_PREFIX)
+    entitlements:
+      path: App/JoinerCode.entitlements
+      properties:
+        com.apple.security.app-sandbox: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.joinercode.mac
+        PRODUCT_NAME: JoinerCode
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        GENERATE_INFOPLIST_FILE: NO
+schemes:
+  JoinerCode:
+    build:
+      targets:
+        JoinerCode: all
+    run:
+      config: Debug

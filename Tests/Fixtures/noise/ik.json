@@ -1,0 +1,55 @@
+{
+  "frame1" : "00000071010233f006ef4bed144ea0a5bb46c7067c7c2acec5f8cc811f3df59fdcd5ac7614e3cf8d0909778bda4d5aa386bc50b4ce040731e65c78bc6264adcf8915ecc1f72d45677ec8cf793f805ffa533716d0f218ebd4723949ab2d2ae8d50ad22b20e6708318d0a130562e2786052b42a8ed22",
+  "frame2" : "0000003eff32c150195988671fcfd84fac64903190b70cad38eb2a730106a2069d5fde7bdd8b3780e4c99d518e4e7d5b025ea966bc5414692675eacd2987da0a2b75",
+  "handshakeHash" : "4d5f6a01dbf16dd4cd133a4dd065c592c39a789bdbb1b15f9524246fd035109f",
+  "initiatorEphemeral" : {
+    "private" : "5152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f70",
+    "public" : "0233f006ef4bed144ea0a5bb46c7067c7c2acec5f8cc811f3df59fdcd5ac7614"
+  },
+  "initiatorStatic" : {
+    "private" : "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+    "public" : "07a37cbc142093c8b755dc1b10e86cb426374ad16aa853ed0bdfc0b2b86d1c7c"
+  },
+  "message1" : "0233f006ef4bed144ea0a5bb46c7067c7c2acec5f8cc811f3df59fdcd5ac7614e3cf8d0909778bda4d5aa386bc50b4ce040731e65c78bc6264adcf8915ecc1f72d45677ec8cf793f805ffa533716d0f218ebd4723949ab2d2ae8d50ad22b20e6708318d0a130562e2786052b42a8ed22",
+  "message2" : "ff32c150195988671fcfd84fac64903190b70cad38eb2a730106a2069d5fde7bdd8b3780e4c99d518e4e7d5b025ea966bc5414692675eacd2987da0a2b75",
+  "mode" : 1,
+  "payload1" : "68656c6c6f2066726f6d2070686f6e65",
+  "payload2" : "68656c6c6f2066726f6d206d6163",
+  "prologue" : "4a6f696e6572436f64652f3101",
+  "protocol" : "Noise_IK_25519_ChaChaPoly_SHA256",
+  "responderComputerID" : "d4025bd8a87f0943",
+  "responderEphemeral" : {
+    "private" : "797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798",
+    "public" : "ff32c150195988671fcfd84fac64903190b70cad38eb2a730106a2069d5fde7b"
+  },
+  "responderStatic" : {
+    "private" : "292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748",
+    "public" : "46b1880a0dca97ae1618d3d8c04cc51b10fd08c1cd8839c1bbf4bd7fe014005d"
+  },
+  "transport" : [
+    {
+      "ciphertext" : "4023f27ec8800e93df140f1e6b3369d16aa865b0fdbc296b112db112",
+      "direction" : "initiatorToResponder",
+      "nonce" : 0,
+      "plaintext" : "70686f6e652d3e6d61632030"
+    },
+    {
+      "ciphertext" : "e4f8c5dd73a897224aa0cf327a4bced69d16b2a971905d811124e6fd",
+      "direction" : "responderToInitiator",
+      "nonce" : 0,
+      "plaintext" : "6d61632d3e70686f6e652030"
+    },
+    {
+      "ciphertext" : "7f0523cfe3f8133bb7c6789228c2c7b559bc1ce786a91e771b3ad215",
+      "direction" : "initiatorToResponder",
+      "nonce" : 1,
+      "plaintext" : "70686f6e652d3e6d61632031"
+    },
+    {
+      "ciphertext" : "962df2f02e6fc5345a303a7ead1f684432b90903dbf3daa4da7139e9",
+      "direction" : "responderToInitiator",
+      "nonce" : 1,
+      "plaintext" : "6d61632d3e70686f6e652031"
+    }
+  ]
+}

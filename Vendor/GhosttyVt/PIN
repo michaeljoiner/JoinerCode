@@ -1,0 +1,5 @@
+# Written by scripts/fetch-ghostty-vt.sh --update. Upstream's tip build of libghostty-vt.
+COMMIT=93967b7f9478e94dcbb42125c8a90f34feb40d75
+ZIP_SHA256=e7b7765f74ae9e1754331016d62f45cc497c595954e6c75cb3aec4c40a55e2a5
+SIGNED=2026-10-29T13:32Z
+MINISIGN_KEY=RWQlAjJC23149WL2sEpT/l0QKy7hMIFhYdQOFy0Z7z7PbneUgvlsnYcV

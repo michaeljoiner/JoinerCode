@@ -1,0 +1,781 @@
+import SwiftUI
+import AppKit
+import JoinerProtocol
+
+enum DevicesTab: String, CaseIterable, Sendable {
+    case live, flows, screenshots, logs, perf
+    var title: String {
+        switch self {
+        case .live: "Live"
+        case .flows: "Flows"
+        case .screenshots: "Screenshots"
+        case .logs: "Logs"
+        case .perf: "Perf"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .live: "iphone"
+        case .flows: "play.circle"
+        case .screenshots: "photo.on.rectangle"
+        case .logs: "text.alignleft"
+        case .perf: "gauge.with.dots.needle.33percent"
+        }
+    }
+}
+
+/// Icon-only tab row (names in tooltips) so the narrow devices panel never truncates.
+struct DeviceTabIcons: View {
+    @Binding var selection: DevicesTab
+    var body: some View {
+        HStack(spacing: 8) {
+            JCSegmented(items: DevicesTab.allCases.map { JCSegment(value: $0, symbol: $0.symbol, help: $0.title) },
+                        selection: selection) { selection = $0 }
+            Text(selection.title).font(JC.ui(JC.Size.bodySmall, weight: .semibold))
+        }
+    }
+}
+
+/// A panel header: the first view at the leading edge and the rest at the trailing edge, on one row
+/// when their natural widths fit, else each on a row of its own (the rest right-aligned). Nothing is
+/// squeezed below its natural width, so labels never truncate or run past the panel's edge, and the
+/// views keep their identity (and state) when the layout changes.
+struct TabsAndTools: Layout {
+    var spacing: CGFloat = 8
+
+    static func fitsOnOneRow(_ widths: [CGFloat], spacing: CGFloat, in width: CGFloat?) -> Bool {
+        guard let width else { return true }
+        return widths.reduce(0, +) + spacing * CGFloat(max(0, widths.count - 1)) <= width + 0.5
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let shown = sizes.filter { $0.width > 0 }
+        let one = Self.fitsOnOneRow(shown.map(\.width), spacing: spacing, in: proposal.width)
+        let natural = shown.map(\.width).reduce(0, +) + spacing * CGFloat(max(0, shown.count - 1))
+        let height = one ? (sizes.map(\.height).max() ?? 0)
+            : shown.map(\.height).reduce(0, +) + spacing * CGFloat(max(0, shown.count - 1))
+        return CGSize(width: proposal.width ?? natural, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let shown = sizes.filter { $0.width > 0 }
+        if Self.fitsOnOneRow(shown.map(\.width), spacing: spacing, in: bounds.width) {
+            var x = bounds.maxX
+            for (i, v) in subviews.enumerated().reversed() {
+                let s = sizes[i]
+                if i == 0 {
+                    v.place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading, proposal: ProposedViewSize(s))
+                } else {
+                    v.place(at: CGPoint(x: x, y: bounds.midY), anchor: .trailing, proposal: ProposedViewSize(s))
+                    if s.width > 0 { x -= s.width + spacing }
+                }
+            }
+        } else {
+            var y = bounds.minY
+            for (i, v) in subviews.enumerated() {
+                let s = sizes[i]
+                v.place(at: CGPoint(x: i == 0 ? bounds.minX : bounds.maxX, y: y), anchor: i == 0 ? .topLeading : .topTrailing,
+                        proposal: ProposedViewSize(s))
+                if s.width > 0 { y += s.height + spacing }
+            }
+        }
+    }
+}
+
+/// E2 and the Devices artboard: live frames for every booted simulator or emulator, plus tabs for
+/// Maestro flows, store screenshots, app logs and perf traces. Devices come from the lease list; this
+/// project's devices come first.
+struct DevicesPanel: View {
+    @Environment(AppModel.self) private var model
+    let project: Project
+    @State private var studio = DeviceStudioState()
+    /// Device zoom; 0 is Fit (the phones fill the panel).
+    @AppStorage("deviceZoom") private var zoom: Double = 0
+    @State private var area: CGSize = .zero
+
+    static let zoomSteps: [Double] = [0.5, 0.67, 0.8, 1, 1.25, 1.5, 1.75, 2, 2.5, 3]
+    /// Name, holder, slim or stock, and controls under each frame.
+    static let tileChrome: CGFloat = 104
+
+    /// Frame scale and panel width follow the device count so one phone fills the panel and
+    /// three or four still fit without scrolling sideways.
+    static func scale(for count: Int) -> CGFloat { count == 1 ? 1.4 : count == 2 ? 1 : 0.78 }
+    /// `wide`: a device shows a landscape screen, so tiles get a wide frame, one per row.
+    static func idealWidth(for count: Int, tab: DevicesTab = .live, wide: Bool = false) -> CGFloat {
+        if tab != .live { return 520 }
+        let n = CGFloat(min(max(count, 1), 4))
+        let perRow = wide ? 1 : min(n, 2)
+        let tile = wide ? DeviceFrame.wideTileWidth : 186
+        return perRow * tile * scale(for: count) + (perRow - 1) * 16 + 32 + (count > 2 ? 0 : 40)
+    }
+    static func minWidth(for count: Int, tab: DevicesTab = .live, wide: Bool = false) -> CGFloat {
+        tab == .live ? max(260, idealWidth(for: count, wide: wide) - 20) : 420
+    }
+
+    private var tab: DevicesTab { model.deviceTabs[project.id] ?? .live }
+
+    var body: some View {
+        let devices = sortedDevices
+        VStack(spacing: 12) {
+            header(count: devices.count)
+            switch tab {
+            case .live: liveContent(devices)
+            case .flows: FlowsTab(project: project, devices: devices, studio: studio)
+            case .screenshots: ScreenshotsTab(project: project, studio: studio)
+            case .logs: LogsTab(project: project, devices: devices, studio: studio)
+            case .perf: PerfTab(project: project, devices: devices, studio: studio)
+            }
+        }
+        .padding(16)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(Color.white.opacity(0.02))
+    }
+
+    private func header(count: Int) -> some View {
+        let binding = Binding<DevicesTab>(get: { tab }, set: { new in
+            withAnimation(.smooth(duration: 0.25)) { model.deviceTabs[project.id] = new }
+        })
+        let max = model.deviceLimit ?? model.store.policy.maxBootedDevices
+        return VStack(alignment: .leading, spacing: 6) {
+            // One row when the tabs and the tools fit side by side, else the tools on a row of their own.
+            TabsAndTools(spacing: 8) {
+                DeviceTabIcons(selection: binding)
+                HStack(spacing: 8) {
+                    if tab == .live { MuteButton() }
+                    if tab == .live && allDevices.count < max { AndroidStartMenu(running: allDevices) }
+                    if tab == .live && count > 0 { zoomControls(count: count) }
+                }
+            }
+            if tab == .live && allDevices.count >= max {
+                Text("All \(max) device slots in use. Agents that need another wait for one to shut down.")
+                    .font(JC.ui(JC.Size.caption)).foregroundStyle(JC.secondary)
+            }
+            if tab == .live { SimSlimHeader(project: project) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private func liveContent(_ devices: [DeviceLease]) -> some View {
+        if devices.isEmpty {
+            emptyState
+            Spacer(minLength: 0)
+        } else {
+            let wide = devices.contains { model.wideDevices.contains($0.id) }
+            let scale = currentScale(count: devices.count, wide: wide)
+            ScrollView([.vertical, .horizontal]) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: tileWidth(wide: wide) * scale), spacing: 16)], spacing: 18) {
+                    ForEach(devices) { d in
+                        DeviceTile(lease: d, scale: scale, project: project)
+                    }
+                }
+                // A set width: adaptive columns need one, and past the panel's width it scrolls sideways.
+                // Clear of a vertical scroll bar when the system draws one beside the content.
+                .frame(width: max(area.width - Self.scrollBar, tileWidth(wide: wide) * scale + 8))
+                .padding(.top, 4)
+            }
+            // At Fit everything shows; zoomed past it, the scroll bars say there's more to see.
+            .scrollIndicators(zoom > 0 ? .automatic : .never)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { area = $0 }
+        }
+    }
+
+    private func tileWidth(wide: Bool) -> CGFloat { wide ? DeviceFrame.wideTileWidth : DeviceFrame.screen.width + 2 * DeviceFrame.inset }
+
+    /// The zoom in use: the chosen step, or for Fit the largest that shows every device in the panel.
+    /// A chosen step never makes a tile wider than the panel, so nothing runs off its side; past the
+    /// panel's height it scrolls.
+    private func currentScale(count: Int, wide: Bool) -> CGFloat {
+        guard zoom > 0 else { return fitScale(count: count, wide: wide) }
+        return Self.zoomed(zoom, tileWidth: tileWidth(wide: wide), area: area.width)
+    }
+
+    /// The width a vertical scroll bar takes from the content: none with overlay scroll bars.
+    static var scrollBar: CGFloat {
+        NSScroller.preferredScrollerStyle == .legacy ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
+    }
+
+    static func zoomed(_ zoom: Double, tileWidth: CGFloat, area: CGFloat) -> CGFloat {
+        guard area > 40, tileWidth > 0 else { return zoom }
+        return min(zoom, ((area - 8 - scrollBar) / tileWidth * 100).rounded(.down) / 100)
+    }
+
+    private func fitScale(count: Int, wide: Bool) -> CGFloat {
+        guard area.width > 40, area.height > 120 else { return Self.scale(for: count) }
+        let w = tileWidth(wide: wide)
+        let h = (wide ? DeviceFrame.wideScreenWidth * 9 / 19.5 : DeviceFrame.screen.height) + 2 * DeviceFrame.inset
+        var best: CGFloat = 0.4
+        for cols in 1...max(1, count) {
+            let rows = CGFloat((count + cols - 1) / cols)
+            let byWidth = (area.width - CGFloat(cols - 1) * 16 - 8) / (CGFloat(cols) * w)
+            let byHeight = (area.height - 8 - (rows - 1) * 18 - rows * Self.tileChrome) / (rows * h)
+            best = max(best, min(byWidth, byHeight))
+        }
+        return min(3, (best * 100).rounded(.down) / 100)
+    }
+
+    private func zoomControls(count: Int) -> some View {
+        let wide = allDevices.contains { model.wideDevices.contains($0.id) }
+        let shown = currentScale(count: count, wide: wide)
+        return HStack(spacing: 2) {
+            zoomButton("minus", help: "Zoom out (\(Int((shown * 100).rounded()))%)") {
+                zoom = Self.zoomSteps.last { $0 < Double(shown) - 0.01 } ?? Self.zoomSteps[0]
+            }
+            Button { withAnimation(.smooth(duration: 0.25)) { zoom = zoom > 0 ? 0 : 1 } } label: {
+                Text(zoom > 0 ? "\(Int((shown * 100).rounded()))%" : "Fit")
+                    .font(JC.ui(JC.Size.caption, weight: .semibold)).monospacedDigit()
+                    .foregroundStyle(zoom > 0 ? Color.primary : JC.blueText)
+                    .frame(minWidth: 38).frame(height: 24)
+            }
+            .buttonStyle(.plain)
+            .help(zoom > 0 ? "Fit the devices to the panel" : "Show at 100%")
+            zoomButton("plus", help: "Zoom in (\(Int((shown * 100).rounded()))%)") {
+                zoom = Self.zoomSteps.first { $0 > Double(shown) + 0.01 } ?? Self.zoomSteps[Self.zoomSteps.count - 1]
+            }
+        }
+        .padding(.horizontal, 3)
+        .background(Capsule().fill(JC.Fill.control))
+    }
+
+    private func zoomButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
+        Button { withAnimation(.smooth(duration: 0.25)) { action() } } label: {
+            Image(systemName: symbol).font(JC.ui(JC.Size.footnote, weight: .bold)).frame(width: 22, height: 24).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+
+    private var allDevices: [DeviceLease] { model.bootedDevices }
+
+    /// This project's devices first, then the rest, oldest boot first within each group.
+    private var sortedDevices: [DeviceLease] {
+        func mine(_ d: DeviceLease) -> Bool {
+            d.holderSessionID.flatMap { model.store.session($0) }?.projectID == project.id
+        }
+        return allDevices.sorted { a, b in
+            let ma = mine(a), mb = mine(b)
+            return ma != mb ? ma : a.since < b.since
+        }
+    }
+
+    private var emptyState: some View {
+        EmptyStateView(text: "No device running. When an agent boots a simulator or emulator, it shows up here.")
+            .padding(.horizontal, 16).padding(.vertical, 80)
+    }
+}
+
+/// One device: frame, name, the agent holding it, and icon controls.
+struct DeviceTile: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismissWindow) private var dismissWindow
+    let lease: DeviceLease
+    let scale: CGFloat
+    let project: Project
+    /// Shown in its own window (DeviceWindow) rather than the Devices panel.
+    var poppedOut = false
+    @State private var driving = false
+    @State private var recording = false
+    @State private var folds = false
+    @State private var folding = false
+    @State private var note: String?
+    @State private var noteTask: Task<Void, Never>?
+
+    private var holder: Session? { lease.holderSessionID.flatMap { model.store.session($0) } }
+
+    private var windowKey: DeviceWindowKey { DeviceWindowKey(udid: lease.id, projectID: project.id) }
+
+    var body: some View {
+        if !poppedOut && model.poppedDevices.contains(lease.id) {
+            poppedPlaceholder
+        } else {
+            tile
+                .onAppear { model.deviceView(lease.id, visible: true) }
+                .onDisappear { model.deviceView(lease.id, visible: false) }
+                // The agent holding the device did something: a preview parked on a still screen looks again.
+                .onChange(of: lease.holderSessionID.flatMap { model.store.live($0).activity }) {
+                    (model.previewSource as? LiveDevicePreviewSource)?.wakeIfParked(lease.id)
+                }
+        }
+    }
+
+    /// What the panel shows while the device is in its own window: no frame, so nothing is captured twice.
+    private var poppedPlaceholder: some View {
+        HStack(spacing: 10) {
+            Image(systemName: lease.platform == .ios ? "iphone.gen3" : "candybarphone").font(JC.ui(JC.Size.subheading)).foregroundStyle(JC.secondary)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(lease.name).font(JC.ui(JC.Size.label, weight: .semibold)).lineLimit(1)
+                Text("In its own window").font(JC.ui(JC.Size.footnote)).foregroundStyle(JC.secondary)
+            }
+            Spacer(minLength: 4)
+            Button("Show") { openWindow(id: DeviceWindowKey.windowID, value: windowKey) }
+                .buttonStyle(PillButtonStyle(height: 26, horizontal: 10))
+                .help("Bring the device window to the front")
+            Button("Bring back") { dismissWindow(id: DeviceWindowKey.windowID, value: windowKey) }
+                .buttonStyle(PillButtonStyle(height: 26, horizontal: 10))
+                .help("Close the window and show the device here")
+        }
+        .padding(10)
+        .frame(minWidth: 186 * scale)
+        .background(RoundedRectangle(cornerRadius: JC.Radius.card, style: .continuous).fill(JC.Fill.card))
+    }
+
+    private var tile: some View {
+        VStack(spacing: 8) {
+            DeviceFrame(lease: lease, source: model.previewSource, scale: scale, driving: driving,
+                        onTap: { x, y in tap(x: x, y: y) }, onHome: { home() })
+            VStack(spacing: 2) {
+                HStack(spacing: 4) {
+                    Text(lease.name).font(JC.ui(JC.Size.label, weight: .semibold)).lineLimit(1)
+                    if !poppedOut {
+                        Button { openWindow(id: DeviceWindowKey.windowID, value: windowKey) } label: {
+                            Image(systemName: "macwindow.on.rectangle").font(JC.ui(JC.Size.footnote)).foregroundStyle(JC.secondaryStrong)
+                                .frame(width: 20, height: 18).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Open in its own window")
+                        .accessibilityLabel("Open in its own window")
+                    }
+                }
+                statusLine
+                if lease.platform == .ios { SimModeChip(lease: lease, report: flash) }
+            }
+            controls
+                .task(id: lease.id) { if lease.platform == .ios { folds = await LiveDevicePreviewSource.folds(id: lease.id) } }
+            if let note {
+                Text(note).font(JC.ui(JC.Size.footnote)).foregroundStyle(JC.secondary).lineLimit(2).multilineTextAlignment(.center)
+                    .frame(maxWidth: 186 * scale)
+            }
+        }
+        .frame(minWidth: 186 * scale)
+    }
+
+    @ViewBuilder private var statusLine: some View {
+        if driving {
+            HStack(spacing: 5) {
+                Dot(color: JC.amber, size: 6)
+                Text("You are driving").font(JC.ui(JC.Size.footnote, weight: .semibold)).foregroundStyle(JC.amberText)
+            }
+        } else if let holder {
+            HStack(spacing: 5) {
+                Dot(color: holder.state.color, size: 6)
+                Text(holderText(holder)).font(JC.ui(JC.Size.footnote)).foregroundStyle(JC.secondary).lineLimit(1)
+            }
+        }
+    }
+
+    private var controls: some View {
+        let android = lease.platform == .android
+        return HStack(spacing: 2) {
+            iconButton(.home, enabled: true, help: "Home") { home() }
+            iconButton(.rotate, enabled: true, help: "Rotate a quarter turn") { rotate() }
+            if folds { foldButton }
+            if android { AndroidTileControls(lease: lease, flash: flash, nudge: nudgePreview) }
+            iconButton(.screenshot, enabled: true, help: "Save a screenshot to .joiner/screenshots") { screenshot() }
+            iconButton(.record, enabled: true, help: recording ? "Stop recording" : (android ? "Record (up to 3 minutes)" : "Record"),
+                       tint: recording ? JC.red : nil) { toggleRecording() }
+            Button { driving.toggle() } label: {
+                Text(driving ? "Release" : "Take control").font(JC.ui(JC.Size.label, weight: .medium)).lineLimit(1).fixedSize().padding(.horizontal, 9)
+            }
+            .buttonStyle(QuietButtonStyle(active: driving))
+            .help(driving ? "Give control back: your input stops going to the device" : "Take control: click, drag, scroll and type on the device")
+        }
+    }
+
+    /// Folds or unfolds a folding phone, one button next to rotate. The tile follows whichever
+    /// screen lights up. A partly open hinge is left to agents (sim_fold angle).
+    private var foldButton: some View {
+        let folded = SimFoldControl.folded(hingeAngle: lease.hingeAngle)
+        let help = SimFoldControl.help(folded: folded)
+        return Button { fold(SimFoldControl.request(folded: folded)) } label: {
+            Image(systemName: SimFoldControl.symbol(folded: folded)).font(JC.ui(JC.Size.bodySmall))
+                .frame(width: 28, height: 28)
+                .contentTransition(.symbolEffect(.replace))
+        }
+        .buttonStyle(QuietButtonStyle())
+        .disabled(folding)
+        .help(help)
+        .accessibilityLabel(help)
+    }
+
+    private func iconButton(_ a: DeviceAction, enabled: Bool, help: String, tint: Color? = nil, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: a == .record && recording ? "stop.circle.fill" : a.symbol).font(JC.ui(JC.Size.bodySmall))
+                .frame(width: 28, height: 28)
+        }
+        .buttonStyle(QuietButtonStyle(tint: tint))
+        .disabled(!enabled)
+        .help(help)
+        .accessibilityLabel(a.title)
+    }
+
+    /// The agent's tab title, plus its project when that isn't the one on screen.
+    private func holderText(_ s: Session) -> String {
+        guard s.projectID != project.id, let p = model.store.project(s.projectID) else { return "\(model.displayTitle(s)) · \(s.state.label)" }
+        return "\(model.displayTitle(s)) · \(p.name)"
+    }
+
+    private func flash(_ text: String) {
+        note = text
+        noteTask?.cancel()
+        noteTask = Task {
+            try? await Task.sleep(for: .seconds(4))
+            if !Task.isCancelled { note = nil }
+        }
+    }
+
+    private var deviceArgs: [String: any Sendable] { lease.platform == .ios ? ["udid": lease.id] : ["serial": lease.id] }
+
+    private func tap(x: Double, y: Double) {
+        var args: [String: any Sendable] = ["device": lease.id, "platform": lease.platform == .ios ? "ios" : "android"]
+        if lease.platform == .ios { args["x"] = x; args["y"] = y } else { args["x"] = Int(x.rounded()); args["y"] = Int(y.rounded()) }
+        Task {
+            let r = await model.tools.call("ui_tap", args, timeout: .seconds(30))
+            if !r.ok { flash(r.text) }
+            nudgePreview()
+        }
+    }
+
+    private func rotate() {
+        let name = lease.platform == .ios ? "sim_rotate" : "emu_rotate"
+        Task {
+            let r = await model.tools.call(name, deviceArgs.merging(["direction": "right"]) { $1 }, timeout: .seconds(45))
+            if !r.ok { flash(r.text) }
+            nudgePreview()
+        }
+    }
+
+    private func home() {
+        guard lease.platform == .ios else { press(key: "home"); return }
+        Task {
+            let r = await model.tools.call("sim_home", deviceArgs, timeout: .seconds(30))
+            if !r.ok { flash(r.text) }
+            nudgePreview()
+        }
+    }
+
+    /// Asks the live view for a fresh frame now, since the screen just changed.
+    private func nudgePreview() { (model.previewSource as? LiveDevicePreviewSource)?.nudge(lease.id) }
+
+    private func fold(_ state: String) {
+        folding = true
+        Task {
+            let r = await model.tools.call("sim_fold", deviceArgs.merging(["state": state]) { $1 }, timeout: .seconds(60))
+            folding = false
+            if !r.ok { flash(r.text) }
+            nudgePreview()
+        }
+    }
+
+    private func press(key: String) {
+        // Over the live stream when there is one: no adb process per key.
+        if let k = AndroidKey(name: key), let s = AndroidScreenHub.shared.stream(for: lease.id), s.press(k) { return }
+        Task {
+            let r = await model.tools.call("emu_key", deviceArgs.merging(["key": key]) { $1 }, timeout: .seconds(20))
+            if !r.ok { flash(r.text) }
+            nudgePreview()
+        }
+    }
+
+    private func screenshot() {
+        let dir = project.rootPath + "/.joiner/screenshots"
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let stamp = Int(Date().timeIntervalSince1970)
+        let path = "\(dir)/\(lease.name.replacingOccurrences(of: " ", with: "-"))-\(stamp).png"
+        let name = lease.platform == .ios ? "sim_screenshot" : "emu_screenshot"
+        Task {
+            let r = await model.tools.call(name, deviceArgs.merging(["savePath": path, "fullSize": true]) { $1 }, timeout: .seconds(30))
+            flash(r.ok ? "Saved \((path as NSString).lastPathComponent)" : r.text)
+        }
+    }
+
+    private func toggleRecording() {
+        let start = !recording
+        recording = start
+        var args = deviceArgs
+        if start {
+            args["path"] = NSTemporaryDirectory() + "joiner-\(Int(Date().timeIntervalSince1970)).mp4"
+        }
+        Task {
+            let r: ToolReply
+            if lease.platform == .ios {
+                r = await model.tools.call(start ? "sim_record_start" : "sim_record_stop", args, timeout: .seconds(60))
+            } else {
+                r = await model.tools.call("emu_record", args.merging(["action": start ? "start" : "stop"]) { $1 }, timeout: .seconds(150))
+            }
+            if !r.ok { recording = !start }
+            flash(r.ok ? (start ? "Recording" : r.text) : r.text)
+        }
+    }
+}
+
+extension DeviceAction {
+    var symbol: String {
+        switch self {
+        case .home: "house"
+        case .rotate: "rotate.right"
+        case .screenshot: "camera"
+        case .record: "record.circle"
+        }
+    }
+}
+
+struct DeviceFrame: View {
+    let lease: DeviceLease
+    let source: DevicePreviewSource
+    var scale: CGFloat = 1
+    var driving = false
+    /// Click on the screen while driving, in the device's tap units (points for iOS, pixels for Android).
+    var onTap: ((Double, Double) -> Void)?
+    /// Home through the tool, for when a simulator can't take buttons directly.
+    var onHome: (() -> Void)?
+    /// While driving an iOS simulator: touches, keys and buttons straight to it (SimInput.swift).
+    @State private var direct: DirectSimInput?
+    /// While driving without the direct route: clicks become `ui_tap` calls.
+    @State private var toolInput: ToolTapInput?
+    @Environment(AppModel.self) private var model
+    @State private var image: NSImage?
+    /// A simulator shown straight from its framebuffer (see SimFramebuffer); nil uses screenshots.
+    @State private var framebuffer: SimFramebuffer?
+    /// An Android device's live stream (see AndroidScreenHub); nil uses screenshots.
+    @State private var android: AndroidScreenStream?
+    @State private var holder = UUID()
+
+    static let inset: CGFloat = 6
+    static let screen = CGSize(width: 174, height: 380)
+    /// Screen width of a landscape frame, and the tile it makes.
+    static let wideScreenWidth: CGFloat = 340
+    static var wideTileWidth: CGFloat { wideScreenWidth + 2 * inset }
+
+    /// The screen box for a frame of this shape. Ordinary portrait phones keep the familiar tall
+    /// frame; squarer screens (an iPhone Duo panel) and landscape ones get a frame of their own shape.
+    static func screenSize(for image: NSImage?) -> CGSize { screenSize(forPixels: image?.size) }
+
+    static func screenSize(forPixels size: CGSize?) -> CGSize {
+        guard let size, size.width > 0, size.height > 0 else { return screen }
+        let aspect = size.width / size.height
+        if aspect < 0.6 { return screen }
+        if aspect <= 1 { return CGSize(width: screen.width, height: (screen.width / aspect).rounded()) }
+        return CGSize(width: wideScreenWidth, height: (wideScreenWidth / aspect).rounded())
+    }
+
+    /// Clockwise quarter turns that show the framebuffer upright: from the UI orientation the simulator
+    /// reports for the shown screen, else from the orientation JoinerCode set.
+    private var turns: Int { SimGeometry.quarterTurns(screen: framebuffer?.activeInfo, fallback: lease.orientation) }
+
+    /// The framebuffer's size as the user sees it: turned upright.
+    private var uprightPixels: CGSize? {
+        framebuffer?.pixelSize.map { SimGeometry.uprightSize($0, turns: turns) }
+    }
+
+    private var inputRoute: SimInputRoute? { direct ?? toolInput }
+
+    var body: some View {
+        let ios = lease.platform == .ios
+        let base = framebuffer != nil ? Self.screenSize(forPixels: uprightPixels)
+            : android != nil ? Self.screenSize(forPixels: android?.shownSize) : Self.screenSize(for: image)
+        let tall = base == Self.screen
+        let screen = CGSize(width: (base.width * scale).rounded(), height: (base.height * scale).rounded())
+        let inset = Self.inset * scale
+        let outer: CGFloat = (ios ? (tall ? 38 : 26) : 28) * scale
+        let working = lease.holderSessionID.flatMap { model.store.session($0) }?.state == .working
+        ZStack {
+            // The shadow sits on this static shape, not on the stack with the live screen above it,
+            // so it isn't recomputed for every frame.
+            RoundedRectangle(cornerRadius: outer, style: .continuous).fill(Color(hex: ios ? "#0b0b0d" : "#101012"))
+                .shadow(color: .black.opacity(0.5), radius: 20, y: 18)
+            if let framebuffer {
+                SimSurfaceView(framebuffer: framebuffer, turns: turns, cornerRadius: outer - inset)
+                    .frame(width: screen.width, height: screen.height)
+            } else if let android {
+                AndroidScreenView(stream: android, crop: android.visibleRect, driving: driving, cornerRadius: outer - inset)
+                    .frame(width: screen.width, height: screen.height)
+            } else if let image {
+                Image(nsImage: image).resizable().scaledToFill()
+                    .frame(width: screen.width, height: screen.height)
+                    .clipShape(RoundedRectangle(cornerRadius: outer - inset, style: .continuous))
+            } else {
+                JCSpinner(size: 14)
+            }
+            if ios && tall {
+                Capsule().fill(Color.black).frame(width: 56 * scale, height: 16 * scale)
+                    .frame(maxHeight: .infinity, alignment: .top).padding(.top, 10 * scale)
+            }
+            // Driving a simulator: the owner's mouse, scroll wheel and keys go to it.
+            if ios && driving, let route = inputRoute {
+                SimInputCapture(route: route) { p, clamp in touchPoint(p, clamp: clamp, box: screen) }
+                    .frame(width: screen.width, height: screen.height)
+            }
+        }
+        .frame(width: screen.width + 2 * inset, height: screen.height + 2 * inset)
+        .overlay(RoundedRectangle(cornerRadius: outer, style: .continuous).strokeBorder(Color(hex: "#2c2c2e"), lineWidth: inset))
+        .overlay {
+            if driving || (ios && working) {
+                RoundedRectangle(cornerRadius: outer + 2, style: .continuous)
+                    .strokeBorder((driving ? JC.amber : JC.claude).opacity(0.7), lineWidth: 2).padding(-2)
+            }
+        }
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 0).onEnded { v in
+            // A live Android stream takes its own touches (AndroidScreenView).
+            // A driven simulator takes its input through SimInputCapture.
+            guard driving, android == nil, !(ios && inputRoute != nil), let onTap, let p = devicePoint(for: v.location) else { return }
+            onTap(p.x, p.y)
+        })
+        .contextMenu { if ios { simulatorMenu } }
+        .animation(.smooth(duration: 0.25), value: screen)
+        .task(id: lease.id) { await feed() }
+        .task(id: InputKey(driving: driving, attached: framebuffer != nil)) { await prepareInput() }
+        .onChange(of: uprightPixels) { if framebuffer != nil { noteWide(uprightPixels) } }
+        .onChange(of: lease.orientation) { rereadScreens() }
+        .onChange(of: lease.hingeAngle) {
+            framebuffer?.pose = lease.hingeAngle.map(FoldPose.init(hingeDegrees:))
+            rereadScreens()
+        }
+        .onChange(of: android?.shownSize) { noteWide(android?.shownSize) }
+        .accessibilityLabel("\(lease.name) screen")
+    }
+
+    /// Frames for as long as the frame is on screen: the simulator's framebuffer when it can be had,
+    /// else screenshots from the preview source.
+    private func feed() async {
+        if lease.platform == .ios, source is LiveDevicePreviewSource,
+           let fb = await SimFramebufferHub.shared.attach(udid: lease.id, holder: holder) {
+            fb.pose = lease.hingeAngle.map(FoldPose.init(hingeDegrees:))
+            framebuffer = fb
+            noteWide(uprightPixels)
+            // Hold the connection until the view goes; no work happens while waiting.
+            while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
+            SimFramebufferHub.shared.detach(udid: lease.id, holder: holder)
+            return
+        }
+        // Android: the scrcpy stream when it can be had. It pushes frames only when the screen changes.
+        // If it ends (device gone, server quit) the screenshots below take over.
+        if lease.platform == .android, source is LiveDevicePreviewSource {
+            AndroidScreenHub.shared.wireAppActivity()
+            if let stream = await AndroidScreenHub.shared.attach(deviceID: lease.id, holder: holder) {
+                android = stream
+                noteWide(stream.shownSize)
+                await stream.waitUntilEnded()
+                AndroidScreenHub.shared.detach(deviceID: lease.id, holder: holder)
+                android = nil
+            }
+        }
+        // Cancelled while connecting: starting the screenshot loop now would only stop another view's.
+        if Task.isCancelled { return }
+        show(source.currentFrame(for: lease))
+        for await frame in source.frames(for: lease) { show(frame) }
+    }
+
+    private func show(_ frame: NSImage?) {
+        image = frame
+        noteWide(frame?.size)
+    }
+
+    private func noteWide(_ size: CGSize?) {
+        guard let size else { return }
+        let wide = size.width > size.height
+        if wide != model.wideDevices.contains(lease.id) {
+            if wide { model.wideDevices.insert(lease.id) } else { model.wideDevices.remove(lease.id) }
+        }
+    }
+
+    /// What the input route depends on: control taken, and whether the framebuffer is attached.
+    private struct InputKey: Hashable { var driving: Bool; var attached: Bool }
+
+    /// Picks the input route when the owner takes control of a simulator: the direct one when
+    /// SimulatorKit can drive it, else taps through the tool. Dropped on release.
+    private func prepareInput() async {
+        guard lease.platform == .ios, driving else {
+            direct = nil
+            toolInput = nil
+            return
+        }
+        if toolInput == nil {
+            let tap = onTap, home = onHome
+            toolInput = ToolTapInput(tap: { p in tap?(p.x, p.y) }, home: home)
+        }
+        if let fb = framebuffer {
+            direct = await SimInputHub.shared.route(for: lease.id, device: fb.device)
+        }
+    }
+
+    /// A point in the screen box (top-left origin) as a touch: on the framebuffer of the screen shown,
+    /// turned back from upright; or for screenshots, in the picture's points.
+    private func touchPoint(_ p: CGPoint, clamp: Bool, box: CGSize) -> SimTouchPoint? {
+        func unit(_ content: CGSize) -> CGPoint? {
+            clamp ? SimGeometry.clampedUnitPoint(p, inBox: box, content: content) : SimGeometry.unitPoint(p, inBox: box, content: content)
+        }
+        if let fb = framebuffer {
+            return fb.touchPoint(p, inBox: box, turns: turns, clamp: clamp)
+        }
+        guard let space = (source as? LiveDevicePreviewSource)?.tapSpace(for: lease), let u = unit(space) else { return nil }
+        return SimTouchPoint(surfaceUnit: u, target: 0x32, points: CGPoint(x: u.x * space.width, y: u.y * space.height))
+    }
+
+    /// The simulator's screens may have turned (a rotation or fold JoinerCode just made): read their
+    /// properties again now and once the animation has settled.
+    private func rereadScreens() {
+        guard let fb = framebuffer else { return }
+        fb.refreshInfo()
+        Task {
+            try? await Task.sleep(for: .milliseconds(800))
+            fb.refreshInfo()
+        }
+    }
+
+    /// Right-click menu: which screen of a folding phone to show, and hardware buttons while driving.
+    @ViewBuilder private var simulatorMenu: some View {
+        if let fb = framebuffer, fb.folds {
+            Section("Screen") {
+                Toggle("Follow the Screen in Use", isOn: Binding(get: { fb.manual == nil }, set: { if $0 { fb.select(nil) } }))
+                ForEach(fb.screens.indices, id: \.self) { i in
+                    Toggle(Self.screenTitle(i, of: fb.screens.count), isOn: Binding(get: { fb.manual == i }, set: { if $0 { fb.select(i) } }))
+                }
+            }
+        }
+        if lease.simMode != nil { SimModeMenuItems(lease: lease) }
+        Section(driving ? "Buttons" : "Buttons (take control first)") {
+            ForEach(SimButton.allCases, id: \.self) { b in
+                Button(b.title) { press(b) }
+                    .disabled(!driving || (direct == nil && b != .home))
+            }
+        }
+    }
+
+    static func screenTitle(_ i: Int, of count: Int) -> String {
+        count == 2 ? (i == 0 ? "Outer Screen" : "Inner Screen") : "Screen \(i + 1)"
+    }
+
+    private func press(_ b: SimButton) {
+        guard driving else { return }
+        if let direct, direct.press(b) { return }
+        if b == .home { onHome?() }
+    }
+
+    /// Maps a point in the frame to device units, allowing for the aspect-fill crop.
+    private func devicePoint(for p: CGPoint) -> CGPoint? {
+        let space: CGSize?
+        if let px = uprightPixels {
+            space = LiveDevicePreviewSource.tapSpace(pixels: px, device: lease, scale: framebuffer?.activeInfo?.scale)
+        } else {
+            space = (source as? LiveDevicePreviewSource)?.tapSpace(for: lease)
+        }
+        guard let space, space.width > 0 else { return nil }
+        let base = framebuffer != nil ? Self.screenSize(forPixels: uprightPixels) : Self.screenSize(for: image)
+        return Self.map(p, inset: Self.inset * scale, screen: CGSize(width: (base.width * scale).rounded(), height: (base.height * scale).rounded()),
+                        device: space)
+    }
+
+    static func map(_ p: CGPoint, inset: CGFloat, screen: CGSize, device: CGSize) -> CGPoint? {
+        let local = CGPoint(x: p.x - inset, y: p.y - inset)
+        guard local.x >= 0, local.y >= 0, local.x <= screen.width, local.y <= screen.height else { return nil }
+        let s = max(screen.width / device.width, screen.height / device.height)
+        let ox = (screen.width - device.width * s) / 2, oy = (screen.height - device.height * s) / 2
+        let x = (local.x - ox) / s, y = (local.y - oy) / s
+        guard x >= 0, y >= 0, x <= device.width, y <= device.height else { return nil }
+        return CGPoint(x: x, y: y)
+    }
+}

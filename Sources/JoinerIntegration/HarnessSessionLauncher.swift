@@ -1,0 +1,393 @@
+import Foundation
+import Synchronization
+import JoinerProtocol
+import JoinerDaemonKit
+import JoinerHarness
+import JoinerMCP
+
+/// `SessionLauncher` over `HarnessRegistry.launchSpec`.
+///
+/// Per session it: provisions the account directory, writes the Claude settings and MCP config,
+/// sets `JOINER_TOOLS` and `JOINER_USER_STATUSLINE`, adds the shared-Mac and coordination
+/// instructions and the JoinerCode skill pack the way each harness takes them (see
+/// `HarnessManifest.instructions` and `.skills`), and for event-stream harnesses (OpenCode) starts an `OpenCodeEventClient` whose outcomes
+/// go to the daemon through `DaemonHandle`.
+public final class HarnessSessionLauncher: SessionLauncher, OptionLaunching, DirectPromptLauncher, CompactingLauncher, ReadableServing {
+    public static let systemPromptHint = """
+    This Mac is shared by many agents at once and has limited memory. Before builds, simulators, \
+    emulators or video encodes, call the joiner system_status tool. If it says to hold, call \
+    wait_for_resources and wait. Never boot more simulators or emulators than system_status allows.
+    """
+
+    public let registry: HarnessRegistry
+    private let daemon: DaemonHandle
+    private let fixedCLIPath: String
+    /// Keeps the stable copy of `joiner` current; nil when a fixed path was given (tests).
+    private let cliInstaller: JoinerCLIInstaller?
+    private let log: (@Sendable (String) -> Void)?
+    private let provisioner: AccountProvisioner
+    private let userStatusLine: @Sendable () -> String?
+    private let eventTasks = Mutex<[SessionID: Task<Void, Never>]>([:])
+    private let eventPorts = Mutex<[SessionID: Int]>([:])
+    /// OpenCode's main conversation per session, kept current from its event stream for the Reader.
+    private let openCodeLive = Mutex<[SessionID: OpenCodeLiveConversation]>([:])
+    private let agyWatchers = Mutex<[SessionID: AgySubagentWatcher]>([:])
+    private let codexWatchers = Mutex<[SessionID: CodexSubagentWatcher]>([:])
+    /// A session's own `codex app-server` (opt-in, see `CodexRemoteLaunch.enabled`).
+    private let codexServers = Mutex<[SessionID: CodexAppServerProcess]>([:])
+
+    /// - Parameters:
+    ///   - joinerCLIPath: the `joiner` binary hooks and the MCP bridge run; defaults to the one next to joinerd.
+    ///   - cliInstaller: when set, every launch first refreshes the daemon's own copy of `joiner` and
+    ///     points the session's hooks, status line and MCP command at it (survives a deleted app bundle).
+    ///   - userStatusLine: the user's own status line command, run by `joiner hook StatusLine`.
+    ///     Defaults to `statusLine.command` in `~/.claude/settings.json`.
+    public init(registry: HarnessRegistry, daemon: DaemonHandle, joinerCLIPath: String? = nil,
+                cliInstaller: JoinerCLIInstaller? = nil, log: (@Sendable (String) -> Void)? = nil,
+                provisioner: AccountProvisioner? = nil,
+                userStatusLine: (@Sendable () -> String?)? = nil) {
+        self.registry = registry
+        self.daemon = daemon
+        self.fixedCLIPath = joinerCLIPath ?? Daemon.Configuration.defaultCTTYHelper() ?? "joiner"
+        self.cliInstaller = joinerCLIPath == nil ? cliInstaller : nil
+        self.log = log
+        self.provisioner = provisioner ?? AccountProvisioner(paths: registry.paths)
+        self.userStatusLine = userStatusLine ?? { Self.readUserStatusLine() }
+    }
+
+    public func launchSpec(session: Session, project: Project, account: Account?,
+                           initialPrompt: String?) throws -> JoinerDaemonKit.LaunchSpec {
+        try buildLaunchSpec(session: session, project: project, account: account, initialPrompt: initialPrompt, options: nil)
+    }
+
+    /// Fork and hand-off start through here: `--resume <id> --fork-session` for Claude.
+    public func launchSpec(session: Session, project: Project, account: Account?, initialPrompt: String?,
+                           options: LaunchOptions) throws -> JoinerDaemonKit.LaunchSpec {
+        try buildLaunchSpec(session: session, project: project, account: account, initialPrompt: initialPrompt, options: options)
+    }
+
+    private func buildLaunchSpec(session stored: Session, project: Project, account: Account?, initialPrompt: String?,
+                                 options: LaunchOptions?) throws -> JoinerDaemonKit.LaunchSpec {
+        // JoinerCode's computer use (cu_ tools) only when its Settings switch is on, and never for coordinators.
+        var session = stored
+        session.tools = HarnessCapabilities.toolKinds(stored.tools, coordinator: stored.isCoordinator,
+                                                      settings: CapabilitySettings.load(from: registry.paths.capabilitiesURL))
+        guard let manifest = registry.manifest(session.harnessID) else { throw HarnessError.unknownHarness(session.harnessID) }
+        try prepareAccount(account, for: manifest)
+
+        // Chat mode: the first message goes in as stream-json on stdin, not as a positional prompt.
+        let chat = session.chatMode == true && manifest.id == "claude"
+        let role = (session.role ?? .worker).rawValue
+        let toolKinds = session.tools.map(\.rawValue).joined(separator: ",")
+        let defaults = launchDefaults(session: session, project: project)
+        let scoutArgs = manifest.id == "claude" && !session.isCoordinator ? SessionIntegration.scoutArgs(model: defaults.scoutModel) : []
+        let joinerCLIPath = cliInstaller?.refresh(log: log) ?? fixedCLIPath
+        let spec = try registry.launchSpec(
+            session: session, project: project, account: account, initialPrompt: chat ? nil : initialPrompt,
+            joinerCLIPath: joinerCLIPath,
+            mcpServerCommand: Self.mcpCommand(joinerCLIPath: joinerCLIPath, session: session, profile: manifest.toolProfile,
+                                              token: daemon.sessionToken(for: session.id)),
+            resumeConversationID: options?.resumeSessionID, fork: options?.forkSession ?? false,
+            sessionInstructions: Self.systemPromptHint + CoordinationPrompts.suffix(for: session, scout: !scoutArgs.isEmpty),
+            skills: Self.skillFiles(for: session), compactWindow: defaults.compactWindow)
+
+        var args = spec.arguments
+        var env = spec.environment
+        if let token = daemon.sessionToken(for: session.id) { env["JOINER_SESSION_TOKEN"] = token }
+        env["JOINER_TOOLS"] = toolKinds
+        env["JOINER_ROLE"] = role   // `joiner mcp` hides coordinator-only tools from workers
+        env["JOINER_TOOL_PROFILE"] = manifest.toolProfile
+        if manifest.id == "claude" {
+            args += CoordinatorLaunch.coordinatorArguments(for: session) + scoutArgs
+            for file in spec.generatedFiles where file.hasSuffix("claude-settings.json") { CoordinatorLaunch.patchClaimHook(settingsPath: file, coordinator: session.isCoordinator) }
+            if let statusLine = userStatusLine(), !statusLine.isEmpty { env["JOINER_USER_STATUSLINE"] = statusLine }
+            args += xcodeSkillArgs(for: session)
+        }
+        var executable = spec.executable
+        if chat { (executable, args) = Self.chatLaunch(executable: executable, arguments: args, env: &env, firstMessage: initialPrompt) }
+        if manifest.id == "codex", CodexRemoteLaunch.enabled, !session.isCoordinator {
+            let socket = CodexRemoteLaunch.socketPath(id: session.id)
+            let split = CodexRemoteLaunch.rewrite(arguments: args, socket: socket)
+            let server = CodexAppServerProcess(
+                executable: spec.executable, serverArguments: split.server,
+                environment: ProcessInfo.processInfo.environment.merging(env) { _, new in new }, cwd: spec.cwd, socket: socket)
+            // If the server doesn't come up, the TUI runs on its own, as it always has.
+            if server.start() {
+                args = split.tui
+                codexServers.withLock { $0.updateValue(server, forKey: session.id) }?.stop()
+            }
+        }
+        if manifest.id == "generic", let p = initialPrompt, !p.isEmpty {
+            args += ["-c", p]   // a Terminal tile with a prompt runs it as its first command
+        }
+
+        if let port = spec.eventPort, manifest.statusStrategy == .eventStream {
+            startEventStream(sessionID: session.id, port: port)
+        }
+        if manifest.id == "agy" {
+            rememberAgyHome(session, home: env["HOME"])
+            startAgyWatcher(session)
+        }
+        if manifest.id == "codex" {
+            startCodexWatcher(session, home: env["CODEX_HOME"] ?? CodexState.defaultHome(), cwd: spec.cwd,
+                              threadID: options?.resumeSessionID)
+        }
+        return JoinerDaemonKit.LaunchSpec(executable: executable, arguments: args, environment: env, cwd: spec.cwd)
+    }
+
+    public func conversationID(for session: Session) -> String? { registry.conversationID(for: session) }
+
+    /// The compaction window and scout model for this launch, from the project's, global and built-in
+    /// defaults for the session's role. Read on every launch and resume, so a resumed agent gets them too;
+    /// model and effort are not taken from here (they are stored on the session when it is created).
+    func launchDefaults(session: Session, project: Project) -> ResolvedLaunchChoice {
+        LaunchDefaultsResolver.resolve(harness: HarnessRetirement.current(session.harnessID), role: session.role ?? .worker,
+                                       project: project.launchDefaults?[session.harnessID],
+                                       global: registry.launchDefaults(session.harnessID))
+    }
+
+    /// `--plugin-dir` for the agent skills the selected Xcode ships (app-resizability for the iPhone
+    /// Duo, swiftui-specialist and the rest), written under the session folder for workers with the
+    /// iOS Simulator tools. Nothing when Xcode has none or the folder can't be written.
+    func xcodeSkillArgs(for session: Session,
+                        developerDir: URL? = XcodeAgentSkills.developerDir()) -> [String] {
+        guard !session.isCoordinator, session.tools.contains(.iosSimulator), let developerDir else { return [] }
+        let skills = XcodeAgentSkills.load(developerDir: developerDir)
+        guard !skills.isEmpty else { return [] }
+        let dir = registry.paths.sessionDir(session.id).appending(path: "xcode-plugin")
+        do { try XcodeAgentSkills.writePlugin(skills, at: dir) } catch {
+            log?("Xcode skills not offered: \(error)")
+            return []
+        }
+        return ["--plugin-dir", dir.path]
+    }
+
+    /// `joiner mcp` with the session's tool toggles, role and profile as arguments, because some
+    /// harnesses (Codex) start MCP servers with a filtered environment.
+    static func mcpCommand(joinerCLIPath: String, session: Session, profile: String, token: String? = nil) -> [String] {
+        [joinerCLIPath, "mcp", "--session", session.id,
+         "--tools", session.tools.map(\.rawValue).joined(separator: ","),
+         "--role", (session.role ?? .worker).rawValue,
+         "--profile", ToolProfile(rawValue: profile)?.rawValue ?? ToolProfile.core.rawValue]
+            + (token.map { ["--token", $0] } ?? [])
+    }
+
+    /// The skills that match the tools this session can use on this Mac.
+    static func skillFiles(for session: Session, host: HostCapabilities = .detect()) -> [SkillFile] {
+        let tools = ToolCatalog.session(tools: session.tools, coordinator: session.isCoordinator, host: host)
+        return SkillPack.relevant(to: tools).map { SkillFile(name: $0.name, markdown: $0.markdown) }
+    }
+
+    public func subagentTurns(session: Session, subagentID: String) async throws -> [ReadableTurn]? {
+        if session.harnessID == "agy" {
+            // Best effort: agy's steps are protobuf without a schema (AgyTranscript).
+            guard let path = AgyTranscript.path(conversationID: subagentID, directory: agyFolder(session)),
+                  FileManager.default.fileExists(atPath: path) else { return nil }
+            return AgyTranscript.turns(dbPath: path)
+        }
+        guard session.harnessID.hasPrefix("opencode"), let port = eventPorts.withLock({ $0[session.id] }) else { return nil }
+        return try await OpenCodeTurns.fetch(port: port, sessionID: subagentID)
+    }
+
+    // MARK: Readable (main conversations served by the harness)
+
+    /// OpenCode from its live cache (one fetch, then the event stream); agy from its conversation database.
+    public func readableTurns(session: Session, conversationID: String) async throws -> ReadableServedTurns? {
+        if session.harnessID == "agy" {
+            guard let path = AgyTranscript.path(conversationID: conversationID, directory: agyFolder(session)),
+                  FileManager.default.fileExists(atPath: path) else {
+                return ReadableServedTurns(turns: [])   // a new conversation writes its file on the first message
+            }
+            return ReadableServedTurns(turns: AgyTranscript.turns(dbPath: path))
+        }
+        guard session.harnessID.hasPrefix("opencode"), let port = eventPorts.withLock({ $0[session.id] }),
+              let live = openCodeLive.withLock({ $0[session.id] }) else { return nil }
+        let served = try await live.served(port: port, conversationID: conversationID)
+        return ReadableServedTurns(turns: served.turns, open: served.open)
+    }
+
+    public func readableCodexAppServer(session: Session) -> String? {
+        codexServers.withLock { $0[session.id]?.socket }
+    }
+
+    /// Chat mode: `claude -p` with stream-json in and out. The PTY is switched to raw, no echo, and
+    /// `cat` feeds its input to claude through a pipe, so long messages aren't cut at the terminal's
+    /// line limit and a first message can go in ahead of the owner's.
+    static func chatLaunch(executable: String, arguments: [String], env: inout [String: String],
+                           firstMessage: String?) -> (String, [String]) {
+        if let m = firstMessage?.trimmingCharacters(in: .whitespacesAndNewlines), !m.isEmpty {
+            env["JOINER_CHAT_FIRST"] = String(decoding: ChatStreamParser.userMessage(m), as: UTF8.self)
+        }
+        let script = """
+        stty -echo -icanon 2>/dev/null
+        if [ -n "$JOINER_CHAT_FIRST" ]; then { printf '%s' "$JOINER_CHAT_FIRST"; cat; } | "$0" "$@"; else cat | "$0" "$@"; fi
+        """
+        let flags = ["-p", "--input-format", "stream-json", "--output-format", "stream-json",
+                     "--include-partial-messages", "--verbose", "--permission-prompts", "none"]
+        return ("/bin/sh", ["-c", script, executable] + arguments + flags)
+    }
+
+    public func readableWatchPath(session: Session, conversationID: String) -> String? {
+        session.harnessID == "agy" ? AgyTranscript.path(conversationID: conversationID, directory: agyFolder(session)) : nil
+    }
+
+    public func sessionRemoved(_ session: Session) { registry.removeSessionFiles(session.id) }
+
+    public func sessionEnded(_ session: Session) {
+        eventTasks.withLock { $0.removeValue(forKey: session.id) }?.cancel()
+        eventPorts.withLock { _ = $0.removeValue(forKey: session.id) }
+        openCodeLive.withLock { _ = $0.removeValue(forKey: session.id) }
+        agyWatchers.withLock { $0.removeValue(forKey: session.id) }?.stop()
+        codexWatchers.withLock { $0.removeValue(forKey: session.id) }?.stop()
+        codexServers.withLock { $0.removeValue(forKey: session.id) }?.stop()
+    }
+
+    /// Codex's thread (reported as the conversation id once Codex creates it, so the Reader and
+    /// resume find it) and its subagents, read from Codex's state database while the session runs.
+    private func startCodexWatcher(_ session: Session, home: String, cwd: String, threadID: String?) {
+        let daemon = daemon, sid = session.id
+        let watcher = CodexSubagentWatcher(
+            home: home, cwd: cwd, startedAt: Date(), threadID: threadID,
+            onThread: { id in daemon.apply(outcome: JoinerDaemonKit.HookOutcome(conversationID: id), to: sid) },
+            emit: { signals in
+                var o = JoinerDaemonKit.HookOutcome()
+                o.subagents = signals
+                daemon.apply(outcome: o, to: sid)
+            })
+        codexWatchers.withLock { $0.updateValue(watcher, forKey: sid) }?.stop()
+        watcher.start()
+    }
+
+    /// Antigravity's subagents, read from its conversation summaries while the session runs.
+    private func startAgyWatcher(_ session: Session) {
+        let registry = registry, daemon = daemon, sid = session.id
+        let watcher = AgySubagentWatcher(
+            directory: agyFolder(session),
+            conversationID: { registry.conversationID(for: session) },
+            emit: { signals in
+                var o = JoinerDaemonKit.HookOutcome()
+                o.subagents = signals
+                daemon.apply(outcome: o, to: sid)
+            })
+        agyWatchers.withLock { $0.updateValue(watcher, forKey: sid) }?.stop()
+        watcher.start()
+    }
+
+    /// The HOME an account's agy runs with, kept in the session folder so its transcript is still found
+    /// after the daemon restarts. No file: the real home.
+    private func rememberAgyHome(_ session: Session, home: String?) {
+        let file = registry.paths.sessionDir(session.id).appending(path: "agy-home")
+        if let home {
+            try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? Data(home.utf8).write(to: file, options: .atomic)
+        } else { try? FileManager.default.removeItem(at: file) }
+    }
+
+    func agyFolder(_ session: Session) -> String {
+        let file = registry.paths.sessionDir(session.id).appending(path: "agy-home")
+        guard let home = (try? String(contentsOf: file, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !home.isEmpty else { return AgySubagentWatcher.directory }
+        return AgySubagentWatcher.folder(home: home)
+    }
+
+    /// OpenCode permissions and questions are answered through its HTTP API, never with keystrokes.
+    public func handlesAnswer(session: Session, attention: Attention) -> Bool {
+        guard eventPorts.withLock({ $0[session.id] }) != nil else { return false }
+        return attention.id.hasPrefix(OpenCodeEventParser.permissionPrefix)
+            || attention.id.hasPrefix(OpenCodeEventParser.questionPrefix)
+    }
+
+    public func answerDirectly(session: Session, attention: Attention, option: AttentionOption?, text: String?) async throws {
+        guard let port = eventPorts.withLock({ $0[session.id] }) else { throw HarnessError.io("OpenCode is not running") }
+        if attention.id.hasPrefix(OpenCodeEventParser.permissionPrefix) {
+            guard let reply = option.flatMap({ OpenCodePermissionReply(rawValue: $0.id) }) else {
+                throw HarnessError.io("Pick Allow once, Always allow or Reject")
+            }
+            try await OpenCodeEventClient.replyToPermission(port: port, attentionID: attention.id, reply: reply)
+        } else {
+            let answer = option?.label ?? text ?? ""
+            try await OpenCodeEventClient.replyToQuestion(port: port, attentionID: attention.id, answers: [[answer]])
+        }
+    }
+
+    // MARK: Direct prompts (OpenCode)
+
+    public func canSendPrompt(session: Session) -> Bool {
+        session.harnessID == "opencode" && eventPorts.withLock { $0[session.id] } != nil
+    }
+
+    public func sendPrompt(session: Session, text: String) async throws {
+        guard let port = eventPorts.withLock({ $0[session.id] }) else { throw HarnessError.io("OpenCode is not running") }
+        try await OpenCodePrompt.send(port: port, text: text)
+    }
+
+    // MARK: Compact (OpenCode)
+
+    public func canCompact(session: Session) -> Bool {
+        session.harnessID.hasPrefix("opencode") && eventPorts.withLock { $0[session.id] } != nil
+    }
+
+    /// `/session/{id}/summarize` with the model the conversation is using.
+    public func compact(session: Session, conversationID: String?) async throws {
+        guard let port = eventPorts.withLock({ $0[session.id] }) else { throw HarnessError.io("OpenCode is not running") }
+        try await OpenCodeSummarize.send(port: port, sessionID: conversationID, launchModel: session.model)
+    }
+
+    // MARK: Pieces
+
+    /// Accounts whose config dir is the one the provisioner manages get their shared setup linked in.
+    /// Any other custom directory is only created.
+    private func prepareAccount(_ account: Account?, for manifest: HarnessManifest) throws {
+        guard let account, account.harnessID == manifest.id, let dir = account.configDir else { return }
+        if URL(fileURLWithPath: dir).standardizedFileURL.path
+            == provisioner.accountDirectory(accountID: account.id, harness: manifest).standardizedFileURL.path {
+            try provisioner.provision(accountID: account.id, harness: manifest)
+        } else {
+            do { try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true) }
+            catch { throw HarnessError.io("Cannot create \(dir): \(error.localizedDescription)") }
+        }
+    }
+
+    private func startEventStream(sessionID: SessionID, port: Int) {
+        let client = OpenCodeEventClient(port: port, sessionID: sessionID)
+        eventPorts.withLock { $0[sessionID] = port }
+        let live = OpenCodeLiveConversation()
+        openCodeLive.withLock { $0[sessionID] = live }
+        let daemon = daemon
+        let task = Task {
+            for await outcome in client.events(messages: { live.apply($0) }) {
+                if outcome.transcriptChanged {
+                    daemon.readableTurnsChanged(sessionID)
+                    if outcome == .none { continue }   // `==` ignores transcriptChanged
+                }
+                daemon.apply(outcome: OutcomeMapper.daemonOutcome(outcome), to: sessionID)
+            }
+        }
+        eventTasks.withLock { $0.updateValue(task, forKey: sessionID) }?.cancel()
+    }
+
+    static func readUserStatusLine(settingsURL: URL = FileManager.default.homeDirectoryForCurrentUser
+        .appending(path: ".claude/settings.json")) -> String? {
+        guard let data = try? Data(contentsOf: settingsURL),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let sl = obj["statusLine"] as? [String: Any],
+              sl["type"] as? String == "command",
+              let cmd = sl["command"] as? String, !cmd.isEmpty else { return nil }
+        // Never wrap ourselves.
+        return cmd.contains(" hook StatusLine") || cmd.contains(" statusline --session") ? nil : cmd
+    }
+}
+
+/// Past Antigravity conversations for the project's Past conversations list (default home only; an
+/// account's own HOME is not searched).
+extension HarnessSessionLauncher: ExternalTranscriptProvider {
+    public func transcripts(roots: [String]) -> [TranscriptSummary] {
+        AgyTranscript.summaries(roots: roots)
+    }
+
+    public func transcriptTurns(harnessID: HarnessID, conversationID: String) -> [ReadableTurn]? {
+        guard harnessID == "agy", let path = AgyTranscript.path(conversationID: conversationID),
+              FileManager.default.fileExists(atPath: path) else { return nil }
+        return AgyTranscript.turns(dbPath: path)
+    }
+}

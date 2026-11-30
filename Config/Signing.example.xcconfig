@@ -1,0 +1,3 @@
+// Copy to Config/Signing.local.xcconfig (ignored by git), fill in, then run xcodegen generate.
+JC_DEVELOPMENT_TEAM = ABCDE12345
+JC_BUNDLE_PREFIX = com.yourname.joinercode

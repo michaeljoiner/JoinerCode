@@ -1,0 +1,69 @@
+name: Bug report
+description: Something doesn't work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Please leave out real project names, paths and account details, and report security problems through SECURITY.md instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Start a Claude Code agent in a project
+        2. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Mac app
+        - Daemon (joinerd) or CLI (joiner)
+        - Agent integration (Claude Code, Codex, OpenCode, other)
+        - Coordinator or task board
+        - Builds, simulators or emulators
+        - iPhone app
+        - Android app
+        - Pairing or Tailscale
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: JoinerCode commit
+      placeholder: git rev-parse --short HEAD
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version and Mac
+      placeholder: macOS 26.2, M4, 24 GB
+    validations:
+      required: true
+  - type: input
+    id: agent
+    attributes:
+      label: Agent CLI and version
+      placeholder: Claude Code 2.1.7
+  - type: input
+    id: phone
+    attributes:
+      label: Phone and OS version (for phone app issues)
+      placeholder: iPhone 17, iOS 26.2
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Crash reports, relevant log lines or screenshots. Check them for private data first.
