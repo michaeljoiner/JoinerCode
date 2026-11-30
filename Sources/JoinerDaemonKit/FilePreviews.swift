@@ -1,0 +1,156 @@
+import Foundation
+import Darwin
+import JoinerProtocol
+
+// Files agents write (a review page, a report, a chart) shown on the phone, which can't open a path on
+// the Mac. Only files under the session's own folders (its cwd, worktree and project) or the agents'
+// temporary folders, never anything that looks like a secret, and a size cap per kind. Reading and
+// encoding run on a utility queue; only the reply goes back to the daemon queue.
+
+/// The attachments folder relative to home (`AttachmentFolder.url`), the one part of JoinerCode's
+/// Application Support folder a preview may read.
+enum ReadableAttachmentsFolder {
+    static let path = "Library/Application Support/JoinerCode/attachments"
+}
+
+extension Daemon {
+    static let previewTextCap = 2 << 20
+    static let previewDataCap = 12 << 20
+    private static let previewQueue = DispatchQueue(label: "joinerd.previews", qos: .utility)
+
+    func handleReadFile(_ c: Connection, _ rid: String, _ sid: SessionID, path raw: String) {
+        guard let s = sessions[sid] else { reply(c, rid, false, "no such session"); return }
+        let base = s.worktree?.path ?? s.cwd
+        // Plus the attachments folder, so a phone can open a file it (or the Mac) attached.
+        let roots = Self.previewRoots([s.cwd, s.worktree?.path, projects[s.projectID]?.rootPath, AttachmentFolder.url.path])
+        Self.previewQueue.async { [self] in
+            let result = Self.buildPreview(raw, base: base, roots: roots)
+            queue.async {
+                switch result {
+                case .success(let out): self.reply(c, rid, true, payload: Self.json(out))
+                case .failure(let e): self.reply(c, rid, false, e.message)
+                }
+            }
+        }
+    }
+
+    struct PreviewError: Error { var message: String }
+
+    /// Reads and encodes one preview. Runs off the daemon queue.
+    static func buildPreview(_ raw: String, base: String, roots: [String]) -> Result<FilePreview, PreviewError> {
+        var path = (raw as NSString).expandingTildeInPath
+        if path.hasPrefix("file://") { path = URL(string: path)?.path ?? path }
+        if !path.hasPrefix("/") { path = (base as NSString).appendingPathComponent(path) }
+        let url = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
+        guard previewAllowed(url, roots: roots) else { return .failure(PreviewError(message: "That file can't be previewed from here.")) }
+        guard let (kind, media) = FilePreview.kind(forExtension: url.pathExtension) else {
+            return .failure(PreviewError(message: "No preview for .\(url.pathExtension) files."))
+        }
+        let cap = kind == .image || kind == .pdf ? previewDataCap : previewTextCap
+        guard let file = readConfined(url, roots: roots, cap: cap) else {
+            return .failure(PreviewError(message: "Couldn't read \(url.lastPathComponent)."))
+        }
+        let data = file.data
+        var out = FilePreview(path: url.path, kind: kind, mediaType: media)
+        switch kind {
+        case .image, .pdf:
+            guard file.total <= previewDataCap else { return .failure(PreviewError(message: "\(url.lastPathComponent) is too big to preview.")) }
+            out.data = data.base64EncodedString()
+        case .html, .markdown, .text:
+            var text = String(decoding: data, as: UTF8.self)
+            if file.total > previewTextCap { out.truncated = true }
+            if kind == .html, media == "text/html" { text = inlineLocalImages(text, folder: url.deletingLastPathComponent(), roots: roots) }
+            out.text = text
+        }
+        return .success(out)
+    }
+
+    /// The agents' temporary folders: /tmp and this user's own temporary folder (not all of
+    /// /var/folders, which also holds caches). resolvingSymlinksInPath writes /private/tmp as /tmp and
+    /// /private/var as /var, so both spellings are listed.
+    static let previewTempRoots: [String] = {
+        let own = URL(fileURLWithPath: NSTemporaryDirectory()).standardizedFileURL.resolvingSymlinksInPath().path
+        let user = own.hasPrefix("/var/folders/") && own != "/var/folders" ? [own, "/private" + own] : []
+        return ["/private/tmp", "/tmp"] + user
+    }()
+
+    /// Reads at most `cap` bytes of the regular file at `url`. The check is made again on the path of
+    /// the descriptor actually opened, so a link swapped in after `previewAllowed` can't redirect the
+    /// read; FIFOs and devices are refused (a FIFO would block the queue, a device never ends).
+    /// `total` is the file's size.
+    static func readConfined(_ url: URL, roots: [String], cap: Int) -> (data: Data, total: Int)? {
+        let fd = Darwin.open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { Darwin.close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return nil }
+        var buf = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fcntl(fd, F_GETPATH, &buf) != -1,
+              var real = buf.withUnsafeBufferPointer({ $0.baseAddress.map { String(cString: $0) } }) else { return nil }
+        // F_GETPATH gives the true case and /private/tmp, /private/var; the roots use /tmp and /var.
+        for alias in ["/private/tmp/", "/private/var/"] where real.hasPrefix(alias) { real.removeFirst("/private".count) }
+        guard previewAllowed(URL(fileURLWithPath: real), roots: roots) else { return nil }
+        let total = Int(st.st_size)
+        let want = max(0, min(total, cap))
+        var data = Data(count: want)
+        var got = 0
+        let ok = data.withUnsafeMutableBytes { raw -> Bool in
+            guard let base = raw.baseAddress else { return true }
+            while got < want {
+                let n = Darwin.read(fd, base + got, want - got)
+                if n < 0 { if errno == EINTR { continue }; return false }
+                if n == 0 { break }
+                got += n
+            }
+            return true
+        }
+        guard ok else { return nil }
+        data.count = got
+        return (data, total)
+    }
+
+    /// A session's folders (resolved, missing ones skipped) plus the temporary folders.
+    static func previewRoots(_ folders: [String?]) -> [String] {
+        let own = folders.compactMap { $0 }.filter { !$0.isEmpty }
+            .map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath).standardizedFileURL.resolvingSymlinksInPath().path }
+        return own + previewTempRoots
+    }
+
+    /// Inside one of `roots` (resolved paths), and nothing that holds keys, logins or JoinerCode's own
+    /// state. `url` must already have its symlinks resolved.
+    static func previewAllowed(_ url: URL, roots: [String]) -> Bool {
+        let p = url.path
+        func inside(_ root: String) -> Bool { root != "/" && (p == root || p.hasPrefix(root.hasSuffix("/") ? root : root + "/")) }
+        guard roots.contains(where: inside) else { return false }
+        let home = URL(fileURLWithPath: NSHomeDirectory()).standardizedFileURL.resolvingSymlinksInPath().path
+        let deniedFolders = [home + "/Library/Application Support/JoinerCode", home + "/.config"]
+        // JoinerCode's own state stays private, apart from the attachments folder (pasted and sent files).
+        if deniedFolders.contains(where: inside), !inside(home + "/" + ReadableAttachmentsFolder.path) { return false }
+        let banned: Set<String> = [".ssh", ".aws", ".gnupg", ".kube", ".docker", "Keychains", ".netrc", ".git-credentials"]
+        let parts = url.pathComponents
+        if parts.contains(where: banned.contains) { return false }
+        let name = url.lastPathComponent.lowercased()
+        let secretish = ["credential", "secret", "token", "password", "auth.json", ".env", "id_rsa", "id_ed25519", ".pem", ".p8", ".key"]
+        return !secretish.contains { name.contains($0) }
+    }
+
+    /// `<img src="cards/x.png">` and the like become data URIs, so the page shows its pictures on a
+    /// device that can't reach the Mac's files. Stops inlining past the data cap. Each picture's
+    /// symlinks are resolved before the check, so a link can't pull in a file from elsewhere.
+    static func inlineLocalImages(_ html: String, folder: URL, roots: [String]) -> String {
+        var out = html
+        var budget = previewDataCap
+        let pattern = /src=(["'])([^"':]+?\.(?:png|jpe?g|gif|webp|svg))\1/
+        for m in html.matches(of: pattern).reversed() {
+            let rel = String(m.output.2)
+            let file = folder.appendingPathComponent(rel).standardizedFileURL.resolvingSymlinksInPath()
+            guard budget > 0, previewAllowed(file, roots: roots), let (_, media) = FilePreview.kind(forExtension: file.pathExtension),
+                  let read = readConfined(file, roots: roots, cap: budget), read.total < budget else { continue }
+            let data = read.data
+            budget -= data.count
+            let q = String(m.output.1)
+            out.replaceSubrange(m.range, with: "src=\(q)data:\(media);base64,\(data.base64EncodedString())\(q)")
+        }
+        return out
+    }
+}

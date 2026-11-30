@@ -1,0 +1,10 @@
+# Written by scripts/build-ghosttykit.sh: what Vendor/libghostty-spm/GhosttyKit.xcframework was built
+# from. The xcframework itself is not in git; run the script to recreate it.
+GHOSTTY_REF=v1.4.0
+GHOSTTY_COMMIT=83fb95624b0439ee660c2679b43b38c8b63769cd
+SPM_REF=2.2.2026102101
+SPM_COMMIT=5b9cb63d83e687b4a66d6c3a3c2a840341c576d9
+ZIG_VERSION=0.17.0
+ARCHS=aarch64-macos
+LIBGHOSTTY_SHA256=002a903f6bfae9a2174051f667fd3e77653d603e4b60b7e5cc4128e4b3666d22
+BUILT=2026-10-29T20:04Z

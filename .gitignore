@@ -1,0 +1,42 @@
+.build/
+build/
+DerivedData/
+*.xcodeproj
+.swiftpm/
+Vendor/*.xcframework
+.DS_Store
+
+# TailscaleKit build (scripts/build-tailscalekit.sh)
+.vendor/
+Vendor/TailscaleKit.framework/
+Vendor/TailscaleKit.xcframework/
+
+# Ghostty engine builds (scripts/build-ghosttykit.sh, scripts/fetch-ghostty-vt.sh)
+Vendor/libghostty-spm/GhosttyKit.xcframework/
+Vendor/GhosttyVt/ghostty-vt.xcframework/
+
+# Local secrets and per-developer config. Never commit these.
+Config/Signing.local.xcconfig
+.env
+.env.*
+*.p8
+*.p12
+*.cer
+*.mobileprovision
+*.provisionprofile
+*.jks
+*.keystore
+keystore.properties
+apns.json
+AuthKey_*.p8
+google-services.json
+GoogleService-Info.plist
+service-account*.json
+.claude/settings.local.json
+local.properties
+
+# Agent instruction files and local agent state
+CLAUDE.md
+AGENTS.md
+.claude/
+.joiner/

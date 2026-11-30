@@ -1,0 +1,19 @@
+--- a/swift/TailscaleKit/OutgoingConnection.swift
++++ b/swift/TailscaleKit/OutgoingConnection.swift
+@@ -96,6 +96,16 @@
+         state = .closed
+     }
+ 
++    /// Hands the connected socket to the caller, who then owns it: reads, writes and closing.
++    /// JoinerCode runs its own encrypted framing over the raw socket.
++    public func detachFileDescriptor() -> Int32? {
++        guard state == .connected, conn != 0 else { return nil }
++        let fd = conn
++        conn = 0
++        state = .closed
++        return fd
++    }
++
+     /// Sends the given data to the connection
+     ///
+     /// @throws TailscaleError on failure

@@ -1,0 +1,108 @@
+{
+  "handshake" : {
+    "frame1" : "00000061010233f006ef4bed144ea0a5bb46c7067c7c2acec5f8cc811f3df59fdcd5ac7614e3cf8d0909778bda4d5aa386bc50b4ce040731e65c78bc6264adcf8915ecc1f72d45677ec8cf793f805ffa533716d0f22853264b4d5edd7490e35d4bad592533",
+    "frame2" : "00000030ff32c150195988671fcfd84fac64903190b70cad38eb2a730106a2069d5fde7b50f8f09d7b0aeb5cd104723e21eaa536",
+    "handshakeHash" : "67f01ee1d5ba181a7ff25565c264dcb20a3c454a0fba1e03059b63e6ff71027b",
+    "initiatorEphemeral" : {
+      "private" : "5152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f70",
+      "public" : "0233f006ef4bed144ea0a5bb46c7067c7c2acec5f8cc811f3df59fdcd5ac7614"
+    },
+    "initiatorStatic" : {
+      "private" : "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "public" : "07a37cbc142093c8b755dc1b10e86cb426374ad16aa853ed0bdfc0b2b86d1c7c"
+    },
+    "message1" : "0233f006ef4bed144ea0a5bb46c7067c7c2acec5f8cc811f3df59fdcd5ac7614e3cf8d0909778bda4d5aa386bc50b4ce040731e65c78bc6264adcf8915ecc1f72d45677ec8cf793f805ffa533716d0f22853264b4d5edd7490e35d4bad592533",
+    "message2" : "ff32c150195988671fcfd84fac64903190b70cad38eb2a730106a2069d5fde7b50f8f09d7b0aeb5cd104723e21eaa536",
+    "mode" : 1,
+    "payload1" : "",
+    "payload2" : "",
+    "prologue" : "4a6f696e6572436f64652f3101",
+    "protocol" : "Noise_IK_25519_ChaChaPoly_SHA256",
+    "responderComputerID" : "d4025bd8a87f0943",
+    "responderEphemeral" : {
+      "private" : "797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798",
+      "public" : "ff32c150195988671fcfd84fac64903190b70cad38eb2a730106a2069d5fde7b"
+    },
+    "responderStatic" : {
+      "private" : "292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748",
+      "public" : "46b1880a0dca97ae1618d3d8c04cc51b10fd08c1cd8839c1bbf4bd7fe014005d"
+    },
+    "transport" : [
+      {
+        "ciphertext" : "4023f27ec8800e93df140f1e6b3369d16aa865b0fdbc296b112db112",
+        "direction" : "initiatorToResponder",
+        "nonce" : 0,
+        "plaintext" : "70686f6e652d3e6d61632030"
+      },
+      {
+        "ciphertext" : "e4f8c5dd73a897224aa0cf327a4bced69d16b2a971905d811124e6fd",
+        "direction" : "responderToInitiator",
+        "nonce" : 0,
+        "plaintext" : "6d61632d3e70686f6e652030"
+      },
+      {
+        "ciphertext" : "7f0523cfe3f8133bb7c6789228c2c7b559bc1ce786a91e771b3ad215",
+        "direction" : "initiatorToResponder",
+        "nonce" : 1,
+        "plaintext" : "70686f6e652d3e6d61632031"
+      },
+      {
+        "ciphertext" : "962df2f02e6fc5345a303a7ead1f684432b90903dbf3daa4da7139e9",
+        "direction" : "responderToInitiator",
+        "nonce" : 1,
+        "plaintext" : "6d61632d3e70686f6e652031"
+      }
+    ]
+  },
+  "note" : "Records sent in order on one connection after the handshake. Each direction has its own nonce counter from 0.",
+  "samples" : [
+    {
+      "direction" : "initiatorToResponder",
+      "frame" : "017b2268656c6c6f223a7b225f30223a7b2261707056657273696f6e223a22312e342e30222c22726573756d65223a7b2272756e4944223a2272756e31222c22736571223a377d2c227769726556657273696f6e223a317d7d7d",
+      "name" : "json.hello",
+      "nonce" : 0,
+      "record" : "00017b2268656c6c6f223a7b225f30223a7b2261707056657273696f6e223a22312e342e30222c22726573756d65223a7b2272756e4944223a2272756e31222c22736571223a377d2c227769726556657273696f6e223a317d7d7d",
+      "wire" : "0000006b304ae632c5c85c92d155155502fc4801161e6a9af31d32321b7c14b90770ef984ebf1a6b21e4d4dfe96d183f3e6a49e9a14c02419512863ddc778f712f2131f2601caa4530159cc3414f337666a20b4b8b66f5b64bee4ce2f5437c9fa95a5f2127becffd09743fd6359a2c"
+    },
+    {
+      "direction" : "responderToInitiator",
+      "frame" : "017b2277656c636f6d65223a7b225f30223a7b22726561644f6e6c79223a66616c73652c22726573756d6564223a747275652c2272756e4944223a2272756e31222c227769726556657273696f6e223a317d7d7d",
+      "name" : "json.welcome",
+      "nonce" : 0,
+      "record" : "00017b2277656c636f6d65223a7b225f30223a7b22726561644f6e6c79223a66616c73652c22726573756d6564223a747275652c2272756e4944223a2272756e31222c227769726556657273696f6e223a317d7d7d",
+      "wire" : "000000658998ddd23abd932e4ba88a20ccfbbbe2aa2026f0c80f4c3e506d59f2b5c5205b2c885b1177b96114ba9448359b7e77e6965b93f31c22af2605760caf2c7bb6bd7a385f4f18c35098dd9bc30c5db1f68db3c837edd7180bb4d6a8b73b09ba2a8adc813cb4b3"
+    },
+    {
+      "direction" : "responderToInitiator",
+      "frame" : "017b226576656e74223a7b226576656e74223a7b227475726e4d61726b6572223a7b225f30223a7b226174223a22323032362d31312d30365432313a32303a30305a222c226b696e64223a227374617274222c2273657373696f6e4944223a227331227d7d7d2c22736571223a387d7d",
+      "name" : "json.event",
+      "nonce" : 1,
+      "record" : "00017b226576656e74223a7b226576656e74223a7b227475726e4d61726b6572223a7b225f30223a7b226174223a22323032362d31312d30365432313a32303a30305a222c226b696e64223a227374617274222c2273657373696f6e4944223a227331227d7d7d2c22736571223a387d7d",
+      "wire" : "00000081fb4deaff7569c835407720349d7d60d8f026a528b83b0675c971684469e060f7697a07bd51443b98132acac31502ba58186504a6e61be9f78280ac64e27fa366b74bfd93800e4af95a32f1db6704ff89fa5d49ce766568c9f4165ced8482e98a3b257051b91a8cf6e1d51131b991557e62d1d85b4ab53de4eb210c42ebebfb27b6"
+    },
+    {
+      "direction" : "responderToInitiator",
+      "frame" : "020273311b5b33326d6f6b1b5b306d0d0a",
+      "name" : "terminal.output",
+      "nonce" : 2,
+      "record" : "00020273311b5b33326d6f6b1b5b306d0d0a",
+      "wire" : "00000022efc6047fee5f030f39603fdae9b8d23831865041f5a64a80e69f9f6d87e11e1a6c9c"
+    },
+    {
+      "direction" : "initiatorToResponder",
+      "frame" : "017b2270696e67223a7b226964223a317d7d",
+      "name" : "json.ping",
+      "nonce" : 1,
+      "record" : "00017b2270696e67223a7b226964223a317d7d",
+      "wire" : "000000230f6c3783f6bc4331f49f2381d94a8026a5ad6a481994e37babb4b96b61773474badbee"
+    },
+    {
+      "direction" : "responderToInitiator",
+      "frame" : "021873657373696f6e2d776974682d612d6c6f6e6765722d6964",
+      "name" : "terminal.empty",
+      "nonce" : 3,
+      "record" : "00021873657373696f6e2d776974682d612d6c6f6e6765722d6964",
+      "wire" : "0000002b9145423aa6d994ddb1e2d5ff788cde1098f4ba712b9b17fab8a3df53e7a6890f3be56c018910a49c6fa468"
+    }
+  ]
+}

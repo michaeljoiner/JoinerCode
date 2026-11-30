@@ -1,0 +1,13 @@
+// Signing and identifiers for the Xcode targets in project.yml.
+// Do not put your own values here. Copy Signing.example.xcconfig to Signing.local.xcconfig
+// (git ignores it) and set them there; it overrides these defaults.
+
+// Your Apple Developer team ID (10 characters). Empty means ad hoc or simulator only builds.
+JC_DEVELOPMENT_TEAM =
+
+// Reverse-DNS prefix for the iPhone app. The notification extension and widgets append
+// .notifications and .widgets, the App Group is group.<prefix>, and the Mac app sends pushes
+// with this as the APNs topic.
+JC_BUNDLE_PREFIX = com.example.joinercode
+
+#include? "Signing.local.xcconfig"
