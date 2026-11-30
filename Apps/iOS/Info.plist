@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<key>CFBundleDisplayName</key>
+	<string>JoinerCode</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>JoinerCode</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.1.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<key>JCAppGroup</key>
+	<string>group.$(JC_BUNDLE_PREFIX)</string>
+	<key>NSCameraUsageDescription</key>
+	<string>JoinerCode uses the camera to scan the pairing code shown on your Mac and to take photos you send to your agents.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>JoinerCode asks for Face ID before it opens and before it allows a risky command.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>JoinerCode connects straight to your Mac when both are on the same network, which is faster than going through a relay.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>JoinerCode uses the microphone to dictate messages to your agents.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>JoinerCode turns your speech into text for messages to your agents.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>remote-notification</string>
+	</array>
+	<key>UILaunchScreen</key>
+	<dict/>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+	</array>
+	<key>UIUserInterfaceStyle</key>
+	<string>Dark</string>
+</dict>
+</plist>
