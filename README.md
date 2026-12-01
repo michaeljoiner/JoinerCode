@@ -57,7 +57,9 @@ The screenshots come from the app's demo mode with made-up projects (see [Demo m
 - For the Android app: JDK 17 and the Android SDK
 - For phones: a [Tailscale](https://tailscale.com) account
 
-There are no prebuilt releases yet, so you build the app yourself.
+You build the Mac and iPhone apps yourself. A signed Android APK is on the
+[Releases](https://github.com/michaeljoiner/JoinerCode/releases) page; check its SHA-256 and signing
+certificate against the release notes before you install it.
 
 ## Quick start
 
