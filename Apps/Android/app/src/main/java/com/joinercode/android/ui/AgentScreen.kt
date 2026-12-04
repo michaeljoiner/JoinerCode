@@ -82,6 +82,8 @@ import com.joinercode.android.app.ViewMode
 import com.joinercode.android.feed.FeedItem
 import com.joinercode.android.feed.FeedModel
 import com.joinercode.android.feed.ToolInfo
+import com.joinercode.android.feed.Delivery
+import com.joinercode.android.feed.PendingMessage
 import com.joinercode.android.notify.RemoteJobNotices
 import com.joinercode.android.protocol.Command
 import com.joinercode.android.protocol.ModelName
@@ -146,8 +148,9 @@ fun AgentScreen(model: AppModel, link: MacLink, sessionID: String) {
     val feedState by feed.state.collectAsState()
     var picked by remember(session.harnessID) { mutableStateOf(model.viewMode(session.harnessID)) }
     // What the owner picked for this harness, else Reader when the session has turns, else Terminal.
+    // Reader unavailable (no transcript yet): a running session may still be opened in Reader, which then says why.
     val mode = when {
-        feedState.available == false -> ViewMode.TERMINAL
+        feedState.available == false -> if (session.isRunning && picked == ViewMode.READER) ViewMode.READER else ViewMode.TERMINAL
         picked != null -> picked
         feedState.available == true || feedState.loadError != null -> ViewMode.READER
         else -> null
@@ -163,7 +166,8 @@ fun AgentScreen(model: AppModel, link: MacLink, sessionID: String) {
     Column(Modifier.fillMaxSize().background(c.bg).statusBarsPadding().imePadding()) {
         Column(if (split != null) Modifier.height((split.top.dp - statusTop).coerceAtLeast(0.dp)) else Modifier.weight(1f)) {
             TopBar(model, session.title, subtitle(state.project(session.projectID)?.name, state.harness(session.harnessID)?.displayName ?: session.harnessID, state.account(session.accountID)?.label)) {
-                AgentMenu(model, link, session, subagents.size) { model.open(Route.SubagentFeed(link.id, sessionID, "", "")) }
+                AgentMenu(model, link, session, subagents.size, { model.open(Route.SubagentFeed(link.id, sessionID, "", "")) },
+                    { model.open(Route.AgentFiles(link.id, sessionID)) })
             }
             Row(Modifier.padding(horizontal = 20.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 StateLabel(session)
@@ -178,7 +182,7 @@ fun AgentScreen(model: AppModel, link: MacLink, sessionID: String) {
                     color = c.accent, fontSize = 13.sp)
             }
             RemoteJobNotices.live(sessionID, state.remoteJobs)?.let { RemoteJobStrip(model, link, it) }
-            if (feedState.available != false) ModePicker(mode) { picked = it; model.setViewMode(session.harnessID, it) }
+            if (feedState.available != false || session.isRunning) ModePicker(mode) { picked = it; model.setViewMode(session.harnessID, it) }
             when (mode) {
                 ViewMode.READER -> Feed(feed, link, sessionID, null, session, Modifier.weight(1f), session.title,
                     footer = {
@@ -196,6 +200,7 @@ fun AgentScreen(model: AppModel, link: MacLink, sessionID: String) {
         if (split != null) Spacer(Modifier.height(split.gap.dp))
         Column(if (split != null) Modifier.weight(1f).padding(top = 8.dp) else Modifier) {
             terminal?.let { t -> Box(Modifier.padding(horizontal = 12.dp)) { t.keys() } }
+            if (mode == ViewMode.TERMINAL) TerminalDeliveryLine(feedState.pending.lastOrNull())
             Box(Modifier.navigationBarsPadding().padding(horizontal = 12.dp, vertical = 6.dp)) {
                 when {
                     readOnly -> Text("This phone is watch only.", Modifier.fillMaxWidth().padding(12.dp), color = c.text2, textAlign = TextAlign.Center)
@@ -213,6 +218,30 @@ fun AgentScreen(model: AppModel, link: MacLink, sessionID: String) {
             }
         }
     }
+}
+
+/** What the composer's last message did, in words for the Terminal view, where the bubbles aren't shown. */
+object TerminalDelivery {
+    fun words(d: Delivery): String = when (d) {
+        Delivery.SENDING, Delivery.CHECKING -> "Sending…"
+        Delivery.DELIVERED, Delivery.SENT -> "Sent"
+        Delivery.QUEUED -> "Waits until the agent is idle"
+        Delivery.NOT_DELIVERED -> "Not delivered"
+    }
+}
+
+/** One line under the terminal keys for the newest message sent from the composer. A settled "Sent" fades after a few seconds. */
+@Composable
+private fun TerminalDeliveryLine(p: PendingMessage?) {
+    if (p == null) return
+    var hidden by remember(p.id, p.delivery) { mutableStateOf(false) }
+    if (p.delivery == Delivery.DELIVERED || p.delivery == Delivery.SENT) {
+        LaunchedEffect(p.id, p.delivery) { delay(4_000); hidden = true }
+    }
+    if (hidden) return
+    val c = JC.c
+    Text(TerminalDelivery.words(p.delivery) + (if (p.failed && !p.reason.isNullOrBlank()) ". ${p.reason}" else ""),
+        Modifier.padding(horizontal = 20.dp, vertical = 2.dp), color = if (p.failed) c.red else c.text2, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
 }
 
 /** Reader or Terminal, a two-segment switch under the header. */
@@ -420,7 +449,7 @@ fun TopBar(model: AppModel, title: String, subtitle: String?, actions: @Composab
 }
 
 @Composable
-private fun AgentMenu(model: AppModel, link: MacLink, s: Session, subagents: Int, openSubagents: () -> Unit) {
+private fun AgentMenu(model: AppModel, link: MacLink, s: Session, subagents: Int, openSubagents: () -> Unit, openFiles: () -> Unit) {
     val scope = rememberCoroutineScope()
     var open by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
@@ -437,6 +466,7 @@ private fun AgentMenu(model: AppModel, link: MacLink, s: Session, subagents: Int
             }
             item("Rename") { renaming = true }()
             item(if (detailed) "Show fewer steps" else "Show every step") { model.setDetailed(!detailed) }()
+            item("Files", openFiles)()
             if (subagents > 0) item("Subagents ($subagents)", openSubagents)()
             if (s.harnessID == "claude" && s.isRunning) {
                 HorizontalDivider()

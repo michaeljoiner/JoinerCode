@@ -114,6 +114,7 @@ extension AppModel {
             action("new", "New agent", hint: "\u{2318}N") { $0.openLauncher() }
             action("coord", "New coordinator") { $0.openLauncher(coordinator: true) }
         }
+        action("oneoff", "New one-off agent (no project)", hint: "\u{21E7}\u{2318}N") { $0.openLauncher(project: Project.generalID) }
         if let current {
             action("compact", "Compact \(current.title)") { $0.send(.sessionAction(sessionID: current.id, action: .compact)) }
             action("side", "Side question to \(current.title)", hint: "\u{2318};") { $0.sideChatSession = current.id }

@@ -1,0 +1,56 @@
+import Foundation
+
+// Real iPhones and Android phones, through mobilecli. Simulators and emulators keep sim_, emu_ and ui_.
+extension ToolCatalog {
+    private static let phoneDevice = str("device", "Phone id or name from phone_list. Omit to use the phone you hold, else the only one connected.")
+    private static let phoneForce = bool("force", "Take a phone another agent holds. Only when the user or your coordinator asked for it.")
+
+    static let phone: [ToolDefinition] = [
+        makeTool("phone_list", "List real phones", .mobile,
+             "Lists real iPhones and Android phones connected to this Mac by USB or the network (not simulators or emulators: use sim_list and emu_list), with who holds each. Start here for any work on a physical phone, including App Store apps you did not build.",
+             [], .readOnlyTool, timeout: 60),
+        makeTool("phone_setup", "Prepare a phone", .mobile,
+             "Readies a phone for the other phone_ tools. On an iPhone it installs mobilecli's helper app (an XCTest runner) signed with a development profile from this Mac, once per phone; up to a few minutes. Android needs nothing. Call it first on an iPhone; if it reports an untrusted developer, ask the owner to trust it in Settings > General > VPN & Device Management.",
+             [phoneDevice, phoneForce], .idempotentMutating, timeout: 330),
+        makeTool("phone_apps", "Phone apps", .mobile,
+             "Lists every app installed on the phone (App Store apps included) with bundle id or package name, name and version.",
+             [phoneDevice, phoneForce], .readOnlyTool, timeout: 90),
+        makeTool("phone_launch", "Launch phone app", .mobile,
+             "Opens an installed app on the phone by bundle id (iOS) or package name (Android), from phone_apps.",
+             [phoneDevice, str("app", "Bundle id or package name.", req: true), phoneForce], timeout: 90),
+        makeTool("phone_terminate", "Close phone app", .mobile,
+             "Force-quits an app on the phone. Launch it again for a cold start.",
+             [phoneDevice, str("app", "Bundle id or package name.", req: true), phoneForce], timeout: 60),
+        makeTool("phone_open_url", "Open URL on phone", .mobile,
+             "Opens a URL or deep link on the phone.",
+             [phoneDevice, str("url", "http(s) URL or deep link.", req: true), phoneForce], timeout: 60),
+        makeTool("phone_screenshot", "Phone screenshot", .mobile,
+             "Takes a screenshot of the phone's screen. Read the screen with phone_tree first when you need to tap: it is text, cheaper, and gives refs.",
+             [phoneDevice, bool("fullSize", "Send the native PNG instead of a 1200 px JPEG."),
+              str("savePath", "Also save the native PNG to this absolute path (for reports and galleries)."), phoneForce],
+             .readOnlyTool, timeout: 90),
+        makeTool("phone_tree", "Phone UI tree", .mobile,
+             "Lists what is on the phone's screen as indented text: each element's type, label, value and a ref like @e5 for phone_tap. Works in any app, App Store apps included.",
+             [phoneDevice, bool("full", "Include the keyboard and status bar, normally left out."), phoneForce], .readOnlyTool, timeout: 90),
+        makeTool("phone_tap", "Tap on phone", .mobile,
+             "Taps an element by ref from the latest phone_tree, or a point in screen points (x, y). double for a double tap, longPressMs for a long press.",
+             [phoneDevice, str("ref", "Element ref from phone_tree, such as @e5."), num("x", "X in screen points."), num("y", "Y in screen points."),
+              bool("double", "Double tap."), int("longPressMs", "Hold for this many milliseconds instead of tapping."), phoneForce], timeout: 60),
+        makeTool("phone_swipe", "Swipe on phone", .mobile,
+             "Swipes on the phone: direction (up scrolls further down a list, down scrolls back, left, right), or fromX, fromY, toX, toY in screen points.",
+             [phoneDevice, str("direction", "up, down, left or right.", oneOf: ["up", "down", "left", "right"]),
+              num("fromX", "Start X."), num("fromY", "Start Y."), num("toX", "End X."), num("toY", "End Y."),
+              int("durationMs", "How long the swipe takes."), phoneForce], timeout: 60),
+        makeTool("phone_type", "Type on phone", .mobile,
+             "Types text into the focused field on the phone. Tap the field first. replace swaps the field's whole text.",
+             [phoneDevice, str("text", "Text to type.", req: true), bool("replace", "Replace the field's text instead of adding to it."),
+              bool("pressEnter", "Press Enter afterwards."), phoneForce], timeout: 90),
+        makeTool("phone_button", "Phone button", .mobile,
+             "Presses a hardware button: HOME, POWER, VOLUME_UP, VOLUME_DOWN or ENTER; Android also BACK and APP_SWITCH.",
+             [phoneDevice, str("button", "Button name.", req: true,
+                               oneOf: ["HOME", "POWER", "VOLUME_UP", "VOLUME_DOWN", "ENTER", "BACK", "APP_SWITCH"]), phoneForce], timeout: 30),
+        makeTool("phone_release", "Release phone", .mobile,
+             "Lets go of a phone you hold so another agent can use it. Phones are also released when your session ends.",
+             [phoneDevice], .idempotentMutating, timeout: 60),
+    ]
+}

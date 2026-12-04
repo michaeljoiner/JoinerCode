@@ -152,6 +152,7 @@ private fun RouteScreen(model: AppModel, route: Route) {
     when (route) {
         is Route.Agent -> AgentScreen(model, link, route.sessionID)
         is Route.SubagentFeed -> SubagentScreen(model, link, route)
+        is Route.AgentFiles -> AgentFilesScreen(model, link, route.sessionID)
         is Route.NewAgent -> NewAgentScreen(model, link, route)
         is Route.AddProject -> AddProjectScreen(model, link)
         is Route.RemoteJobLog -> RemoteJobLogScreen(model, link, route.jobID)

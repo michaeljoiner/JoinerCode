@@ -148,14 +148,16 @@ import JoinerProtocol
         #expect(ClaudePlan.organizationType(configFile: s.root.appending(path: "missing.json")) == nil)
     }
 
-    /// The cu_ tools: listed unless switched off, never for coordinators.
+    /// Workers get every tool kind whatever their saved list; the cu_ tools go only when switched off, and
+    /// never for coordinators, which keep their own list.
     @Test func joinerComputerUseFiltersToolKinds() {
         let kinds: [ToolKind] = [.browser, .computerUse]
         let on = CapabilitySettings()
-        #expect(HarnessCapabilities.toolKinds(kinds, coordinator: false, settings: on) == kinds)
+        #expect(HarnessCapabilities.toolKinds(kinds, coordinator: false, settings: on) == ToolKind.allCases)
+        #expect(HarnessCapabilities.toolKinds([], coordinator: false, settings: on) == ToolKind.allCases)
         #expect(HarnessCapabilities.toolKinds(kinds, coordinator: true, settings: on) == [.browser])
         let off = CapabilitySettings(off: ["joiner": ["joinerComputerUse"]])
-        #expect(HarnessCapabilities.toolKinds(kinds, coordinator: false, settings: off) == [.browser])
+        #expect(HarnessCapabilities.toolKinds([], coordinator: false, settings: off) == ToolKind.allCases.filter { $0 != .computerUse })
     }
 
     @Test func foregroundFallbackDefaultsOffAndRoundTrips() throws {

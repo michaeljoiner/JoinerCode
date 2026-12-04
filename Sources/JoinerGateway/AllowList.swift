@@ -21,7 +21,7 @@ enum AllowList {
         case .revokeDevice(let id):
             guard let id, let deviceID, id == deviceID else { return .refuse("not allowed from a phone") }
             return .revokeSelf
-        case .listChanges, .readableTurns, .subagentTurns, .readableImage, .listFolders, .readFile:
+        case .listChanges, .readableTurns, .subagentTurns, .readableImage, .listFolders, .readFile, .listAgentFiles:
             return .forward
         case .addProject:
             return readOnly ? .refuse("this device is read-only") : .forward
@@ -62,7 +62,7 @@ enum AllowList {
     /// be large, and are not kept for replay).
     static func isRead(_ command: Command) -> Bool {
         switch command {
-        case .hello, .listChanges, .readableTurns, .subagentTurns, .readableImage, .listFolders, .readFile,
+        case .hello, .listChanges, .readableTurns, .subagentTurns, .readableImage, .listFolders, .readFile, .listAgentFiles,
              .buildHosts, .remoteJobs, .remoteJobLog, .watchRemoteJob: true
         default: false
         }

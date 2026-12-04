@@ -89,7 +89,9 @@ public enum ProjectKindDetector {
 /// Reply payload of `Command.readFile`: a file to show on the phone. Text kinds come as `text`;
 /// images and PDFs as base64 `data`. An HTML page's local pictures are inlined so it renders alone.
 public struct FilePreview: Codable, Sendable, Hashable {
-    public enum Kind: String, Codable, Sendable { case html, markdown, text, image, pdf }
+    /// `file`: any other file (a Word or Excel document, a video, an archive), sent as `data` for the
+    /// device to open with its own viewer or share. Clients older than it can't decode it.
+    public enum Kind: String, Codable, Sendable { case html, markdown, text, image, pdf, file }
     public var path: String
     public var kind: Kind
     public var mediaType: String
@@ -102,20 +104,83 @@ public struct FilePreview: Codable, Sendable, Hashable {
         self.path = path; self.kind = kind; self.mediaType = mediaType; self.text = text; self.data = data; self.truncated = truncated
     }
 
-    /// The file types a preview shows, by extension (lowercased, no dot).
+    /// Extensions shown as plain text.
+    public static let textExtensions: Set<String> = [
+        "txt", "log", "json", "jsonl", "csv", "tsv", "yaml", "yml", "toml", "ini", "cfg", "conf", "env.example", "xml", "plist",
+        "swift", "py", "js", "mjs", "cjs", "ts", "tsx", "jsx", "sh", "zsh", "bash", "fish", "ps1", "bat", "kt", "kts", "java",
+        "gradle", "rs", "go", "rb", "php", "c", "h", "m", "mm", "cpp", "hpp", "cc", "cs", "css", "scss", "sass", "less",
+        "sql", "graphql", "proto", "lua", "dart", "r", "scala", "vue", "svelte", "diff", "patch", "rst", "tex", "srt", "vtt",
+    ]
+
+    /// The file types a preview shows, by extension (lowercased, no dot). Nil: no preview by name
+    /// (`documentMediaType` says whether it still goes as a `file`).
     public static func kind(forExtension ext: String) -> (Kind, String)? {
+        let ext = ext.lowercased()
+        switch ext {
+        case "html", "htm": return (.html, "text/html")
+        case "md", "markdown", "mdx": return (.markdown, "text/markdown")
+        case "svg": return (.html, "image/svg+xml")
+        case "png": return (.image, "image/png")
+        case "jpg", "jpeg": return (.image, "image/jpeg")
+        case "gif": return (.image, "image/gif")
+        case "webp": return (.image, "image/webp")
+        case "heic": return (.image, "image/heic")
+        case "bmp": return (.image, "image/bmp")
+        case "tif", "tiff": return (.image, "image/tiff")
+        case "pdf": return (.pdf, "application/pdf")
+        default:
+            if textExtensions.contains(ext) { return (.text, "text/plain") }
+            if let media = documentMediaType(ext) { return (.file, media) }
+            return nil
+        }
+    }
+
+    /// Documents, media and archives a device opens with its own viewer (`Kind.file`).
+    public static func documentMediaType(_ ext: String) -> String? {
         switch ext.lowercased() {
-        case "html", "htm": (.html, "text/html")
-        case "md", "markdown": (.markdown, "text/markdown")
-        case "txt", "log", "json", "csv", "tsv", "yaml", "yml", "swift", "py", "js", "ts", "sh", "xml": (.text, "text/plain")
-        case "svg": (.html, "image/svg+xml")
-        case "png": (.image, "image/png")
-        case "jpg", "jpeg": (.image, "image/jpeg")
-        case "gif": (.image, "image/gif")
-        case "webp": (.image, "image/webp")
-        case "heic": (.image, "image/heic")
-        case "pdf": (.pdf, "application/pdf")
+        case "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        case "doc": "application/msword"
+        case "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        case "xls": "application/vnd.ms-excel"
+        case "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        case "ppt": "application/vnd.ms-powerpoint"
+        case "key": "application/vnd.apple.keynote"
+        case "pages": "application/vnd.apple.pages"
+        case "numbers": "application/vnd.apple.numbers"
+        case "rtf": "application/rtf"
+        case "odt": "application/vnd.oasis.opendocument.text"
+        case "ods": "application/vnd.oasis.opendocument.spreadsheet"
+        case "epub": "application/epub+zip"
+        case "zip": "application/zip"
+        case "mp4", "m4v": "video/mp4"
+        case "mov": "video/quicktime"
+        case "webm": "video/webm"
+        case "mp3": "audio/mpeg"
+        case "m4a": "audio/mp4"
+        case "wav": "audio/wav"
+        case "aac": "audio/aac"
+        case "ics": "text/calendar"
+        case "vcf": "text/vcard"
+        case "usdz": "model/vnd.usdz+zip"
         default: nil
         }
+    }
+}
+
+/// One file an agent made or changed, for the Files list on another device (`Command.listAgentFiles`).
+/// Open it with `Command.readFile`.
+public struct AgentFile: Codable, Sendable, Hashable, Identifiable {
+    public var id: String { path }
+    /// Absolute path on the computer.
+    public var path: String
+    public var size: Int
+    public var modified: Date
+    /// How a preview shows it; nil when the computer can only describe it (a client may still ask).
+    public var kind: FilePreview.Kind?
+    /// The agent wrote it with a tool (else it was found in the agent's folders, changed while it ran).
+    public var written: Bool?
+
+    public init(path: String, size: Int, modified: Date, kind: FilePreview.Kind?, written: Bool? = nil) {
+        self.path = path; self.size = size; self.modified = modified; self.kind = kind; self.written = written
     }
 }

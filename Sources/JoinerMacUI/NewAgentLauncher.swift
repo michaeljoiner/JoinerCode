@@ -14,7 +14,6 @@ struct NewAgentLauncher: View {
     @State private var chosenModel: String?
     @State private var chosenEffort: String?
     @State private var worktreeOverride: Bool?
-    @State private var disabledTools: Set<ToolKind> = []
     @State private var showOptions = false
     @FocusState private var focus: Bool
 
@@ -32,8 +31,10 @@ struct NewAgentLauncher: View {
     private var selectedAccount: Account? { accountID.flatMap { id in accounts.first { $0.id == id } } }
     private var accountProblem: String? { selectedAccount?.refusal(for: harnessID) }
     private var coordinatorBlocked: Bool { existingCoordinator != nil || !claudeInstalled }
+    /// The one-off choice: no code project. The daemon makes the General project on first use.
+    private var isGeneral: Bool { projectID == Project.generalID }
     private var canStart: Bool {
-        project != nil && accountProblem == nil && !(coordinatorMode && coordinatorBlocked)
+        (project != nil || isGeneral) && accountProblem == nil && !(coordinatorMode && (coordinatorBlocked || isGeneral))
     }
     private var startTitle: String { coordinatorMode ? "Start coordinator" : "Start agent" }
 
@@ -103,7 +104,7 @@ struct NewAgentLauncher: View {
     private func pick(_ id: ProjectID?) {
         projectID = id
         accountID = defaultAccount(for: harnessID)
-        if existingCoordinator != nil { coordinatorMode = false }
+        if existingCoordinator != nil || id == Project.generalID { coordinatorMode = false }
     }
 
     // MARK: Rows
@@ -115,7 +116,8 @@ struct NewAgentLauncher: View {
             }
             kindCard("Coordinator", "Plans the work and runs other agents. Doesn't edit code",
                      icon: "safari", tint: JC.coordinatorTint, on: coordinatorMode,
-                     disabledReason: projectID == nil ? nil : (existingCoordinator != nil ? "This project already has a coordinator"
+                     disabledReason: projectID == nil ? nil : (isGeneral ? "Only for a project"
+                                                              : existingCoordinator != nil ? "This project already has a coordinator"
                                                               : (!claudeInstalled ? "Needs Claude Code installed" : nil))) {
                 setCoordinatorMode(true)
             }
@@ -165,11 +167,18 @@ struct NewAgentLauncher: View {
             labeled("Project") {
                 Picker("Project", selection: Binding<ProjectID?>(get: { projectID }, set: { pick($0) })) {
                     if projectID == nil { Text("Choose a project").tag(ProjectID?.none) }
-                    ForEach(model.recentProjects) { p in Text(p.name).tag(Optional(p.id)) }
+                    Text("General (no project)").tag(Optional(Project.generalID))
+                    Divider()
+                    ForEach(model.recentProjects.filter { !$0.isGeneral }) { p in Text(p.name).tag(Optional(p.id)) }
                 }
                 .labelsHidden().pickerStyle(.menu).fixedSize()
                 Button("Add folder…") { if let p = model.addProjectFromFolder() { pick(p.id) } }
                     .buttonStyle(.plain).font(JC.ui(JC.Size.small)).foregroundStyle(JC.secondary)
+            }
+            if isGeneral {
+                Text("For one-off jobs like tidying a drive. Starts in ~/JoinerCode General and can work anywhere on this Mac.")
+                    .font(JC.ui(JC.Size.label)).foregroundStyle(JC.secondary)
+                    .padding(.leading, 76)
             }
             if let c = existingCoordinator {
                 HStack(spacing: 6) {
@@ -267,20 +276,10 @@ struct NewAgentLauncher: View {
                             Spacer(minLength: 0)
                         }
                     }
-                    if !coordinatorMode {
+                    if !coordinatorMode && !isGeneral {
                         Toggle("Own worktree", isOn: Binding(get: { worktreeOverride ?? autoWorktree }, set: { worktreeOverride = $0 }))
                             .toggleStyle(.checkbox)
                             .help("Works in a separate checkout so it doesn't collide with other agents. On by default when another agent is already running here.")
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Tools").font(JC.ui(JC.Size.label)).foregroundStyle(JC.secondary)
-                            WrapLayout(spacing: 14) {
-                                ForEach(ToolKind.allCases.filter { $0 != .gitWorktree }, id: \.self) { t in
-                                    Toggle(toolName(t), isOn: Binding(get: { !disabledTools.contains(t) },
-                                                                      set: { if $0 { disabledTools.remove(t) } else { disabledTools.insert(t) } }))
-                                        .toggleStyle(.checkbox)
-                                }
-                            }
-                        }
                     }
                 }
                 .font(JC.ui(JC.Size.body))
@@ -292,18 +291,7 @@ struct NewAgentLauncher: View {
 
     private var optionsSummary: String {
         if coordinatorMode { return "model and effort" }
-        return "model, worktree, tools" + (harnessID == "claude" ? ", chat mode" : "")
-    }
-
-    private func toolName(_ t: ToolKind) -> String {
-        switch t {
-        case .browser: "Browser"
-        case .iosSimulator: "iOS Simulator"
-        case .androidEmulator: "Android Emulator"
-        case .appStoreConnect: "App Store Connect"
-        case .computerUse: "Computer use"
-        case .gitWorktree: "Worktree"
-        }
+        return "model, worktree" + (harnessID == "claude" ? ", chat mode" : "")
     }
 
     private var buttons: some View {
@@ -321,19 +309,19 @@ struct NewAgentLauncher: View {
 
     private func start() {
         // A second Return (key repeat, a double press during the close animation) must not start another.
-        guard canStart, !model.launching, let p = project else { return }
+        guard canStart, !model.launching, let pid = project?.id ?? (isGeneral ? Project.generalID : nil) else { return }
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let harness: HarnessID = coordinatorMode ? "claude" : harnessID
         model.rememberModel(chosenModel, effort: chosenEffort, for: harness, role: coordinatorMode ? .coordinator : nil)
         let request = coordinatorMode
             ? NewSessionRequest(
-                projectID: p.id, harnessID: "claude", accountID: accountID, title: "Coordinator",
+                projectID: pid, harnessID: "claude", accountID: accountID, title: "Coordinator",
                 initialPrompt: text.isEmpty ? nil : text, useWorktree: false, role: .coordinator)
             : NewSessionRequest(
-                projectID: p.id, harnessID: harness, accountID: accountID,
+                projectID: pid, harnessID: harness, accountID: accountID,
                 title: nil, initialPrompt: text.isEmpty ? nil : text,
-                tools: ToolKind.allCases.filter { $0 != .gitWorktree && !disabledTools.contains($0) },
-                useWorktree: worktreeOverride ?? autoWorktree)
+                tools: ToolKind.allCases,
+                useWorktree: isGeneral ? false : (worktreeOverride ?? autoWorktree))
         // Not sent (daemon down): the launcher stays open with the text, and the banner says why.
         if model.launch(request) { prompt = "" }
     }
@@ -391,33 +379,5 @@ struct LauncherPromptBox: View {
         .padding(.horizontal, 7).padding(.vertical, 11)
         .frame(minHeight: 44, alignment: .topLeading)
         .glassSurface(.pill, cornerRadius: JC.Radius.card)
-    }
-}
-
-/// Left-to-right flow layout that wraps to new rows.
-struct WrapLayout: Layout {
-    var spacing: CGFloat = 6
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        arrange(width: proposal.width ?? 500, subviews: subviews).size
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let r = arrange(width: bounds.width, subviews: subviews)
-        for (i, f) in r.frames.enumerated() {
-            subviews[i].place(at: CGPoint(x: bounds.minX + f.minX, y: bounds.minY + f.minY), proposal: ProposedViewSize(f.size))
-        }
-    }
-
-    private func arrange(width: CGFloat, subviews: Subviews) -> (size: CGSize, frames: [CGRect]) {
-        var x: CGFloat = 0, y: CGFloat = 0, rowH: CGFloat = 0, maxX: CGFloat = 0
-        var frames: [CGRect] = []
-        for s in subviews {
-            let sz = s.sizeThatFits(.unspecified)
-            if x > 0, x + sz.width > width { x = 0; y += rowH + spacing; rowH = 0 }
-            frames.append(CGRect(origin: CGPoint(x: x, y: y), size: sz))
-            x += sz.width + spacing; rowH = max(rowH, sz.height); maxX = max(maxX, x - spacing)
-        }
-        return (CGSize(width: maxX, height: y + rowH), frames)
     }
 }

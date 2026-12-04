@@ -73,7 +73,7 @@ fun HomeScreen(model: AppModel, link: MacLink, showTitle: Boolean = true) {
     val groups = Project.sidebarOrder(state.projects).mapNotNull { p ->
         val list = state.sessionsIn(p.id).filter { it.id !in needing && matches(it) }.sortedByDescending { it.updatedAt }
         // A project with no agents keeps its header while not searching, so its New agent action stays in reach.
-        if (list.isEmpty() && (searching || p.id == "joinercode-scratch")) null else Triple(p, list.filter { it.isRunning }, list.filter { !it.isRunning })
+        if (list.isEmpty() && (searching || p.id == "joinercode-scratch" || p.id == Project.GENERAL_ID)) null else Triple(p, list.filter { it.isRunning }, list.filter { !it.isRunning })
     }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 96.dp)) {

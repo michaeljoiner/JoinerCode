@@ -46,6 +46,7 @@ struct AppCommands: Commands {
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
             Button("New Agent…") { model.openLauncher() }.keyboardShortcut("n")
+            Button("New One-Off Agent…") { model.openLauncher(project: Project.generalID) }.keyboardShortcut("n", modifiers: [.command, .shift])
             Button("Add Project…") { if let p = model.addProjectFromFolder() { model.select(.project(p.id)) } }
                 .keyboardShortcut("o")
         }

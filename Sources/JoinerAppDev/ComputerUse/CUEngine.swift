@@ -90,7 +90,7 @@ public actor CUEngine {
     /// Every check before an agent may touch an app: grants, policy, the owner's approval and the lease.
     private func begin(_ session: String?, _ spec: String?) async throws -> Target {
         guard let session else { throw CUError("Computer use needs an agent session.") }
-        if requireAccessibility, !CUPermissions.accessibility { throw CUError(CUPermissions.missingAccessibility) }
+        if requireAccessibility, !CUPermissions.accessibilityAsking { throw CUError(CUPermissions.missingAccessibility) }
         guard let spec, !spec.isEmpty else { throw CUError("Name the app: its name, bundle id or pid from cu_apps.") }
         guard let app = Self.find(spec) else {
             throw CUError("No running app matches '\(spec)'. Call cu_apps to list them, or cu_launch to start one.")
@@ -624,7 +624,7 @@ public actor CUEngine {
     /// `arguments` go to a freshly started app only (tests pass `-ApplePersistenceIgnoreState YES`).
     public func launch(session: String?, app spec: String, documentPath: String?, arguments: [String] = []) async -> CUReply {
         guard let session else { return .fail("Computer use needs an agent session.") }
-        if requireAccessibility, !CUPermissions.accessibility { return .fail(CUPermissions.missingAccessibility) }
+        if requireAccessibility, !CUPermissions.accessibilityAsking { return .fail(CUPermissions.missingAccessibility) }
         if let running = Self.find(spec) {
             do {
                 let t = Target(app: running)

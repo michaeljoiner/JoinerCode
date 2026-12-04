@@ -45,6 +45,7 @@ public enum BuildHosts {
               let free = await s.freeHost(),
               let text = BuildHostRouting.offer(command: command, host: free.host, health: free.health, why: why) else { return nil }
         offered.withLock { $0[key] = now }
+        await s.reserve(free.host.name)
         return text
     }
 
@@ -71,6 +72,7 @@ public enum BuildHosts {
             return false
         }
         guard !seen else { return nil }
+        if !waits { await s.reserve(pick.host.name) }
         return BuildHostRouting.routedOffer(command: command, host: pick.host, health: pick.health,
                                             always: routing.mode == .always, waits: waits)
     }

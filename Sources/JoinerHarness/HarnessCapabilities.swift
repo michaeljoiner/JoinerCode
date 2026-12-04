@@ -80,10 +80,13 @@ public enum HarnessCapabilities {
         !coordinator && settings.isOn(joinerComputerUseID, harness: joinerKey)
     }
 
-    /// The tool kinds a session's MCP server lists: `computerUse` goes when JoinerCode's computer use is
-    /// off or the session is a coordinator.
+    /// The tool kinds a session's MCP server lists. Every worker gets every kind, whatever its saved list
+    /// says: agents started by a coordinator, the CLI or a resume carry an empty list, and the owner wants
+    /// all tools on all agents. A coordinator keeps its saved list. `computerUse` goes when JoinerCode's
+    /// computer use is switched off in Settings or the session is a coordinator.
     public static func toolKinds(_ kinds: [ToolKind], coordinator: Bool, settings: CapabilitySettings) -> [ToolKind] {
-        joinerComputerUse(coordinator: coordinator, settings: settings) ? kinds : kinds.filter { $0 != .computerUse }
+        let base = coordinator ? kinds : ToolKind.allCases
+        return joinerComputerUse(coordinator: coordinator, settings: settings) ? base : base.filter { $0 != .computerUse }
     }
 
     /// Whether Claude's built-in `computer-use` server should be on for one launch. Never on a plan that

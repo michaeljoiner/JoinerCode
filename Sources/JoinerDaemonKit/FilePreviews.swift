@@ -22,7 +22,9 @@ extension Daemon {
         guard let s = sessions[sid] else { reply(c, rid, false, "no such session"); return }
         let base = s.worktree?.path ?? s.cwd
         // Plus the attachments folder, so a phone can open a file it (or the Mac) attached.
+        // Plus each file the agent's own tools wrote, wherever it is (a report saved to the Desktop).
         let roots = Self.previewRoots([s.cwd, s.worktree?.path, projects[s.projectID]?.rootPath, AttachmentFolder.url.path])
+            + writtenFiles(sid).map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
         Self.previewQueue.async { [self] in
             let result = Self.buildPreview(raw, base: base, roots: roots)
             queue.async {
@@ -43,26 +45,39 @@ extension Daemon {
         if !path.hasPrefix("/") { path = (base as NSString).appendingPathComponent(path) }
         let url = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
         guard previewAllowed(url, roots: roots) else { return .failure(PreviewError(message: "That file can't be previewed from here.")) }
-        guard let (kind, media) = FilePreview.kind(forExtension: url.pathExtension) else {
-            return .failure(PreviewError(message: "No preview for .\(url.pathExtension) files."))
+        // No known extension: text when the start reads as UTF-8 with no NUL bytes, else the bytes as a file.
+        guard let (kind, media) = FilePreview.kind(forExtension: url.pathExtension) ?? sniffKind(url, roots: roots) else {
+            return .failure(PreviewError(message: "Couldn't read \(url.lastPathComponent)."))
         }
-        let cap = kind == .image || kind == .pdf ? previewDataCap : previewTextCap
+        let cap = kind == .image || kind == .pdf || kind == .file ? previewDataCap : previewTextCap
         guard let file = readConfined(url, roots: roots, cap: cap) else {
             return .failure(PreviewError(message: "Couldn't read \(url.lastPathComponent)."))
         }
         let data = file.data
         var out = FilePreview(path: url.path, kind: kind, mediaType: media)
         switch kind {
-        case .image, .pdf:
+        case .image, .pdf, .file:
             guard file.total <= previewDataCap else { return .failure(PreviewError(message: "\(url.lastPathComponent) is too big to preview.")) }
             out.data = data.base64EncodedString()
         case .html, .markdown, .text:
             var text = String(decoding: data, as: UTF8.self)
             if file.total > previewTextCap { out.truncated = true }
-            if kind == .html, media == "text/html" { text = inlineLocalImages(text, folder: url.deletingLastPathComponent(), roots: roots) }
+            if kind == .html, media == "text/html" {
+                text = inlineLocalAssets(text, folder: url.deletingLastPathComponent(), roots: roots)
+                text = inlineLocalImages(text, folder: url.deletingLastPathComponent(), roots: roots)
+            }
             out.text = text
         }
         return .success(out)
+    }
+
+    /// The kind of a file whose extension says nothing, from its first 8 KB.
+    static func sniffKind(_ url: URL, roots: [String]) -> (FilePreview.Kind, String)? {
+        guard let head = readConfined(url, roots: roots, cap: 8192)?.data else { return nil }
+        if !head.contains(0), String(data: head, encoding: .utf8) != nil || head.count == 8192 && String(decoding: head, as: UTF8.self).unicodeScalars.filter({ $0 == "\u{FFFD}" }).count < 4 {
+            return (.text, "text/plain")
+        }
+        return (.file, "application/octet-stream")
     }
 
     /// The agents' temporary folders: /tmp and this user's own temporary folder (not all of
@@ -132,6 +147,36 @@ extension Daemon {
         let name = url.lastPathComponent.lowercased()
         let secretish = ["credential", "secret", "token", "password", "auth.json", ".env", "id_rsa", "id_ed25519", ".pem", ".p8", ".key"]
         return !secretish.contains { name.contains($0) }
+    }
+
+    /// `<link rel="stylesheet" href="style.css">` and `<script src="app.js"></script>` next to the page
+    /// become inline `<style>` and `<script>`, so it looks and works the same on a device that can't
+    /// reach the Mac's files. Links to the web stay as they are. Same confinement and budget as pictures.
+    static func inlineLocalAssets(_ html: String, folder: URL, roots: [String]) -> String {
+        var out = html
+        var budget = previewTextCap
+        func read(_ rel: String) -> String? {
+            guard !rel.contains(":"), !rel.hasPrefix("//") else { return nil }
+            let file = folder.appendingPathComponent(rel).standardizedFileURL.resolvingSymlinksInPath()
+            guard budget > 0, previewAllowed(file, roots: roots),
+                  let r = readConfined(file, roots: roots, cap: budget), r.total < budget else { return nil }
+            budget -= r.data.count
+            return String(decoding: r.data, as: UTF8.self)
+        }
+        let css = /<link\b[^>]*?\brel=["']?stylesheet["']?[^>]*?\bhref=(["'])([^"']+?\.css)\1[^>]*>|<link\b[^>]*?\bhref=(["'])([^"']+?\.css)\3[^>]*?\brel=["']?stylesheet["']?[^>]*>/
+            .ignoresCase()
+        for m in out.matches(of: css).reversed() {
+            guard let rel = m.output.2 ?? m.output.4, let body = read(String(rel)) else { continue }
+            out.replaceSubrange(m.range, with: "<style>\n" + body.replacingOccurrences(of: "</style", with: "<\\/style") + "\n</style>")
+        }
+        let js = /<script\b([^>]*?)\bsrc=(["'])([^"']+?\.m?js)\2([^>]*)>\s*<\/script>/.ignoresCase()
+        for m in out.matches(of: js).reversed() {
+            guard let body = read(String(m.output.3)) else { continue }
+            let attrs = (String(m.output.1) + String(m.output.4)).trimmingCharacters(in: .whitespaces)
+            out.replaceSubrange(m.range, with: "<script" + (attrs.isEmpty ? "" : " " + attrs) + ">\n"
+                                + body.replacingOccurrences(of: "</script", with: "<\\/script") + "\n</script>")
+        }
+        return out
     }
 
     /// `<img src="cards/x.png">` and the like become data URIs, so the page shows its pictures on a

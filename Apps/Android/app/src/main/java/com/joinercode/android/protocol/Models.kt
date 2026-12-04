@@ -27,6 +27,10 @@ data class Project(
     val buildRouting: BuildRouting? = null,
 ) {
     companion object {
+        /** The built-in project for one-off agents. The Mac makes it on the first `newSession` that names it; it never gets a worktree or a coordinator. */
+        const val GENERAL_ID = "joinercode-general"
+        const val GENERAL_NAME = "General"
+
         /** The Mac sidebar's order: placed projects by `sortIndex`, then the rest oldest first. */
         fun sidebarOrder(list: List<Project>): List<Project> = list.sortedWith { a, b ->
             val x = a.sortIndex; val y = b.sortIndex
@@ -440,4 +444,19 @@ data class FilePreview(
     val text: String? = null,
     val data: String? = null,
     val truncated: Boolean? = null,
+) {
+    companion object {
+        /** `file`: any other document, picture or archive, sent as base64 [data] for the phone to open elsewhere. */
+        const val KIND_FILE = "file"
+    }
+}
+
+/** One file an agent made or changed (`listAgentFiles`); open it with `readFile`. [kind] is how a preview shows it, null when unknown. */
+@Serializable
+data class AgentFile(
+    val path: String,
+    val size: Long = 0,
+    val modified: Instant = Instant.EPOCH,
+    val kind: String? = null,
+    val written: Boolean? = null,
 )
