@@ -71,7 +71,7 @@ enum FixturePaths {
                         "LintFinding", "InstructionVersion", "TranscriptSummary", "TranscriptCheckpoint", "FolderListing",
                         "HarnessReleaseNotes", "AttachmentUpload", "DeviceInfo", "PairingOffer", "RemoteNetworkStatus", "UsageReport",
                         "ConversationSearchResult", "PushContent", "PairedMac", "BuildHost", "BuildHostsFile", "BuildHostHealth",
-                        "BuildHostState", "RemoteJob", "BuildRouting", "BuildHostCheckStep", "BuildHostKey", "RemoteJobLogChunk"]
+                        "BuildHostState", "RemoteJob", "BuildRouting", "BuildHostCheckStep", "BuildHostKey", "RemoteJobLogChunk", "AgentFile"]
         let missing = required.filter { !names.contains("model." + $0) }
         #expect(missing.isEmpty, "Models with no fixture: \(missing)")
         for older in ["page.full", "imageData", "filePreview", "pairing.qr", "pairing.code", "pairing.fingerprint", "push.sealed"] {

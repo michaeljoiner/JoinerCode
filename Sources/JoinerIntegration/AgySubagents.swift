@@ -38,9 +38,15 @@ final class AgySubagentWatcher: @unchecked Sendable {
         var steps: Int
     }
 
+    /// Told each new conversation id agy names (the first message of a session started without a
+    /// prompt, `/clear`), so phones stuck on "hasn't started yet" get the Reader without reopening.
+    private let onConversation: (@Sendable (String) -> Void)?
+    private var reportedConversation: String?
+
     init(directory: String = AgySubagentWatcher.directory, conversationID: @escaping @Sendable () -> String?,
+         onConversation: (@Sendable (String) -> Void)? = nil,
          emit: @escaping @Sendable ([SubagentSignal]) -> Void) {
-        self.directory = directory; self.conversationID = conversationID; self.emit = emit
+        self.directory = directory; self.conversationID = conversationID; self.onConversation = onConversation; self.emit = emit
     }
 
     func start() { queue.async { self.attach(); self.schedule() } }
@@ -119,6 +125,10 @@ final class AgySubagentWatcher: @unchecked Sendable {
 
     private func check() {
         guard !stopped, let root = conversationID(), !root.isEmpty else { return }
+        if root != reportedConversation {
+            reportedConversation = root
+            onConversation?(root)
+        }
         let rows = Self.children(of: root, dbPath: directory + "/conversation_summaries.db")
         var signals: [SubagentSignal] = []
         for r in rows {

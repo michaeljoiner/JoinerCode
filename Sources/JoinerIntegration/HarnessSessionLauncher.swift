@@ -19,6 +19,39 @@ public final class HarnessSessionLauncher: SessionLauncher, OptionLaunching, Dir
     wait_for_resources and wait. Never boot more simulators or emulators than system_status allows.
     """
 
+    /// For a one-off agent in the General project (`Project.generalID`).
+    public static let generalHint = """
+     This is a one-off task, not a code project. Your working folder (~/\(Project.generalFolderName)) is a scratch \
+    folder: save reports, pages and other files you make there unless asked to put them elsewhere, so the owner \
+    can open them from their phone. Work wherever on this Mac the task needs. Before deleting, moving or \
+    overwriting anything you didn't make, list what you plan to change and ask first.
+    """
+
+    /// Names the build computers in every agent's instructions, so agents without the heavy-job hook
+    /// (agy, OpenCode) use them too, and hooked ones reach for them before the gate has to. Empty when
+    /// the project builds here only or no build computer is on.
+    public static func buildHostHint(project: Project?, hosts: [BuildHost]) -> String {
+        let on = hosts.filter(\.enabled)
+        let routing = project?.buildRouting ?? .default
+        guard !on.isEmpty, routing.mode != .local else { return "" }
+        let pool = routing.host.map { name in on.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame } } ?? on
+        guard let first = pool.first else { return "" }
+        let names = pool.map { h in h.os.map { "\(h.name) (\($0 == "mac" ? "Mac" : $0))" } ?? h.name }.joined(separator: ", ")
+        let when: String = switch routing.mode {
+        case .always: "Run every build and test there, not on this Mac."
+        case .prefer, .local: "Run builds and tests there whenever it is free; check with system_status or the build_hosts tool, and build here only when none is free."
+        case .offer: "When this Mac's build slot is busy, run builds and tests there instead of waiting."
+        }
+        // Leave --host out when several fit: JoinerCode then picks the free one with the most memory, and
+        // holds it briefly so the next agent's build goes to another.
+        let hostFlag = pool.count == 1 || routing.host != nil ? " --host \(first.name)" : ""
+        let label = pool.count == 1 ? "Build computer" : "Build computers"
+        let picks = pool.count == 1 ? "" : " Leave --host out and JoinerCode picks whichever is free, so parallel builds spread across them."
+        return " \(label) for this project: \(names). \(when) Use \"$JOINER_CLI\" remote run\(hostFlag) -- '<command>' "
+            + "(or the remote_run tool): it copies the project's files there, runs the command in the same folder and streams the output; "
+            + "add --pull <path> before -- to copy results back.\(picks) Archives, signing, uploads, Gradle, simulators and devices stay on this Mac."
+    }
+
     public let registry: HarnessRegistry
     private let daemon: DaemonHandle
     private let fixedCLIPath: String
@@ -88,7 +121,9 @@ public final class HarnessSessionLauncher: SessionLauncher, OptionLaunching, Dir
             mcpServerCommand: Self.mcpCommand(joinerCLIPath: joinerCLIPath, session: session, profile: manifest.toolProfile,
                                               token: daemon.sessionToken(for: session.id)),
             resumeConversationID: options?.resumeSessionID, fork: options?.forkSession ?? false,
-            sessionInstructions: Self.systemPromptHint + CoordinationPrompts.suffix(for: session, scout: !scoutArgs.isEmpty),
+            sessionInstructions: Self.systemPromptHint + (session.projectID == Project.generalID ? Self.generalHint
+                    : Self.buildHostHint(project: project, hosts: BuildHosts.service?.hosts() ?? []))
+                + CoordinationPrompts.suffix(for: session, scout: !scoutArgs.isEmpty),
             skills: Self.skillFiles(for: session), compactWindow: defaults.compactWindow)
 
         var args = spec.arguments
@@ -264,6 +299,7 @@ public final class HarnessSessionLauncher: SessionLauncher, OptionLaunching, Dir
         let watcher = AgySubagentWatcher(
             directory: agyFolder(session),
             conversationID: { registry.conversationID(for: session) },
+            onConversation: { id in daemon.apply(outcome: JoinerDaemonKit.HookOutcome(conversationID: id), to: sid) },
             emit: { signals in
                 var o = JoinerDaemonKit.HookOutcome()
                 o.subagents = signals

@@ -3,6 +3,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import ScreenCaptureKit
+import Synchronization
 import UniformTypeIdentifiers
 
 /// One top-level window as CGWindowList reports it.
@@ -70,9 +71,19 @@ enum CUCapture {
 /// The grants joinerd needs, read without prompting.
 public enum CUPermissions {
     public static var accessibility: Bool { AXIsProcessTrusted() }
+
+    /// Like `accessibility`, but the first miss of this joinerd run asks macOS, which adds this exact
+    /// joinerd to Privacy & Security > Accessibility and shows its own prompt. Without asking, joinerd
+    /// never appears there by itself, and a row added by hand for an older build doesn't count for this one.
+    public static var accessibilityAsking: Bool {
+        if AXIsProcessTrusted() { return true }
+        guard asked.withLock({ first in defer { first = true }; return !first }) else { return false }
+        return AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+    }
+    private static let asked = Mutex(false)
     public static var screenRecording: Bool { CGPreflightScreenCaptureAccess() }
 
-    static let howTo = "Ask the owner to turn it on for joinerd: JoinerCode Settings > Harnesses > Agent capabilities > Computer use (JoinerCode) has the buttons. It applies right away; no restart is needed for Accessibility, Screen Recording may need joinerd restarted."
+    static let howTo = "joinerd has asked macOS, so a joinerd row is now in System Settings > Privacy & Security > Accessibility. Ask the owner to turn that row on (and remove any older joinerd rows, which belong to earlier builds). It applies right away, no restart needed. Screen Recording may need joinerd restarted. JoinerCode Settings > Harnesses > Agent capabilities > Computer use (JoinerCode) opens both lists."
 
     public static var missingAccessibility: String {
         "Computer use needs Accessibility permission for joinerd, and it is off. " + howTo

@@ -138,6 +138,8 @@ public final class JoinerToolRouter: ToolRouter {
     let sdkPath: String?
     let projectRoot: @Sendable (SessionID?) -> String?
     let state = ToolState()
+    /// Real phones agents hold, and the mobilecli that drives them (`PhoneTools.swift`).
+    let phones = PhoneClaims()
     /// simslim (slim simulators). Its `cli` is nil when simslim isn't installed or the router is a test's.
     let simslim: SimSlimService
     /// Minutes with no tool use and no viewer before a device an agent booted is shut down.
@@ -186,6 +188,7 @@ public final class JoinerToolRouter: ToolRouter {
     public func sessionEnded(_ sessionID: SessionID) async {
         // Devices a hook leased for a shell boot become adopted (swept on the conservative clock).
         await admission.sessionEnded(sessionID)
+        await phones.sessionEnded(sessionID)
         for t in await state.takeTickets(session: sessionID) { await admission.release(t) }
         for r in await state.takeRecordings(session: sessionID) { _ = try? await Simctl(runner: runner, gate: OpenGate()).stopRecording(r.recording) }
         for r in await state.takeEmuRecordings(session: sessionID) { try? await adb.stopRecording(r.recording, pullTo: r.local) }
@@ -327,6 +330,7 @@ public final class JoinerToolRouter: ToolRouter {
             if let out = try await dispatchBrowserExtra(name: name, args: a, session: session) { return out }
             if let out = try await dispatchComputerUse(name: name, args: a, session: session) { return out }
             if let out = try await dispatchBuildHosts(name: name, args: a, session: session) { return out }
+            if let out = try await dispatchPhone(name: name, args: a, session: session) { return out }
             return .fail("Unknown tool: \(name)")
         }
     }

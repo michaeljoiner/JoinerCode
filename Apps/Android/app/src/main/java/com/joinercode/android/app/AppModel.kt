@@ -62,6 +62,8 @@ sealed interface Route {
 
     data class Agent(override val computer: String, val sessionID: String) : Route
     data class SubagentFeed(override val computer: String, val sessionID: String, val subagentID: String, val title: String) : Route
+    /** The files an agent made, newest first. */
+    data class AgentFiles(override val computer: String, val sessionID: String) : Route
     /** The start form: an agent, or the project's coordinator, on the computer whose page it was opened from. */
     data class NewAgent(override val computer: String, val projectID: String? = null, val coordinator: Boolean = false) : Route
     /** Browse the computer's folders and add one as a project. */

@@ -1,6 +1,7 @@
 package com.joinercode.android
 
 import com.joinercode.android.protocol.Account
+import com.joinercode.android.protocol.AgentFile
 import com.joinercode.android.protocol.AttachmentUpload
 import com.joinercode.android.protocol.Attention
 import com.joinercode.android.protocol.BuildHost
@@ -13,6 +14,7 @@ import com.joinercode.android.protocol.BuildRoutingMode
 import com.joinercode.android.protocol.ClientKind
 import com.joinercode.android.protocol.Command
 import com.joinercode.android.protocol.CommandEnvelope
+import com.joinercode.android.protocol.FilePreview
 import com.joinercode.android.protocol.FolderListing
 import com.joinercode.android.protocol.FullState
 import com.joinercode.android.protocol.HarnessInfo
@@ -157,6 +159,7 @@ class WireFixturesTest {
         cmd("command.subagentTurns", Command.SubagentTurns("s1", "sa1", null))
         cmd("command.readableImage", Command.ReadableImageCmd("s1", null, "img1"))
         cmd("command.readFile", Command.ReadFile("s1", "out/index.html"))
+        cmd("command.listAgentFiles", Command.ListAgentFiles("s1"))
         cmd("command.resolveProposal", Command.ResolveProposal("pr1", true))
         cmd("command.stopSession", Command.StopSession("s1"))
         cmd("command.stopSessionAgain", Command.StopSession("s2"))
@@ -239,6 +242,17 @@ class WireFixturesTest {
         m("model.HostInfo") { assertEquals("mac", model("model.HostInfo", HostInfo.serializer(), strict = true).os) }
         m("model.HostInfo.windows") { assertEquals("windows", model("model.HostInfo.windows", HostInfo.serializer(), strict = true).os) }
         m("model.FullState") { model("model.FullState", FullState.serializer()) }
+        m("model.AgentFile") {
+            val files = model("model.AgentFile", ListSerializer(AgentFile.serializer()), strict = true)
+            assertEquals(listOf("html", "image"), files.map { it.kind })
+            assertEquals(listOf<Boolean?>(true, null), files.map { it.written })
+            assertEquals(90112L, files[1].size)
+        }
+        m("model.FilePreview.file") {
+            val f = model("model.FilePreview.file", FilePreview.serializer(), strict = true)
+            assertEquals(FilePreview.KIND_FILE, f.kind)
+            assertEquals("UEsDBA==", f.data)
+        }
         m("model.Project") { model("model.Project", Project.serializer()) }
         m("model.Session") { model("model.Session", Session.serializer()) }
         m("model.Attention") { model("model.Attention", Attention.serializer()) }

@@ -1,5 +1,6 @@
 package com.joinercode.android
 
+import com.joinercode.android.protocol.AgentFile
 import com.joinercode.android.protocol.Command
 import com.joinercode.android.protocol.CommandEnvelope
 import com.joinercode.android.protocol.DeliveryState
@@ -18,6 +19,7 @@ import com.joinercode.android.protocol.SessionState
 import com.joinercode.android.protocol.TurnKind
 import com.joinercode.android.protocol.parseInstant
 import com.joinercode.android.store.ClientStore
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import org.junit.Assert.assertEquals
@@ -166,6 +168,7 @@ class ProtocolDecodeTest {
         cmd("command.subagentTurns", Command.SubagentTurns("s1", "sa1", null), "r6")
         cmd("command.readableImage", Command.ReadableImageCmd("s1", null, "img1"), "r7")
         cmd("command.readFile", Command.ReadFile("s1", "out/index.html"), "r8")
+        cmd("command.listAgentFiles", Command.ListAgentFiles("s1"), "r8b")
         cmd("command.resolveProposal", Command.ResolveProposal("pr1", true), "r9")
         cmd("command.stopSession", Command.StopSession("s1"), "r10")
         cmd("command.restartSession", Command.RestartSession("s1", false), "r11")
@@ -204,6 +207,16 @@ class ProtocolDecodeTest {
         assertFalse(off.available); assertEquals("No transcript yet.", off.reason)
         assertEquals("image/png", JoinerWire.json.decodeFromString(ReadableImageData.serializer(), Fixtures["imageData"]).mediaType)
         assertEquals("# Hi", JoinerWire.json.decodeFromString(FilePreview.serializer(), Fixtures["filePreview"]).text)
+        val doc = JoinerWire.json.decodeFromString(FilePreview.serializer(), Fixtures["model.FilePreview.file"])
+        assertEquals("file", doc.kind); assertEquals("UEsDBA==", doc.data)
+        val files = JoinerWire.json.decodeFromString(ListSerializer(AgentFile.serializer()), Fixtures["model.AgentFile"])
+        assertEquals(2, files.size)
+        assertEquals("/Users/o/Code/app/report.html", files[0].path)
+        assertEquals(true, files[0].written); assertNull(files[1].written)
+        assertEquals(java.time.Instant.parse("2026-11-06T21:20:00Z"), files[0].modified)
+        // A kind this build doesn't know decodes as a plain string rather than failing the list.
+        val odd = JoinerWire.json.decodeFromString(ListSerializer(AgentFile.serializer()), """[{"path":"/a/b.x","size":1,"modified":"2026-11-06T21:20:00Z","kind":"hologram"}]""")
+        assertEquals("hologram", odd.single().kind)
     }
 
     /** The coordinator start, as coordinator-start-spec.md and PhoneCoordinatorStartTests pin it. */

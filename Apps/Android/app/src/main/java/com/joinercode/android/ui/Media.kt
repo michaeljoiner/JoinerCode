@@ -6,7 +6,9 @@ import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import android.util.Base64
 import android.util.LruCache
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -23,6 +25,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.text.style.TextAlign
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import androidx.compose.foundation.horizontalScroll
@@ -279,6 +282,7 @@ fun FilePreviewDialog(store: ClientStore, sessionID: String, path: String, onClo
     val context = LocalContext.current
     var file by remember { mutableStateOf<FilePreview?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    var openFailed by remember { mutableStateOf(false) }
     LaunchedEffect(path) {
         runCatching { store.request(Command.ReadFile(sessionID, path), FilePreview.serializer(), 30_000) }
             .onSuccess { file = it }.onFailure { error = it.message ?: "Couldn't open the file." }
@@ -288,6 +292,12 @@ fun FilePreviewDialog(store: ClientStore, sessionID: String, path: String, onClo
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(com.joinercode.android.protocol.HostPath.name(path), Modifier.weight(1f).padding(start = 12.dp), color = c.text, fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val opened = file
+                if (opened != null && (opened.data != null || opened.text != null)) {
+                    TextButton({
+                        if (!OpenIn.open(context, opened)) openFailed = true
+                    }) { Text("Open in…", color = c.accent, fontWeight = FontWeight.SemiBold) }
+                }
                 TextButton(onClose) { Text("Done", color = c.accent, fontWeight = FontWeight.SemiBold) }
             }
             val f = file
@@ -302,18 +312,34 @@ fun FilePreviewDialog(store: ClientStore, sessionID: String, path: String, onClo
                 f.kind == "pdf" && f.data != null -> PdfPages(f.data, context.cacheDir)
                 f.kind == "html" && f.text != null -> AndroidView({ ctx ->
                     WebView(ctx).apply {
-                        // A page an agent wrote: shown, not run. No scripts, no file or network access from it.
-                        settings.javaScriptEnabled = false
+                        // A page an agent wrote. Scripts run and may load from the web (reports often pull a chart
+                        // library from a CDN), as on iOS, but the page can't reach the phone's files and nothing may
+                        // navigate away from it: every link is swallowed.
+                        settings.javaScriptEnabled = true
                         settings.allowFileAccess = false
-                        settings.blockNetworkLoads = true
+                        settings.allowContentAccess = false
+                        settings.blockNetworkLoads = false
+                        settings.setSupportMultipleWindows(false)
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = true
+                        }
                         loadDataWithBaseURL(null, f.text, f.mediaType.ifEmpty { "text/html" }, "utf-8", null)
                     }
                 }, Modifier.fillMaxSize())
+                f.kind == FilePreview.KIND_FILE -> Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center) {
+                    FileGlyph(c.accent, 40.dp)
+                    Text(com.joinercode.android.protocol.HostPath.name(f.path), Modifier.padding(top = 12.dp), color = c.text, fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+                    Text("This kind of file opens in another app.", Modifier.padding(top = 4.dp, bottom = 12.dp), color = c.text2, fontSize = 14.sp, textAlign = TextAlign.Center)
+                    TextButton({ if (!OpenIn.open(context, f)) openFailed = true }) { Text("Open in…", color = c.accent, fontWeight = FontWeight.SemiBold) }
+                }
                 f.kind == "markdown" && f.text != null -> MarkdownText(f.text, Modifier.verticalScroll(rememberScrollState()).padding(20.dp))
                 else -> Text(f.text ?: "", Modifier.verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState()).padding(16.dp),
                     color = c.text, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
             }
             if (f?.truncated == true) Text("Only the start of the file came over.", Modifier.padding(12.dp), color = c.text2, fontSize = 13.sp)
+            if (openFailed) Text("Couldn't open this file.", Modifier.padding(12.dp), color = c.red, fontSize = 13.sp)
         }
     }
 }

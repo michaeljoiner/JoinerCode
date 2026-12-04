@@ -331,6 +331,8 @@ extension Daemon {
         let obj = HookJSON.object(payload) ?? [:]
         if s.harnessID == "claude", let cid = obj["session_id"] as? String { noteConversationID(cid, for: sid) }
         status.sessions[sid, default: SessionStatusState()].touch(now)
+        // Files a subagent writes count too, so this runs before the subagent check.
+        noteAgentFileWrite(event: event, payload: payload, object: obj, sessionID: sid)
         // A subagent's own tool calls say nothing about the main agent's turn (the tracker in
         // Subagents.swift still gets them).
         if Self.isSubagentEvent(obj) { return subagentScoped(outcome, sessionID: sid) }

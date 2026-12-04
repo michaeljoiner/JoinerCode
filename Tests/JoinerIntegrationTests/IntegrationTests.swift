@@ -160,7 +160,9 @@ struct IntegrationTests {
         #expect(a.firstIndex(of: "--append-system-prompt").map { a[$0 + 1].hasPrefix(HarnessSessionLauncher.systemPromptHint) } == true)
         let settingsPath = try #require(a.firstIndex(of: "--settings").map { a[$0 + 1] })
         let mcpPath = try #require(a.firstIndex(of: "--mcp-config").map { a[$0 + 1] })
-        #expect(spec.environment["JOINER_TOOLS"] == "iosSimulator,browser")
+        // A worker gets every tool kind, whatever the session saved (here iosSimulator and browser).
+        let allKinds = ToolKind.allCases.map(\.rawValue).joined(separator: ",")
+        #expect(spec.environment["JOINER_TOOLS"] == allKinds)
         #expect(spec.environment["JOINER_USER_STATUSLINE"] == "echo mine")
         #expect(spec.environment["CLAUDE_CONFIG_DIR"] == accountDir)
         #expect(spec.environment["JOINER_SESSION_ID"] == "sess-1")
@@ -176,7 +178,7 @@ struct IntegrationTests {
         let mcp = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: mcpPath))) as? [String: Any])
         let server = try #require((mcp["mcpServers"] as? [String: Any])?["joiner"] as? [String: Any])
         #expect(server["command"] as? String == "/opt/joiner/joiner")
-        #expect(server["args"] as? [String] == ["mcp", "--session", "sess-1", "--tools", "iosSimulator,browser",
+        #expect(server["args"] as? [String] == ["mcp", "--session", "sess-1", "--tools", allKinds,
                                                 "--role", "worker", "--profile", "full"])
         // The skill pack rides along as a per-session Claude plugin.
         let pluginDir = try #require(a.firstIndex(of: "--plugin-dir").map { a[$0 + 1] })

@@ -66,6 +66,26 @@ public actor BuildHostService {
     private var health: [String: BuildHostHealth] = [:]
     private var probes: [String: Task<BuildHostHealth, Never>] = [:]
     private var localXcode: (version: String?, build: String?, at: Date)?
+    /// Hosts just handed to an agent (an offer, a routed reply, a picked job) and when that hold ends. Until
+    /// the job starts and the host reports busy, they read as busy, so the next agent gets another one.
+    private var reserved: [String: Date] = [:]
+    public static let reserveFor: TimeInterval = 120
+
+    /// Holds `name` for the job an agent was just told to run there.
+    public func reserve(_ name: String, seconds: TimeInterval = BuildHostService.reserveFor, now: Date = Date()) {
+        reserved[name.lowercased()] = now.addingTimeInterval(seconds)
+    }
+
+    private func unreserve(_ name: String) { reserved[name.lowercased()] = nil }
+
+    /// `h` as routing should see it: busy while a hold on it lasts.
+    private func withHold(_ h: BuildHostHealth, now: Date = Date()) -> BuildHostHealth {
+        guard h.busyWith == nil, let until = reserved[h.name.lowercased()] else { return h }
+        if until <= now { reserved[h.name.lowercased()] = nil; return h }
+        var out = h
+        out.busyWith = "a job just sent there"
+        return out
+    }
 
     /// How long a probe result is trusted by default. Failures are kept longer so a sleeping build Mac
     /// isn't knocked on for every queued job.
@@ -108,9 +128,9 @@ public actor BuildHostService {
     public func health(of host: BuildHost, maxAge: TimeInterval = BuildHostService.freshFor, withMirror: Bool = false) async -> BuildHostHealth {
         if !withMirror, let h = health[host.name] {
             let limit = h.reachable ? maxAge : max(maxAge, maxAge > 0 ? Self.failureFreshFor : 0)
-            if Date().timeIntervalSince(h.checkedAt) < limit { return h }
+            if Date().timeIntervalSince(h.checkedAt) < limit { return withHold(h) }
         }
-        if let running = probes[host.name] { return await running.value }
+        if let running = probes[host.name] { return withHold(await running.value) }
         let local = await localXcodeVersion()
         let transport = self.transport
         let task = Task { await Self.probe(host, transport: transport, localXcode: local, withMirror: withMirror) }
@@ -120,7 +140,7 @@ public actor BuildHostService {
         if h.mirrorBytes == nil, let old = health[host.name]?.mirrorBytes { h.mirrorBytes = old }
         store(h)
         rememberDetails(host, h)
-        return h
+        return withHold(h)
     }
 
     /// Saves the OS (and its usual shell) the first time a host answers, so later calls skip detection.
@@ -321,6 +341,8 @@ public actor BuildHostService {
 
         let commandText = words.count == 1 ? words[0] : ShellQuote.join(words)
         let (host, h) = try await pickHost(req.host, command: commandText)
+        // Taken now, not once the lock and sync are done, so a second job picks another computer.
+        reserve(host.name)
         let os = HostOS(host)
         jobs.update(jobID) { $0.host = host.name }
         if let why = BuildHostRouting.staysLocalReason(commandText) { say("note: \(why); it may fail on \(host.name).") }
@@ -334,6 +356,7 @@ public actor BuildHostService {
         defer {
             lock.cancel(grace: .seconds(15))   // closing stdin releases it; the rest is a backstop
             health[host.name]?.busyWith = nil
+            unreserve(host.name)
         }
 
         // Sync.

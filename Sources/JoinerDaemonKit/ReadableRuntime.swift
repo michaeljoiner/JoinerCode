@@ -739,13 +739,17 @@ extension Daemon {
     }
 
     /// Called when the harness reports a new conversation id for a session.
+    /// Clients refetch and get the new conversation. With no file source yet (the first id, or a harness
+    /// that serves its own turns, like agy), a client that was told "hasn't started yet" learns it has.
     func readableConversationChanged(_ sid: SessionID) {
-        guard let old = readable.sources[sid], old.leaseActive,
-              let cid = status.conversationIDs[sid], cid != old.conversationID else { return }
-        old.retire()
-        readable.sources[sid] = nil
-        readable.resolvedAt[sid] = nil
-        broadcast(.turnsChanged(sessionID: sid))   // clients refetch and get the new conversation
+        guard let cid = status.conversationIDs[sid] else { return }
+        if let old = readable.sources[sid] {
+            guard old.leaseActive, cid != old.conversationID else { return }
+            old.retire()
+            readable.sources[sid] = nil
+            readable.resolvedAt[sid] = nil
+        }
+        broadcast(.turnsChanged(sessionID: sid))
     }
 
     func readableSessionRemoved(_ sid: SessionID) {

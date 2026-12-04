@@ -15,6 +15,7 @@ struct AgentDetailView: View {
     @State private var renaming = false
     @State private var newTitle = ""
     @State private var showChanges = false
+    @State private var showFiles = false
     @State private var finding = false
     @AppStorage(ReadableModel.detailedKey) private var detailed = false
 
@@ -97,6 +98,7 @@ struct AgentDetailView: View {
         .sheet(isPresented: $showChanges) {
             if let s = store?.session(sessionID) { ChangesSheet(session: s) }
         }
+        .sheet(isPresented: $showFiles) { AgentFilesView(sessionID: sessionID) }
     }
 
     @ViewBuilder
@@ -179,9 +181,11 @@ struct AgentDetailView: View {
         }
         // Only for a change after the open fetch: the open fetch above already covers the revision it saw,
         // so switching to Readable doesn't issue a second one.
-        .task(id: current == .readable ? store.live(s.id).turnsRevision : -1) {
+        // Also while the Reader is unavailable: Antigravity names its conversation only at the first message,
+        // and the Mac's turns event then is what brings the Reader (and the switch) back.
+        .task(id: current == .readable || readable.available == false ? store.live(s.id).turnsRevision : -1) {
             let rev = store.live(s.id).turnsRevision
-            guard current == .readable, readable.seenRevision != rev else { return }
+            guard current == .readable || readable.available == false, readable.seenRevision != rev else { return }
             readable.seenRevision = rev
             await readable.refresh(store: store, sessionID: s.id)
         }
@@ -189,6 +193,8 @@ struct AgentDetailView: View {
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 6) {
                 if current == .readable { ReadableStatusLine(session: s, metrics: store.live(s.id).metrics) }
+                // The Reader shows what became of a message in the conversation; the terminal can't, so say it here.
+                if current != .readable, let last = readable.pending.last { TerminalDeliveryLine(message: last) }
                 composer(s)
             }
         }
@@ -302,6 +308,7 @@ struct AgentDetailView: View {
             // The clean view folds the work between messages; details show every step, thought and CLI note.
             Toggle(isOn: $detailed) { Label("Show every step", systemImage: "list.bullet.indent") }
             modelMenus(s)
+            Button { showFiles = true } label: { Label("Files", systemImage: "doc.on.doc") }
             Button { showChanges = true } label: { Label("Changes summary", systemImage: "plusminus") }
             if s.harnessID == "claude", SessionPresentation.isRunning(s) {
                 Divider()
@@ -363,5 +370,41 @@ private struct LiveContextLine: View {
     var line: (Session) -> String?
     var body: some View {
         if let text = line(store.withLive(session)) { Text(text).font(.footnote).foregroundStyle(JC.text2) }
+    }
+}
+
+/// Under the message field in Terminal mode: what became of the last message sent from it. A delivered
+/// one stops showing after a minute.
+private struct TerminalDeliveryLine: View {
+    var message: ReadableModel.Pending
+
+    var body: some View {
+        TimelineView(.periodic(from: message.at, by: 30)) { ctx in
+            if let text = text(now: ctx.date) {
+                Label(text, systemImage: icon)
+                    .font(.footnote).foregroundStyle(message.delivery == .missing ? JC.red : JC.text2)
+                    .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 24)
+            }
+        }
+    }
+
+    private func text(now: Date) -> String? {
+        switch message.delivery {
+        case .sending: "Sending"
+        case .checking: "Checking it reached the agent"
+        case .queued: "Waits until the agent is ready for it"
+        case .missing: "Not delivered" + (message.reason.map { ": \($0)" } ?? "")
+        case .sent, .delivered: now.timeIntervalSince(message.at) < 60 ? "Delivered" : nil
+        }
+    }
+
+    private var icon: String {
+        switch message.delivery {
+        case .sending, .checking: "arrow.up.circle"
+        case .queued: "clock"
+        case .missing: "exclamationmark.circle"
+        case .sent, .delivered: "checkmark.circle"
+        }
     }
 }

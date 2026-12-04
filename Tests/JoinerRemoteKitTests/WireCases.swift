@@ -15,7 +15,7 @@ enum CommandCase: String, CaseIterable {
     case removeTask, resolveProposal, editProposal, listChanges, fileDiff, sendReview
     case prAction, sessionAction, message, instructionStack, lintInstructions, applyLintFix
     case sideQuestion, writeInstructionFile, instructionHistory, readableTurns, subagentTurns, readableImage
-    case readFile, uploadAttachment, listTranscripts, transcriptTurns, openTranscript, transcriptCheckpoints
+    case readFile, listAgentFiles, uploadAttachment, listTranscripts, transcriptTurns, openTranscript, transcriptCheckpoints
     case rewindTranscript, usageReport, searchConversation, buildHosts, upsertBuildHost, removeBuildHost
     case testBuildHost, generateBuildHostKey, remoteJobs, remoteJobLog, watchRemoteJob, cancelRemoteJob
     case setBuildRouting, cleanBuildHostMirrors
@@ -77,6 +77,7 @@ enum CommandCase: String, CaseIterable {
         case .subagentTurns: self = .subagentTurns
         case .readableImage: self = .readableImage
         case .readFile: self = .readFile
+        case .listAgentFiles: self = .listAgentFiles
         case .uploadAttachment: self = .uploadAttachment
         case .listTranscripts: self = .listTranscripts
         case .transcriptTurns: self = .transcriptTurns

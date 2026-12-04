@@ -255,6 +255,8 @@ public final class Daemon: @unchecked Sendable {
     var promptSync: [SessionID: PromptSyncState] = [:]
     /// Status, metrics and delivery state (queue-confined). See StatusRuntime.swift.
     var status = StatusHub()
+    /// Files each agent's edit tools wrote (queue-confined). See AgentFiles.swift.
+    var agentFiles = AgentFilesHub()
     /// Automatic agent names (queue-confined). See AutoTitle.swift.
     var autoTitle = AutoTitleHub()
     /// Coordination state (board, claims, proposals, inbox, digests). See CoordinationDaemon.swift.
@@ -701,6 +703,9 @@ public final class Daemon: @unchecked Sendable {
         case .readFile(let sid, let path):
             handleReadFile(c, rid, sid, path: path)
 
+        case .listAgentFiles(let sid):
+            handleListAgentFiles(c, rid, sid)
+
         case .uploadAttachment(let name, let base64):
             handleUploadAttachment(c, rid, name: name, base64: base64)
 
@@ -725,7 +730,8 @@ public final class Daemon: @unchecked Sendable {
             accounts[id] = nil
             broadcast(.accountRemoved(id: id)); markDirty(); reply(c, rid, true)
 
-        case .newSession(let req):
+        case .newSession(var req):
+            if let problem = adjustGeneralRequest(&req) { reply(c, rid, false, problem); return }
             guard let project = projects[req.projectID] else { reply(c, rid, false, "no such project"); return }
             if let problem = validateNewSession(req) { reply(c, rid, false, problem); return }
             startNewSession(req, project) { [self] result in
@@ -946,6 +952,7 @@ public final class Daemon: @unchecked Sendable {
 
     func spawn(session: Session, spec: LaunchSpec) throws -> pid_t {
         pretrustWorktree(session)
+        pretrustGeneral(session)
         var env = ProcessInfo.processInfo.environment
         for key in env.keys where key.hasPrefix("CLAUDECODE") || key.hasPrefix("CLAUDE_CODE") { env[key] = nil }
         env["PATH"] = loginPATH
@@ -1141,6 +1148,7 @@ public final class Daemon: @unchecked Sendable {
     }
 
     func removeSession(_ id: SessionID) {
+        agentFiles.written[id] = nil
         if let l = live[id] {
             if !l.exited {
                 l.exited = true

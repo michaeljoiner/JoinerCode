@@ -345,8 +345,8 @@ enum BuildRoutingChoices {
     static func detail(_ m: BuildRouting.Mode) -> String {
         switch m {
         case .local: "Builds always run here."
-        case .offer: "Builds run here; when this Mac is busy, agents are offered a free build computer. The default."
-        case .prefer: "Agents use a free build computer when there is one, else build here."
+        case .offer: "Builds run here; when this Mac is busy, agents are offered a free build computer."
+        case .prefer: "Agents use a free build computer when there is one, else build here. The default."
         case .always: "Agents always use a build computer and wait for one."
         }
     }

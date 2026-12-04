@@ -68,6 +68,9 @@ import com.joinercode.android.protocol.SubscriptionPolicy
 import com.joinercode.android.store.StoreState
 import kotlinx.coroutines.launch
 
+private const val GENERAL_CHOICE = "General (no project)"
+private const val GENERAL_DETAIL = "For one-off jobs like tidying a drive"
+
 /** The project's running coordinator, if it has one (ClientStore.coordinator(in:)). */
 fun StoreState.coordinator(projectID: String) =
     sessions.firstOrNull { it.projectID == projectID && it.isCoordinator && it.sessionState != SessionState.EXITED }
@@ -96,11 +99,14 @@ fun NewAgentScreen(model: AppModel, link: MacLink, route: Route.NewAgent) {
     LaunchedEffect(added) { added?.let { projectID = it; accountID = null; model.addedProject.value = null } }
 
     val projects = Project.sidebarOrder(state.projects.filter { it.id != "joinercode-scratch" })
-    val project = state.project(projectID ?: "") ?: projects.firstOrNull()
+    // General (no project) is the first choice. The Mac makes it on the first agent that names it, so it may not be in the list yet.
+    val general = projectID == Project.GENERAL_ID || (projectID == null && projects.isEmpty() && !coordinator)
+    val project = if (general) state.project(Project.GENERAL_ID) ?: Project(Project.GENERAL_ID, Project.GENERAL_NAME)
+        else state.project(projectID ?: "") ?: projects.firstOrNull()
     val installed = state.harnesses.filter { it.installed }
     val harness = if (coordinator) state.harness("claude")?.takeIf { it.installed } else installed.firstOrNull { it.id == harnessID } ?: installed.firstOrNull()
     val accounts = state.accounts.filter { it.harnessID == harness?.id }
-    val existingCoordinator = project?.let { state.coordinator(it.id) }
+    val existingCoordinator = if (general) null else project?.let { state.coordinator(it.id) }
     val blocked = when {
         !coordinator -> null
         state.harness("claude")?.installed != true -> "Needs Claude Code installed on ${computer.name}."
@@ -125,7 +131,7 @@ fun NewAgentScreen(model: AppModel, link: MacLink, route: Route.NewAgent) {
                 useWorktree = false, role = "coordinator", model = modelID, effort = effort)
         else
             NewSessionRequest(p.id, h.id, accountID = account, initialPrompt = text.ifEmpty { null }, tools = p.defaultTools,
-                useWorktree = worktree, model = modelID, effort = effort)
+                useWorktree = worktree && !general, model = modelID, effort = effort)
         scope.launch {
             val id = model.startSession(link, request)
             starting = false
@@ -137,7 +143,8 @@ fun NewAgentScreen(model: AppModel, link: MacLink, route: Route.NewAgent) {
     Column(Modifier.fillMaxSize().background(c.bg).statusBarsPadding().imePadding()) {
         TopBar(model, if (coordinator) "New coordinator" else "New agent", null) {}
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            // General has no coordinator: its agents are one-off jobs.
+            if (!general) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 KindCard("Agent", "Works on a task in this project", !coordinator, Modifier.weight(1f)) { coordinator = false; accountID = null }
                 KindCard("Coordinator", "Plans the work and starts agents", coordinator, Modifier.weight(1f)) { coordinator = true; accountID = null }
             }
@@ -149,7 +156,12 @@ fun NewAgentScreen(model: AppModel, link: MacLink, route: Route.NewAgent) {
                     if (id != link.id) { model.select(id); model.replaceTop(Route.NewAgent(id, coordinator = coordinator)) }
                 }
             }
-            Picker(project?.name ?: "No projects yet", projects.map { it.id to it.name }) { projectID = it; accountID = null }
+            val projectChoices = (if (coordinator) emptyList() else listOf(Project.GENERAL_ID to GENERAL_CHOICE)) + projects.map { it.id to it.name }
+            Picker(if (general) GENERAL_CHOICE else project?.name ?: "No projects yet", projectChoices, details = mapOf(Project.GENERAL_ID to GENERAL_DETAIL)) {
+                projectID = it; accountID = null
+                if (it == Project.GENERAL_ID) coordinator = false
+            }
+            if (general) Text(GENERAL_DETAIL, color = c.text2, fontSize = 13.sp)
             TextButton({ model.open(Route.AddProject(link.id)) }) { Text("Add a project…", color = c.accent) }
 
             SectionLabel(if (coordinator) "Harness" else "Harness and account", modifier = Modifier.padding(top = 4.dp))
@@ -175,7 +187,7 @@ fun NewAgentScreen(model: AppModel, link: MacLink, route: Route.NewAgent) {
             }
 
             val h = harness
-            if (h != null && (!h.models.isNullOrEmpty() || !h.effortLevels.isNullOrEmpty() || !coordinator)) {
+            if (h != null && (!h.models.isNullOrEmpty() || !h.effortLevels.isNullOrEmpty() || (!coordinator && !general))) {
                 SectionLabel("Options", modifier = Modifier.padding(top = 4.dp))
                 val (m, e) = choice(h.id)
                 h.models?.takeIf { it.isNotEmpty() }?.let { models ->
@@ -186,7 +198,7 @@ fun NewAgentScreen(model: AppModel, link: MacLink, route: Route.NewAgent) {
                     LabeledPicker("Effort", e?.replaceFirstChar { it.uppercase() } ?: "Default",
                         listOf<Pair<String?, String>>(null to "Default") + levels.map { it to it.replaceFirstChar { ch -> ch.uppercase() } }) { choices = choices + (h.id to (m to it)) }
                 }
-                if (!coordinator) {
+                if (!coordinator && !general) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text("Git worktree", Modifier.weight(1f), color = c.text, fontSize = 16.sp)
                         Switch(worktree, { worktree = it }, colors = SwitchDefaults.colors(checkedTrackColor = c.accent, checkedThumbColor = c.onAccent))
@@ -247,7 +259,7 @@ private fun usageText(a: Account): String {
 }
 
 @Composable
-private fun Picker(current: String, options: List<Pair<String, String>>, pick: (String) -> Unit) {
+private fun Picker(current: String, options: List<Pair<String, String>>, details: Map<String, String> = emptyMap(), pick: (String) -> Unit) {
     val c = JC.c
     var open by remember { mutableStateOf(false) }
     Box {
@@ -257,7 +269,14 @@ private fun Picker(current: String, options: List<Pair<String, String>>, pick: (
             Text("Change", color = c.accent, fontSize = 14.sp)
         }
         DropdownMenu(open, { open = false }) {
-            options.forEach { (id, name) -> DropdownMenuItem({ Text(name) }, { open = false; pick(id) }) }
+            options.forEach { (id, name) ->
+                DropdownMenuItem({
+                    Column {
+                        Text(name)
+                        details[id]?.let { Text(it, color = JC.c.text2, fontSize = 12.sp) }
+                    }
+                }, { open = false; pick(id) })
+            }
         }
     }
 }
