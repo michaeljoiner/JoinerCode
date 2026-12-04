@@ -43,7 +43,7 @@ public struct Project: Codable, Sendable, Identifiable, Hashable {
     public var launchDefaults: [HarnessID: HarnessLaunchDefaults]?
     /// Scout handoffs and the verifier gate (see `ProjectVerificationSettings`). Nil means the defaults.
     public var verification: ProjectVerificationSettings?
-    /// Where this project's builds run (`BuildRouting`). Nil means `BuildRouting.default` (offer).
+    /// Where this project's builds run (`BuildRouting`). Nil means `BuildRouting.default` (prefer).
     public var buildRouting: BuildRouting?
 
     public init(
@@ -647,4 +647,14 @@ public struct SystemSnapshot: Codable, Sendable, Hashable {
         self.maxDevices = maxDevices; self.heavyJobs = heavyJobs; self.verdict = verdict
         self.bootedAt = bootedAt; self.diskTotalBytes = diskTotalBytes
     }
+}
+
+extension Project {
+    /// The built-in project for one-off agents that belong to no code project (tidying a drive, a quick
+    /// question). The daemon makes it on the first `newSession` that names it. Its agents start in
+    /// `generalFolderName` under home, never get a worktree, and never a coordinator.
+    public static let generalID: ProjectID = "joinercode-general"
+    public static let generalName = "General"
+    public static let generalFolderName = "JoinerCode General"
+    public var isGeneral: Bool { id == Self.generalID }
 }

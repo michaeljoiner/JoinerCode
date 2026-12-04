@@ -234,15 +234,18 @@ private struct OverviewNeedRow: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        HStack(alignment: .center, spacing: JC.z(12)) {
-            icon.frame(width: JC.z(16))
-            VStack(alignment: .leading, spacing: JC.z(3)) {
-                headline.font(JC.ui(JC.Size.body)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                Text(context).font(JC.ui(JC.Size.label)).foregroundStyle(JC.secondary).lineLimit(1)
+        // Long answer labels move the buttons under the text instead of widening the row past its column.
+        TextThenButtonsLayout(spacing: JC.z(12), minText: JC.z(220), indent: JC.z(28)) {
+            HStack(alignment: .center, spacing: JC.z(12)) {
+                icon.frame(width: JC.z(16))
+                VStack(alignment: .leading, spacing: JC.z(3)) {
+                    headline.font(JC.ui(JC.Size.body)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    Text(context).font(JC.ui(JC.Size.label)).foregroundStyle(JC.secondary).lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture(perform: open)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-            .onTapGesture(perform: open)
             buttons.disabled(!canSend)
         }
         .padding(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 10))
@@ -328,7 +331,7 @@ private struct OverviewNeedRow: View {
     }
 
     @ViewBuilder private var buttons: some View {
-        HStack(spacing: JC.z(6)) {
+        WrapLayout(spacing: JC.z(6)) {
             switch need {
             case .attention(let a, _, let dismissable):
                 if replying {
@@ -370,7 +373,6 @@ private struct OverviewNeedRow: View {
                 xButton("Dismiss until the agent says something new") { actions.dismissWaiting(agent.session, message) }
             }
         }
-        .fixedSize()
     }
 
     private func openButton(filled: Bool) -> some View {

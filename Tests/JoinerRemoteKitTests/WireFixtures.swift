@@ -223,6 +223,7 @@ enum WireFixtures {
             ("command.subagentTurns", CommandEnvelope(requestID: "r6", command: .subagentTurns(sessionID: "s1", subagentID: "sa1", after: nil))),
             ("command.readableImage", CommandEnvelope(requestID: "r7", command: .readableImage(sessionID: "s1", subagentID: nil, imageID: "img1"))),
             ("command.readFile", CommandEnvelope(requestID: "r8", command: .readFile(sessionID: "s1", path: "out/index.html"))),
+            ("command.listAgentFiles", CommandEnvelope(requestID: "r8b", command: .listAgentFiles(sessionID: "s1"))),
             ("command.resolveProposal", CommandEnvelope(requestID: "r9", command: .resolveProposal(id: "pr1", approve: true))),
             ("command.stopSession", CommandEnvelope(requestID: "r10", command: .stopSession(id: "s1"))),
             ("command.restartSession", CommandEnvelope(requestID: "r11", command: .restartSession(id: "s1", whenIdle: false))),
@@ -242,6 +243,11 @@ enum WireFixtures {
             json("page.unavailable", ReadableTurnsPage.unavailable("No transcript yet.")),
             json("imageData", ReadableImageData(mediaType: "image/png", data: "iVBORw0KGgo=")),
             json("filePreview", FilePreview(path: "out/a.md", kind: .markdown, mediaType: "text/markdown", text: "# Hi")),
+            json("model.FilePreview.file", FilePreview(path: "/Users/o/Desktop/plan.docx", kind: .file,
+                                                       mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                                       data: "UEsDBA==")),
+            json("model.AgentFile", [AgentFile(path: "/Users/o/Code/app/report.html", size: 18_432, modified: t0, kind: .html, written: true),
+                                     AgentFile(path: "/Users/o/Code/app/out/chart.png", size: 90_112, modified: t0, kind: .image)]),
         ]
         // Pairing QR and code, as JoinerRemoteKit makes them.
         let qr = PairingPayload(macName: "Mac mini", macPublicKey: macKey, hosts: ["mac.tail1.ts.net", "100.64.0.1"], port: 7651,

@@ -33,7 +33,7 @@ public struct Skill: Sendable, Hashable, Identifiable {
 }
 
 public enum SkillPack {
-    public static let all: [Skill] = [basics, iosSimulator, androidEmulator, browser, mobileDebugging, testflight, storeListing, teamwork]
+    public static let all: [Skill] = [basics, iosSimulator, androidEmulator, realPhone, browser, mobileDebugging, testflight, storeListing, teamwork]
 
     public static func skill(named name: String) -> Skill? {
         let key = name.lowercased()
@@ -182,6 +182,35 @@ public enum SkillPack {
         6. `app_logs` with the package name returns the app's own errors. `raw` true returns logcat itself.
         7. `emu_snapshot` save after reaching a hard state (signed in), load to get back in a second.
         8. `emu_shutdown` when finished so the device lease frees up for other agents.
+        """)
+
+    public static let realPhone = Skill(
+        name: "joiner-real-phone",
+        description: "Drive a real iPhone or Android phone plugged into this Mac: any installed app, App Store apps included. Read the screen as text, tap by ref, swipe, type, take screenshots. Use for testing on hardware and for studying other apps (onboarding, paywalls). Not for simulators or emulators.",
+        body: """
+        # Drive a real phone
+
+        \(SkillPack.toolNote)
+
+        The phone_ tools work on physical phones only, through mobilecli. Simulators use sim_ and ui_,
+        emulators emu_ and ui_. They never need iPhone Mirroring or computer use.
+
+        1. `phone_list` shows connected phones and who holds each. The first phone_ call on a phone claims
+           it for you; `phone_release` (or your session ending) frees it.
+        2. On an iPhone, `phone_setup` once. It installs mobilecli's helper app signed with this Mac's
+           development profile. If it says the developer is untrusted, ask the owner to trust it in
+           Settings > General > VPN & Device Management, then call it again. Android needs nothing.
+        3. `phone_apps` lists installed apps with bundle ids. `phone_launch` opens one; `phone_terminate`
+           then `phone_launch` gives a cold start.
+        4. `phone_tree` reads the screen as text with refs (@e5). `phone_tap` with `ref` acts on one. Take a
+           fresh `phone_tree` after the screen changes: refs only last until the next tree.
+        5. `phone_swipe` with a direction scrolls (up moves further down a list). `phone_type` types into
+           the focused field. `phone_button` presses HOME (and BACK on Android).
+        6. `phone_screenshot` with `savePath` keeps a full PNG for reports.
+
+        Never buy anything, start a subscription or trial, or confirm a payment sheet on a real phone unless
+        the owner asked for exactly that purchase. Never type the owner's passwords or email unless they gave
+        them for this task.
         """)
 
     public static let browser = Skill(

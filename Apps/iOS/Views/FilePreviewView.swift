@@ -2,6 +2,7 @@ import SwiftUI
 import JoinerRemoteKit
 import WebKit
 import PDFKit
+import QuickLook
 import JoinerProtocol
 import JoinerCore
 
@@ -57,6 +58,11 @@ struct FileChips: View {
         case "html", "htm", "svg": "safari"
         case "png", "jpg", "jpeg", "gif", "webp": "photo"
         case "pdf": "doc.richtext"
+        case "mp4", "mov", "m4v", "webm": "film"
+        case "mp3", "m4a", "wav", "aac": "waveform"
+        case "zip": "doc.zipper"
+        case "xlsx", "xls", "csv", "numbers": "tablecells"
+        case "pptx", "ppt", "key": "rectangle.on.rectangle"
         default: "doc.text"
         }
     }
@@ -142,6 +148,10 @@ struct FilePreviewView: View {
             } else { Text("The image couldn't be decoded.").foregroundStyle(JC.text2) }
         case .pdf:
             if let data = p.pdf { PDFKitView(data: data) }
+        case .file:
+            // Word, Excel, Keynote, video and the rest: QuickLook reads most of them; Share sends the rest on.
+            if let url = p.shareURL { QuickLookView(url: url) }
+            else { Text("The file couldn't be saved on this iPhone.").foregroundStyle(JC.text2) }
         }
     }
 
@@ -186,8 +196,9 @@ struct FilePreviewView: View {
     }
 }
 
-/// Runs the page with JavaScript off, nothing saved, and no way to leave it: once the page has loaded,
-/// every navigation (links, redirects, forms) is refused.
+/// Runs the page with nothing saved and no way to leave it: once the page has loaded, every
+/// navigation (links, redirects, forms) is refused. Scripts run, so a report's charts draw; the page
+/// can't reach anything on the phone, and its local styles and scripts arrive inlined by the computer.
 private struct HTMLView: UIViewRepresentable {
     let html: String
 
@@ -196,7 +207,8 @@ private struct HTMLView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
-        config.defaultWebpagePreferences.allowsContentJavaScript = false
+        config.defaultWebpagePreferences.allowsContentJavaScript = true
+        config.preferences.javaScriptCanOpenWindowsAutomatically = false
         let w = WKWebView(frame: .zero, configuration: config)
         w.navigationDelegate = context.coordinator
         w.isOpaque = false
@@ -218,6 +230,25 @@ private struct HTMLView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loaded = true }
+    }
+}
+
+/// QuickLook inside the sheet, for documents the other views don't read.
+private struct QuickLookView: UIViewControllerRepresentable {
+    let url: URL
+    func makeCoordinator() -> Source { Source(url: url) }
+    func makeUIViewController(context: Context) -> QLPreviewController {
+        let c = QLPreviewController()
+        c.dataSource = context.coordinator
+        return c
+    }
+    func updateUIViewController(_ c: QLPreviewController, context: Context) {}
+
+    final class Source: NSObject, QLPreviewControllerDataSource {
+        let url: URL
+        init(url: URL) { self.url = url }
+        func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
+        func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> any QLPreviewItem { url as NSURL }
     }
 }
 

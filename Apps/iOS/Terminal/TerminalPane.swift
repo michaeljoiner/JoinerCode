@@ -648,10 +648,14 @@ final class TerminalInput {
             do {
                 _ = try await store.request(.sendInput(sessionID: sid, text: text), timeout: .seconds(10))
             } catch let error as ClientStore.RequestError where !ReadableFeedMerge.deliveryUncertain(error) {
-                // The Mac said no: keys from this phone aren't taken. Stop offering them.
                 self?.queued = ""
-                self?.refusal = "Your Mac doesn't take keys from this phone. \(error.message)"
                 Haptics.error()
+                // Only a phone the Mac won't take keys from stops offering them. Anything else (the agent
+                // restarting, input it dropped) loses these keys and the next ones try again.
+                let m = error.message.lowercased()
+                if m.contains("read-only") || m.contains("not allowed") {
+                    self?.refusal = "Your Mac doesn't take keys from this phone. \(error.message)"
+                }
             } catch {
                 // Lost on the way; the next key tries again.
             }

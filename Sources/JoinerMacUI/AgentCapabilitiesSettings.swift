@@ -134,7 +134,14 @@ struct AgentCapabilitiesCard: View {
             HStack(spacing: 8) {
                 Button("Screen Recording") { ComputerUseAccess.open(ComputerUseAccess.screenRecordingURL, daemonPath: path) }
                     .settingsButton().help("Open Screen Recording settings and show joinerd in Finder")
-                Button("Accessibility") { ComputerUseAccess.open(ComputerUseAccess.accessibilityURL, daemonPath: path) }
+                Button("Accessibility") {
+                    // joinerd asks macOS itself first, so the list shows the joinerd that is running now.
+                    Task {
+                        let r = await model.tools.call("cu_status", ["ask": true], timeout: .seconds(10))
+                        grants = r.ok ? r.text : grants
+                        ComputerUseAccess.open(ComputerUseAccess.accessibilityURL, daemonPath: path)
+                    }
+                }
                     .settingsButton().help("Open Accessibility settings and show joinerd in Finder")
             }
         }

@@ -46,8 +46,12 @@ struct NewAgentView: View {
     private func form(_ store: ClientStore) -> some View {
         let harnesses = store.harnesses.filter(\.installed)
         // The Mac sidebar's order, without the internal login project.
-        let projects = Project.sidebarOrder(store.projects.filter { $0.id != "joinercode-scratch" })
-        let project = store.project(projectID ?? "") ?? projects.first
+        let projects = Project.sidebarOrder(store.projects.filter { $0.id != "joinercode-scratch" && !$0.isGeneral })
+        // One-off agents: the Mac makes the General project on first use, so it may not exist yet.
+        let general = store.project(Project.generalID)
+            ?? Project(id: Project.generalID, name: Project.generalName, kind: .other, rootPath: "")
+        let project = projectID == Project.generalID ? general : (store.project(projectID ?? "") ?? projects.first)
+        let isGeneral = project?.isGeneral == true
         let claude = harnesses.first { $0.id == "claude" }
         let harness = coordinator ? claude : (harnesses.first { $0.id == harnessID } ?? harnesses.first)
         let accounts = store.accounts.filter { $0.harnessID == harness?.id }
@@ -60,17 +64,24 @@ struct NewAgentView: View {
                 }
                 .pickerStyle(.segmented)
                 .hairlineRow()
-                Text(coordinator ? "Plans the work and runs other agents. Doesn't edit code."
-                                 : "Works on a task in this project.")
+                Text(coordinator ? (isGeneral ? "A coordinator needs a project. Pick one below."
+                                              : "Plans the work and runs other agents. Doesn't edit code.")
+                                 : (isGeneral ? "Works on a one-off job, like tidying a drive." : "Works on a task in this project."))
                     .font(.footnote).foregroundStyle(JC.text2)
                     .hairlineRow()
             } header: { SectionLabel("Start") }
 
             Section {
                 Picker("Project", selection: Binding(get: { project?.id ?? "" }, set: { projectID = $0; accountID = nil })) {
+                    Text("General (no project)").tag(Project.generalID)
                     ForEach(projects) { Text($0.name).tag($0.id) }
                 }
                 .hairlineRow()
+                if isGeneral {
+                    Text("For one-off jobs. Starts in ~/\(Project.generalFolderName) on the computer and can work anywhere on it.")
+                        .font(.footnote).foregroundStyle(JC.text2)
+                        .hairlineRow()
+                }
                 Button { addingProject = true } label: {
                     Label("Add a project…", systemImage: "folder.badge.plus").font(.subheadline)
                 }
@@ -161,7 +172,7 @@ struct NewAgentView: View {
                     .pickerStyle(.menu).tint(JC.text2).hairlineRow()
                 }
                 if !coordinator {
-                    Toggle("Git worktree", isOn: $worktree).tint(JC.accent).hairlineRow()
+                    if !isGeneral { Toggle("Git worktree", isOn: $worktree).tint(JC.accent).hairlineRow() }
                 }
             } header: { SectionLabel("Options") }
 
@@ -190,7 +201,7 @@ struct NewAgentView: View {
                     start(store, project: project, harness: harness)
                 }
                     .buttonStyle(PrimaryButtonStyle())
-                    .disabled(starting || project == nil || harness == nil || existing != nil)
+                    .disabled(starting || project == nil || harness == nil || existing != nil || (coordinator && isGeneral))
                     .listRowBackground(Color.clear).listRowSeparator(.hidden)
                 if let s = store.system {
                     Text("Simulators: \(s.devices.count) of \(s.maxDevices) in use")
@@ -239,7 +250,7 @@ struct NewAgentView: View {
                                                  model: chosenModel, effort: chosenEffort)
             : NewSessionRequest(projectID: project.id, harnessID: harness.id, accountID: account,
                                 initialPrompt: text.isEmpty ? nil : text, tools: project.defaultTools,
-                                useWorktree: worktree, model: chosenModel, effort: chosenEffort)
+                                useWorktree: project.isGeneral ? false : worktree, model: chosenModel, effort: chosenEffort)
         Task {
             let id = await computer?.startSession(request)
             starting = false

@@ -43,6 +43,7 @@ command.readableTurnsFirst	{"command":{"readableTurns":{"sessionID":"s1"}},"requ
 command.subagentTurns	{"command":{"subagentTurns":{"sessionID":"s1","subagentID":"sa1"}},"requestID":"r6"}
 command.readableImage	{"command":{"readableImage":{"imageID":"img1","sessionID":"s1"}},"requestID":"r7"}
 command.readFile	{"command":{"readFile":{"path":"out/index.html","sessionID":"s1"}},"requestID":"r8"}
+command.listAgentFiles	{"command":{"listAgentFiles":{"sessionID":"s1"}},"requestID":"r8b"}
 command.resolveProposal	{"command":{"resolveProposal":{"approve":true,"id":"pr1"}},"requestID":"r9"}
 command.stopSession	{"command":{"stopSession":{"id":"s1"}},"requestID":"r10"}
 command.restartSession	{"command":{"restartSession":{"id":"s1","whenIdle":false}},"requestID":"r11"}
@@ -56,6 +57,8 @@ page.delta	{"available":true,"cursor":"e2","order":["u1","a1","t1","t2","e1","e2
 page.unavailable	{"available":false,"reason":"No transcript yet.","turns":[]}
 imageData	{"data":"iVBORw0KGgo=","mediaType":"image/png"}
 filePreview	{"kind":"markdown","mediaType":"text/markdown","path":"out/a.md","text":"# Hi"}
+model.FilePreview.file	{"data":"UEsDBA==","kind":"file","mediaType":"application/vnd.openxmlformats-officedocument.wordprocessingml.document","path":"/Users/o/Desktop/plan.docx"}
+model.AgentFile	[{"kind":"html","modified":"2026-11-06T21:20:00Z","path":"/Users/o/Code/app/report.html","size":18432,"written":true},{"kind":"image","modified":"2026-11-06T21:20:00Z","path":"/Users/o/Code/app/out/chart.png","size":90112}]
 pairing.qr	JCPAIR1:eyJleHAiOjE3OTQwMDAxMjAsImhvc3RzIjpbIm1hYy50YWlsMS50cy5uZXQiLCIxMDAuNjQuMC4xIl0sImtleSI6IkFBRUNBd1FGQmdjSUNRb0xEQTBPRHhBUkVoTVVGUllYR0JrYUd4d2RIaDg9IiwibmFtZSI6Ik1hYyBtaW5pIiwicG9ydCI6NzY1MSwic2VjcmV0IjoiLy83OS9QdjYrZmozOXZYMDgvTHg4Ty91N2V6cjZ1bm81K2JsNU9QaTRlQT0iLCJ2IjoxfQ
 pairing.code	041005
 pairing.fingerprint	630dcd2966c43366

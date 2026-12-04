@@ -73,7 +73,7 @@ public struct RemoteJob: Codable, Sendable, Hashable, Identifiable {
     }
 }
 
-/// How one project's builds pick a computer (`Project.buildRouting`). Nil on a project means `.offer`.
+/// How one project's builds pick a computer (`Project.buildRouting`). Nil on a project means `.prefer`.
 public struct BuildRouting: Codable, Sendable, Hashable {
     public enum Mode: String, Codable, Sendable, Hashable, CaseIterable {
         /// Always build here.
@@ -90,7 +90,8 @@ public struct BuildRouting: Codable, Sendable, Hashable {
     /// `BuildHost.name` to use. Nil: any healthy one.
     public var host: String?
 
-    public static let `default` = BuildRouting(mode: .offer)
+    /// `prefer`: once the owner has set up a build computer, agents use it when it's free.
+    public static let `default` = BuildRouting(mode: .prefer)
 
     public init(mode: Mode, host: String? = nil) { self.mode = mode; self.host = host }
 }

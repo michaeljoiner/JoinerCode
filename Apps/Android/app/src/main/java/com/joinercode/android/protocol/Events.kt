@@ -132,6 +132,10 @@ sealed interface Command {
     data class ReadFile(val sessionID: String, val path: String) : Command {
         override fun toJson() = case("readFile") { put("sessionID", sessionID); put("path", path) }
     }
+    /** The files the agent made or changed, newest first; the reply is a list of [AgentFile]. Older Macs don't know it and never answer, so ask with a timeout. */
+    data class ListAgentFiles(val sessionID: String) : Command {
+        override fun toJson() = case("listAgentFiles") { put("sessionID", sessionID) }
+    }
     /** Sends a file to the Mac's attachments folder; the reply is [AttachmentUpload] (the saved path). Not for watch-only phones. */
     data class UploadAttachment(val name: String, val base64: String) : Command {
         override fun toJson() = case("uploadAttachment") { put("name", name); put("base64", base64) }

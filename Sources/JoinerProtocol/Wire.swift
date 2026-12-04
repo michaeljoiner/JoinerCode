@@ -242,6 +242,11 @@ public enum Command: Codable, Sendable {
     /// A file an agent wrote (a page, a document, an image), to preview on another device. Relative
     /// paths start from the agent's folder. Reply payload: `FilePreview`.
     case readFile(sessionID: SessionID, path: String)
+    /// Files the agent made or changed while it ran (pages, reports, pictures, documents), newest
+    /// first: the ones its tools wrote and the ones that changed in its folders. Reply payload:
+    /// `[AgentFile]`. Daemons older than this answer "malformed command" without the request id, so
+    /// callers use a timeout.
+    case listAgentFiles(sessionID: SessionID)
     /// A picture or file from another device (the phone's attach button), saved in the Mac's
     /// attachments folder so an agent can open it. `name` is a suggested file name (only its
     /// extension is kept); `base64` holds the bytes, at most `AttachmentUpload.maxBytes`. Reply

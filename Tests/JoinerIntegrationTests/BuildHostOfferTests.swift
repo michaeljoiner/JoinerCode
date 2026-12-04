@@ -41,4 +41,47 @@ import JoinerAppDev
         #expect(await BuildHosts.offer(command: "swift build", kind: .swiftBuild, session: session, why: "", service: off) == nil)
         #expect(!BuildHosts.mayOffer(.swiftBuild, service: nil))
     }
+
+    /// Two agents asking at once: the second must not be sent to the computer the first was just given.
+    @Test func anOfferedComputerReadsBusyUntilItsJobStarts() async throws {
+        let s = try Self.service()
+        let first = await BuildHosts.offer(command: "swift build", kind: .swiftBuild, session: "a-\(UUID().uuidString)",
+                                           why: "Busy here.", service: s)
+        #expect(first != nil)
+        let second = await BuildHosts.offer(command: "swift build", kind: .swiftBuild, session: "b-\(UUID().uuidString)",
+                                            why: "Busy here.", service: s)
+        #expect(second == nil)
+        let h = await s.health(of: try #require(s.hosts().first))
+        #expect(h.busyWith == "a job just sent there" && !h.idle)
+        await s.reserve("loop", seconds: -1)
+        #expect(await s.health(of: try #require(s.hosts().first)).idle)
+    }
+}
+
+/// Every agent's instructions name the build computers, so agents without the build hook use them too.
+struct BuildHostHintTests {
+    private let mini = BuildHost(name: "mini", hostname: "mini.local", enabled: true, os: "mac")
+
+    @Test func namesTheBuildComputerUnlessTheProjectBuildsHere() {
+        var p = Project(name: "App", kind: .ios, rootPath: "/x")
+        let hint = HarnessSessionLauncher.buildHostHint(project: p, hosts: [mini])
+        #expect(hint.contains("mini (Mac)") && hint.contains("remote run --host mini") && hint.contains("whenever it is free"))
+        p.buildRouting = BuildRouting(mode: .local)
+        #expect(HarnessSessionLauncher.buildHostHint(project: p, hosts: [mini]).isEmpty)
+        p.buildRouting = nil
+        var off = mini; off.enabled = false
+        #expect(HarnessSessionLauncher.buildHostHint(project: p, hosts: [off]).isEmpty)
+        p.buildRouting = BuildRouting(mode: .always, host: "other")
+        #expect(HarnessSessionLauncher.buildHostHint(project: p, hosts: [mini]).isEmpty)
+    }
+
+    @Test func withSeveralComputersJoinerCodePicks() {
+        let air = BuildHost(name: "15", hostname: "air.local", enabled: true, os: "mac")
+        var p = Project(name: "App", kind: .ios, rootPath: "/x")
+        let hint = HarnessSessionLauncher.buildHostHint(project: p, hosts: [mini, air])
+        #expect(hint.contains("mini (Mac), 15 (Mac)") && hint.contains("remote run -- '<command>'") && !hint.contains("remote run --host"))
+        #expect(hint.contains("picks whichever is free"))
+        p.buildRouting = BuildRouting(mode: .prefer, host: "15")
+        #expect(HarnessSessionLauncher.buildHostHint(project: p, hosts: [mini, air]).contains("remote run --host 15"))
+    }
 }

@@ -47,7 +47,7 @@ func makeTool(
 
 public enum ToolCatalog {
     public static let all: [ToolDefinition] = (system + ios + android + xcode + browser + appStore + joiner
-        + coordination + storeStudio + appDevExtra + browserExtra + workspace + computerUse + buildHosts).map(decorated).map(withForce)
+        + coordination + storeStudio + appDevExtra + browserExtra + workspace + computerUse + buildHosts + phone).map(decorated).map(withForce)
 
     /// The `waitId` parameter of the tools that wait for the heavy-job lock in slices.
     static let waitId = str("waitId", "The waitId from an earlier queued reply of this tool or from the slot-granted message. Takes up that place instead of joining the line again.")
@@ -107,8 +107,8 @@ public enum ToolCatalog {
                                                        "blockedBy": "array", "assignee": "string", "note": "string"],
                                        required: ["number", "title", "status"]))
         // Screenshots are base64 images; Claude Code would otherwise save big ones to a file.
-        case "sim_screenshot", "emu_screenshot", "browser_screenshot", "cu_screenshot": return t.maxResultChars(2_000_000)
-        case "perf_trace", "browser_trace", "crash_read", "browser_snapshot", "ui_tree", "cu_snapshot": return t.maxResultChars(200_000)
+        case "sim_screenshot", "emu_screenshot", "browser_screenshot", "cu_screenshot", "phone_screenshot": return t.maxResultChars(2_000_000)
+        case "perf_trace", "browser_trace", "crash_read", "browser_snapshot", "ui_tree", "cu_snapshot", "phone_tree": return t.maxResultChars(200_000)
         default: return t
         }
     }

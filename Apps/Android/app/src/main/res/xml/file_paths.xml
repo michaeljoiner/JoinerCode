@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="camera" path="camera/" />
+    <!-- Files an agent made, written here only while the phone hands them to another app ("Open in"). -->
+    <cache-path name="shared" path="shared/" />
 </paths>
