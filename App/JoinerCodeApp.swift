@@ -10,7 +10,9 @@ struct JoinerCodeApp: App {
         // notification or a link) connected to the daemon and drew everything a second time. A copy
         // that is still quitting (a restart) gets a moment to go first.
         // A perf run (JOINER_SOCKET names a test daemon) is allowed beside the real app.
-        guard let id = Bundle.main.bundleIdentifier, ProcessInfo.processInfo.environment["JOINER_SOCKET"] == nil else { return }
+        // So is a copy opened for another computer (JOINER_REMOTE, File > Open in New Window).
+        let env = ProcessInfo.processInfo.environment
+        guard let id = Bundle.main.bundleIdentifier, env["JOINER_SOCKET"] == nil, env["JOINER_REMOTE"] == nil else { return }
         let me = NSRunningApplication.current
         func other() -> NSRunningApplication? {
             NSRunningApplication.runningApplications(withBundleIdentifier: id).first { $0 != me && !$0.isTerminated }

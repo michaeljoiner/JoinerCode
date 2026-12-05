@@ -75,6 +75,8 @@ targets:
         NSPrincipalClass: NSApplication
         NSLocalNetworkUsageDescription: JoinerCode finds other Macs on your network so it can run builds on them.
         NSAudioCaptureUsageDescription: JoinerCode mutes the sound of simulators, emulators and agent tools when you turn on Mute All Sound.
+        NSMicrophoneUsageDescription: JoinerCode uses the microphone when you dictate to an agent. Speech is turned into text on this Mac.
+        NSSpeechRecognitionUsageDescription: JoinerCode turns your speech into text on this Mac when you dictate to an agent.
         NSBonjourServices:
           - _ssh._tcp
         # APNs topic for pushes to the iPhone app: its bundle ID.
@@ -83,6 +85,8 @@ targets:
       path: App/JoinerCode.entitlements
       properties:
         com.apple.security.app-sandbox: false
+        # Dictation (TerminalDictation): the hardened runtime blocks the mic without it.
+        com.apple.security.device.audio-input: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.joinercode.mac
@@ -114,6 +118,8 @@ targets:
         product: JoinerCore
       - package: JoinerCodePackage
         product: JoinerRemoteKit
+      - package: JoinerCodePackage
+        product: JoinerVoice
       # Tailscale's embeddable node, built by scripts/build-tailscalekit.sh.
       - framework: Vendor/TailscaleKit.xcframework
         embed: true

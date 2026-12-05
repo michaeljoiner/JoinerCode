@@ -11,6 +11,7 @@ let package = Package(
         .library(name: "JoinerCore", targets: ["JoinerCore"]),
         .library(name: "JoinerRemoteKit", targets: ["JoinerRemoteKit"]),
         .library(name: "JoinerMacUI", targets: ["JoinerMacUI"]),
+        .library(name: "JoinerVoice", targets: ["JoinerVoice"]),
         .executable(name: "joinerd", targets: ["joinerd"]),
         .executable(name: "joiner", targets: ["joiner"]),
     ],
@@ -26,6 +27,8 @@ let package = Package(
         .target(name: "JoinerCore", dependencies: ["JoinerProtocol"]),
         // Secure channel, framing, pairing and RemoteTransport for the iPhone app. Portable.
         .target(name: "JoinerRemoteKit", dependencies: ["JoinerProtocol", "JoinerCore"]),
+        // On-device dictation (SpeechAnalyzer) for the Mac and iPhone apps. macOS and iOS only.
+        .target(name: "JoinerVoice"),
 
         // macOS only.
         // Child processes with a process group, group-wide timeout kill and output caps. Everything that
@@ -53,7 +56,7 @@ let package = Package(
         ),
         .target(
             name: "JoinerMacUI",
-            dependencies: ["JoinerProtocol", "JoinerCore", "JoinerTerminal", "JoinerBrowser", "JoinerProcess"]
+            dependencies: ["JoinerProtocol", "JoinerCore", "JoinerTerminal", "JoinerBrowser", "JoinerProcess", "JoinerVoice"]
         ),
         // Debug harness for JoinerTerminal memory measurements. Not a product.
         .executableTarget(name: "JoinerTerminalProbe", dependencies: ["JoinerTerminal", "JoinerProtocol"]),
@@ -92,6 +95,7 @@ let package = Package(
         .testTarget(name: "JoinerBrowserTests", dependencies: ["JoinerBrowser"]),
         .testTarget(name: "JoinerTerminalTests", dependencies: ["JoinerTerminal"]),
         .testTarget(name: "JoinerMacUITests", dependencies: ["JoinerMacUI"]),
+        .testTarget(name: "JoinerVoiceTests", dependencies: ["JoinerVoice"]),
         .testTarget(
             name: "JoinerIntegrationTests",
             dependencies: ["JoinerIntegration", "JoinerDaemonKit", "JoinerSystem", "JoinerHarness", "JoinerProtocol", "JoinerCore", "JoinerBrowser"]

@@ -7,7 +7,7 @@ import JoinerMCP
 /// The merged cross-platform tools (ui_tap, ui_tree, app_logs, device_appearance) and their old names.
 @Suite struct MergedToolsTests {
     @Test func platformFollowsTheDevice() {
-        #expect(JoinerToolRouter.platform(forDevice: "03F39CBC-4108-45C3-BB21-AD907C0B1AFD") == .ios)
+        #expect(JoinerToolRouter.platform(forDevice: "03F30000-0000-4000-8000-000000000001") == .ios)
         #expect(JoinerToolRouter.platform(forDevice: "emulator-5554") == .android)
         #expect(JoinerToolRouter.platform(forDevice: "127.0.0.1:5555") == .android)
     }

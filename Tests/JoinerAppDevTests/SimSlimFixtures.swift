@@ -222,7 +222,7 @@ enum SimSlimFixtures {
     static let listBooted = #"""
 [
   {
-    "udid": "132EC435-18C7-4B49-B1D7-89C1D3B97D3E",
+    "udid": "132E0000-0000-4000-8000-000000000002",
     "name": "iPhone Duo",
     "state": "Booted",
     "platform": "iOS",
@@ -237,7 +237,7 @@ enum SimSlimFixtures {
     }
   },
   {
-    "udid": "14AA8A24-2C69-4B57-9744-0C42438DA5A6",
+    "udid": "14AA0000-0000-4000-8000-000000000003",
     "name": "iPhone 18 Pro",
     "state": "Booted",
     "platform": "iOS",
@@ -445,7 +445,7 @@ enum SimSlimFixtures {
     /// `simslim doctor <udid> --requires push,storekit,universal-links,widgets --json` on the slim spare (exit 1).
     static let doctorSlim = #"""
 {
-  "udid": "132EC435-18C7-4B49-B1D7-89C1D3B97D3E",
+  "udid": "132E0000-0000-4000-8000-000000000002",
   "ok": false,
   "features": [
     {
@@ -496,7 +496,7 @@ enum SimSlimFixtures {
     static let enableStore = #"""
 {
   "action": "enable",
-  "udid": "132EC435-18C7-4B49-B1D7-89C1D3B97D3E",
+  "udid": "132E0000-0000-4000-8000-000000000002",
   "live": true,
   "labels": [
     "com.apple.amsaccountsd",
