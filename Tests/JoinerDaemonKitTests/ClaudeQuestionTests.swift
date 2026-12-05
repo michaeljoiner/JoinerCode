@@ -75,9 +75,21 @@ import JoinerProtocol
     }
 
     @Test func unreadableQuestionsAreLeftToTheTerminal() {
-        let input: [String: Any] = ["questions": [["question": "Pick", "options": [["label": "A"]]], ["question": "No options"]]]
-        #expect(ClaudeQuestionFlow(toolInput: input) == nil)
         #expect(ClaudeQuestionFlow(toolInput: [:]) == nil)
+        // One question without its text: a card that left it out would send back half the answers.
+        let input: [String: Any] = ["questions": [["question": "Pick", "options": [["label": "A"]]], ["options": [["label": "B"]]]]]
+        #expect(ClaudeQuestionFlow(toolInput: input) == nil)
+    }
+
+    /// A question with no options used to end the whole flow with no card. It takes a typed answer.
+    @Test func aQuestionWithNoOptionsTakesATypedAnswer() throws {
+        let input: [String: Any] = ["questions": [["question": "Pick", "options": [["label": "A"]]], ["question": "What name?"]]]
+        var f = try #require(ClaudeQuestionFlow(toolInput: input))
+        #expect(f.answer(optionID: "o0", text: nil) == .next)
+        let a = f.attention(sessionID: "s", id: "a", payload: [:], createdAt: Date())
+        #expect(a.title == "What name?" && a.options.isEmpty && a.acceptsText)
+        #expect(f.answer(optionID: "o0", text: nil) == nil)
+        #expect(f.answer(optionID: nil, text: "Ada") == .finished(["Pick": "A", "What name?": "Ada"]))
     }
 
     /// The hooks reference: "echo back the original `questions` array and add an `answers` object

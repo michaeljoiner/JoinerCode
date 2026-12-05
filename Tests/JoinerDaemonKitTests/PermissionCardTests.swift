@@ -63,11 +63,27 @@ import JoinerCore
         #expect(HeldRequestKey(event: "Elicitation", payload: [:], sessionID: "s") == nil)
     }
 
+    // MARK: Typed text
+
+    @Test func textOnAnApprovalDeniesWithTheReason() throws {
+        let bash = try Self.object(Self.bash)
+        let deny = try #require(PermissionCard.answer(text: " use pnpm,\nnot npm ", payload: bash)?["permission"] as? [String: Any])
+        #expect(deny["behavior"] as? String == "deny")
+        #expect(deny["message"] as? String == "The user denied this request and said: use pnpm, not npm")
+        #expect(PermissionCard.answer(text: "  \n ", payload: bash) == nil)
+        // On a plan the text is what to change, as the terminal's "Tell Claude what to change" row sends.
+        let plan: [String: Any] = ["tool_name": "ExitPlanMode", "tool_input": ["plan": "1. Do it"]]
+        let change = try #require(PermissionCard.answer(text: "skip step 2", payload: plan)?["permission"] as? [String: Any])
+        #expect(change["behavior"] as? String == "deny" && change["message"] as? String == "The user wants the plan changed: skip step 2")
+        #expect(PermissionCard.attention(payload: plan, sessionID: "s", id: "a")?.acceptsText == true)
+    }
+
     // MARK: Cards
 
     @Test func aBashCardShowsTheCommandAndOffersAlwaysAllow() throws {
         let a = try #require(PermissionCard.attention(payload: try Self.object(Self.bash), sessionID: "s", id: "a"))
-        #expect(a.kind == .permission && a.title == "Allow Bash?" && !a.acceptsText)
+        // Typed text refuses and says why.
+        #expect(a.kind == .permission && a.title == "Allow Bash?" && a.acceptsText)
         #expect(a.detail == "rm -rf node_modules\nAlways allow: allow Bash(rm -rf node_modules) in this project (your local settings)")
         #expect(a.options.map(\.id) == ["allow", "always", "deny"])
         #expect(a.options.map(\.role) == [.allow, .allowAlways, .deny])

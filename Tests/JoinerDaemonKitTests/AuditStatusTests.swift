@@ -106,8 +106,10 @@ private func waitState(_ c: TestClient, _ state: SessionState, timeout: TimeInte
         guard case .attentionRaised(let a)? = c.waitEvent({ if case .attentionRaised = $0 { return true }; return false }) else {
             Issue.record("no card"); return
         }
-        #expect(a.denyOption?.keystrokes == "\u{1b}")
-        #expect(a.allowOption?.keystrokes == "1")
+        // No guessed keys: screen sync fills in the menu's real choices, and until then the card
+        // points at the terminal.
+        #expect(a.options.isEmpty)
+        #expect(a.detail == "The agent is waiting on a prompt in its terminal.")
     }
 
     // MARK: F15 OSC handshake

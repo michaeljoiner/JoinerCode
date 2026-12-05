@@ -465,8 +465,12 @@ public final class HarnessRegistry: Sendable {
     /// Held open until the owner answers on the Mac, on a phone or in the terminal (`HeldHook` in
     /// JoinerCore). Claude keeps its own dialog up meanwhile and takes the first answer.
     static let heldClaudeEvents = ["PermissionRequest", "Elicitation"]
-    /// Claude Code's own limit for a hook that waits on a person or on the build queue, in seconds.
-    static let heldHookTimeout = 600
+    /// How long a hook that waits on a person may wait, in seconds: a day, so a prompt left alone keeps
+    /// its card. Keep it equal to `HeldHook.hookTimeout` in JoinerCore (this target can't import it);
+    /// the shim leaves 5 s before it. Claude Code 2.1.337 honors timeouts over its old 600 s limit.
+    static let heldHookTimeout = 86_400
+    /// How long a gated tool call may wait on the build queue, in seconds.
+    static let gatedHookTimeout = 600
 
     /// The first prompt as one argv element that no CLI reads as an option. A prompt that starts with
     /// "-" ("- fix the login bug", or "--dangerously-skip-permissions" written by another agent) gets
@@ -525,7 +529,7 @@ public final class HarnessRegistry: Sendable {
         // hold the call while the build slot or resources free up. Every other tool is reported async.
         let m = preToolUseMatchers(gated: gatedToolNames)
         hooks["PreToolUse"] = [
-            ["matcher": m.sync, "hooks": [handler("PreToolUse", async: false, timeout: heldHookTimeout)]],
+            ["matcher": m.sync, "hooks": [handler("PreToolUse", async: false, timeout: gatedHookTimeout)]],
             ["matcher": m.async, "hooks": [handler("PreToolUse", async: true, timeout: 5)]],
         ]
         hooks["SessionEnd"] = [["hooks": [handler("SessionEnd", async: false, timeout: 5)]]]

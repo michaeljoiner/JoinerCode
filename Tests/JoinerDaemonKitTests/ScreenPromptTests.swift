@@ -409,6 +409,97 @@ import JoinerCore
         #expect(gone)
     }
 
+    // MARK: Answers that don't land
+
+    private func nextCard(_ ctl: TestClient, _ sid: SessionID, not old: AttentionID? = nil, timeout: TimeInterval = 5) -> Attention? {
+        var raised: Attention?
+        _ = ctl.waitEvent(timeout: timeout) {
+            if case .attentionRaised(let a) = $0, a.sessionID == sid, a.id != old { raised = a; return true }
+            return false
+        }
+        return raised
+    }
+
+    private func ok(_ ctl: TestClient, _ id: String) -> Bool? {
+        var out: Bool?
+        _ = ctl.waitEvent { if case .reply(let r, let ok, _, _) = $0, r == id { out = ok; return true }; return false }
+        return out
+    }
+
+    /// The keys vanish (nothing reads them, nothing is drawn): they are typed once more, and when the
+    /// menu still hasn't moved the agent gets the terminal card. Before, the card went, the session
+    /// showed "working" and the menu sat there.
+    @Test func keysThatAreLostAreTypedAgainThenTheTerminalCardSaysSo() throws {
+        let script = "stty -echo; " + Self.approval + "; sleep 30"
+        let (d, path) = try makeDaemon { _ in ("/bin/sh", ["-c", script]) }
+        defer { d.stop() }
+        let ctl = try TestClient(path: path)
+        let s = try #require(startSession(ctl, harness: "codex"))
+        let a = try #require(nextCard(ctl, s.id))
+        ctl.send(.answer(attentionID: a.id, version: a.version, optionID: "s0", text: nil), id: "yes")
+        #expect(ok(ctl, "yes") == true)
+        let wait = try #require(nextCard(ctl, s.id, not: a.id, timeout: 8))
+        #expect(wait.title == Daemon.terminalWaitTitle && wait.options.isEmpty)
+        #expect(wait.detail?.contains("typed your answer twice") == true)
+        d.queue.sync {}
+        #expect(d.queue.sync { d.sessions[s.id]?.state } == .needsInput)
+        #expect(d.queue.sync { d.promptSync[s.id]?.pending == nil })
+        // The card stays the terminal's while that menu is up, even when the screen is read again.
+        d.queue.sync { d.syncPrompt(s.id) }
+        #expect(d.queue.sync { d.attention[wait.id]?.title } == Daemon.terminalWaitTitle)
+    }
+
+    /// The keys were taken (the terminal echoed them) and the same menu is still up: it may be the
+    /// agent asking again, so nothing is typed a second time. The menu gets a card again.
+    @Test func aMenuStillUpAfterItsKeysWereTakenGetsACardAgain() throws {
+        let script = Self.approval + "; sleep 30"
+        let (d, path) = try makeDaemon { _ in ("/bin/sh", ["-c", script]) }
+        defer { d.stop() }
+        let ctl = try TestClient(path: path)
+        let s = try #require(startSession(ctl, harness: "codex"))
+        let a = try #require(nextCard(ctl, s.id))
+        let before = d.queue.sync { d.live[s.id]?.ring.count ?? 0 }
+        ctl.send(.answer(attentionID: a.id, version: a.version, optionID: "s0", text: nil), id: "yes")
+        #expect(ok(ctl, "yes") == true)
+        let again = try #require(nextCard(ctl, s.id, not: a.id, timeout: 8))
+        #expect(again.kind == .permission && again.options.count == 2)
+        // One "y" was echoed by the terminal, not two.
+        #expect(d.queue.sync { d.live[s.id]?.ring.count ?? 0 } == before + 1)
+    }
+
+    /// A card for a menu no reader can make out any more has nothing to type. Clicking it used to
+    /// resolve it, write no bytes and report success.
+    @Test func anAnswerWithNothingToTypeIsRefusedAndAsksForTheTerminal() throws {
+        let script = Self.approval + #"; sleep 1.2; printf '\033[2J\033[H  1. Yes\r\n  2. No\r\n'; sleep 30"#
+        let (d, path) = try makeDaemon { _ in ("/bin/sh", ["-c", script]) }
+        defer { d.stop() }
+        let ctl = try TestClient(path: path)
+        let s = try #require(startSession(ctl, harness: "codex"))
+        let a = try #require(nextCard(ctl, s.id))
+        Thread.sleep(forTimeInterval: 2)   // the menu on screen is now one with no cursor
+        d.queue.sync {}
+        #expect(d.queue.sync { d.attention[a.id] != nil })
+        ctl.send(.answer(attentionID: a.id, version: a.version, optionID: "s0", text: nil), id: "yes")
+        #expect(ok(ctl, "yes") == false)
+        let now = try #require(d.queue.sync { d.attention[a.id] }, "the card must not go as if it were answered")
+        #expect(now.title == Daemon.terminalWaitTitle && now.options.isEmpty && now.version == a.version + 1)
+        #expect(d.queue.sync { d.sessions[s.id]?.state } == .needsInput)
+    }
+
+    /// The person typed in the terminal just before the menu came up. The menu draws nothing more, so
+    /// no output brings another read: the card must still come once the typing has been quiet.
+    @Test func aMenuShownRightAfterTypingStillGetsItsCard() throws {
+        let script = "sleep 0.5; " + Self.approval + "; sleep 30"
+        let (d, path) = try makeDaemon { _ in ("/bin/sh", ["-c", script]) }
+        defer { d.stop() }
+        let ctl = try TestClient(path: path)
+        let s = try #require(startSession(ctl, harness: "codex"))
+        d.queue.sync { d.live[s.id]?.lastTypedAt = Date() }
+        #expect(nextCard(ctl, s.id, timeout: 2.5) == nil, "a menu seen while the person types is theirs")
+        let a = try #require(nextCard(ctl, s.id, timeout: 4), "no card after the typing went quiet")
+        #expect(a.kind == .permission && a.options.count == 2)
+    }
+
     @Test func aCardGoesWhenItsMenuIsAnsweredElsewhere() throws {
         // The menu shows, then the screen clears as if someone answered it in the terminal.
         let script = Self.approval + #"; sleep 1; printf '\033[2J\033[H> \r\n'; cat"#

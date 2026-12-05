@@ -190,8 +190,9 @@ enum PermissionCard {
         if let who = asker(request) { lines.append(who) }
 
         let title = ReadableToolName.kind(tool) == .planProposal ? "Approve the plan?" : "Allow \(tool)?"
+        // Typed text refuses and tells the agent why (`answer(text:payload:)`).
         var a = Attention(id: id, sessionID: sessionID, kind: .permission, title: title,
-                          detail: capped(lines.joined(separator: "\n")), options: options, createdAt: now)
+                          detail: capped(lines.joined(separator: "\n")), options: options, acceptsText: true, createdAt: now)
         a.request = request
         a.risk = risk(tool: tool, command: request.command)
         return a
@@ -220,6 +221,16 @@ enum PermissionCard {
         default:
             return nil
         }
+    }
+
+    /// The answer line for text typed on a permission card: a deny that carries the text to the agent
+    /// as the reason. On a plan it is what to change, which is what the terminal's third row sends.
+    /// Checked on Claude Code 2.1.337: the model gets the message and revises.
+    static func answer(text: String, payload: [String: Any]) -> [String: Any]? {
+        let line = text.components(separatedBy: .newlines).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        guard !line.isEmpty else { return nil }
+        let plan = ReadableToolName.kind(payload["tool_name"] as? String ?? "") == .planProposal
+        return HeldAnswer.deny(message: (plan ? "The user wants the plan changed: " : "The user denied this request and said: ") + line)
     }
 
     /// Who asked and in which turn, from the fields every hook payload carries.

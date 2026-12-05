@@ -275,6 +275,11 @@ public final class AppModel {
     /// Attention items the user dismissed, with the session's state at the time. The dismissal holds
     /// until that state changes (see AppModel+Attention.swift).
     var dismissedAttention: [AttentionID: SessionState] = [:]
+    /// The card that has the keyboard: clicked, so plain 1 to 9 pick its options (see AttentionKeys).
+    /// Cleared when a key lands in a terminal or a text field.
+    var cardFocus: AttentionID?
+    /// Cards folded down to a pill so the terminal under them shows. Still open, still counted.
+    var collapsedAttention: Set<AttentionID> = []
     /// "Waiting for your go-ahead" rows the user dismissed or opened, by the message they showed. A new
     /// last message brings the row back.
     var dismissedWaiting: [SessionID: String] = [:]

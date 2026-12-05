@@ -141,7 +141,7 @@ private func same(_ a: [String: Any]?, _ json: String) -> Bool {
         let a = try card(ctl)
         ctl.send(.answer(attentionID: a.id, version: a.version, optionID: "s0", text: nil), id: "bad")
         #expect(reply(ctl, "bad")?.ok == false)
-        ctl.send(.answer(attentionID: a.id, version: a.version, optionID: nil, text: "yes please"), id: "text")
+        ctl.send(.answer(attentionID: a.id, version: a.version, optionID: nil, text: "  "), id: "text")
         #expect(reply(ctl, "text")?.ok == false)
         #expect(d.queue.sync { d.permissions.held[a.id] != nil })
 
@@ -155,6 +155,59 @@ private func same(_ a: [String: Any]?, _ json: String) -> Bool {
         // Only the first answer reached the hook.
         #expect(same(hook.answer(), #"{"permission":{"behavior":"allow"}}"#))
         #expect(hook.answer(timeout: 0.5) == nil)
+    }
+
+    /// Text typed on an approval card refuses the call and carries the text to the agent as the reason.
+    @Test func textOnAnApprovalCardDeniesWithTheReasonAndNothingIsTyped() throws {
+        let (d, path, ctl, s) = try start("/bin/cat", [])
+        defer { d.stop() }
+        let hook = try HeldHookClient(path: path, session: s.id, payload: Self.bash)
+        let a = try card(ctl)
+        #expect(a.acceptsText)
+        ctl.send(.answer(attentionID: a.id, version: a.version, optionID: nil, text: "run the unit tests only"), id: "why")
+        #expect(reply(ctl, "why")?.ok == true)
+        #expect(same(hook.answer(), #"{"permission":{"behavior":"deny","message":"The user denied this request and said: run the unit tests only"}}"#))
+        settle(d)
+        #expect(d.queue.sync { d.attention.isEmpty && d.permissions.held.isEmpty })
+        #expect(d.queue.sync { d.live[s.id]?.ring.count } == 0)
+    }
+
+    // MARK: The hook goes away
+
+    /// Claude Code 2.1.337's plan approval, as the screen shows it once the hook is gone.
+    static let planMenu = #"printf ' Here is the plan:\r\n\r\n Plan: Add a README\r\n\r\n Would you like to proceed?\r\n\r\n \342\235\257 1. Yes, and use auto mode\r\n   2. Yes, manually approve edits\r\n   3. Tell Claude what to change\r\n      shift+tab to approve with this feedback\r\n\r\n ctrl+g to edit in Vim\r\n'"#
+
+    /// The hook process dies with the plan menu still up: the screen's card takes over, with the
+    /// menu's real choices and a text field for "Tell Claude what to change".
+    @Test func aDroppedHookLeavesTheScreensCardForAPlanApproval() throws {
+        let (d, path, ctl, s) = try start("/bin/sh", ["-c", Self.planMenu + "; stty -echo; cat"])
+        defer { d.stop() }
+        try sendPlainHook(path, "SessionStart", s.id, "{}", prompts: true)
+        let hook = try HeldHookClient(path: path, session: s.id, payload: #"{"session_id":"c1","prompt_id":"p1","hook_event_name":"PermissionRequest","tool_name":"ExitPlanMode","tool_input":{"plan":"Plan: Add a README"}}"#)
+        let a = try card(ctl)
+        #expect(a.title == "Approve the plan?" && a.acceptsText)
+        hook.close()
+        #expect(resolved(ctl, a.id) == .hook)
+        var next: Attention?
+        _ = ctl.waitEvent(timeout: 5) { if case .attentionRaised(let x) = $0, x.id != a.id { next = x; return true }; return false }
+        let b = try #require(next, "no card from the screen after the hook went away")
+        #expect(b.kind == .permission && b.title == "Approve the plan?" && b.acceptsText)
+        #expect(b.options.map(\.label) == ["Yes, and use auto mode", "Yes, manually approve edits"])
+        #expect(d.queue.sync { d.sessions[s.id]?.state } == .needsInput)
+    }
+
+    /// The hook process dies and nothing is on screen: the agent is not left "needs you" with no card.
+    @Test func aDroppedHookWithNoMenuLeavesTheAgentWorking() throws {
+        let (d, path, ctl, s) = try start()
+        defer { d.stop() }
+        let hook = try HeldHookClient(path: path, session: s.id, payload: Self.bash)
+        let a = try card(ctl)
+        #expect(d.queue.sync { d.sessions[s.id]?.state } == .needsInput)
+        hook.close()
+        #expect(resolved(ctl, a.id) == .hook)
+        settle(d, 2.2)
+        #expect(d.queue.sync { d.attention.isEmpty })
+        #expect(d.queue.sync { d.sessions[s.id]?.state } == .working)
     }
 
     // MARK: Answered in the terminal
@@ -225,7 +278,8 @@ private func same(_ a: [String: Any]?, _ json: String) -> Bool {
         var fallback: Attention?
         _ = ctl.waitEvent(timeout: 4) { if case .attentionRaised(let a) = $0 { fallback = a; return true }; return false }
         let a = try #require(fallback)
-        #expect(a.kind == .permission && a.request == nil && a.denyOption?.keystrokes == "\u{1b}")
+// No guessed keys: the card says to look at the terminal until the screen gives it real choices.
+        #expect(a.kind == .permission && a.request == nil && a.options.isEmpty)
     }
 
     // MARK: Several at once

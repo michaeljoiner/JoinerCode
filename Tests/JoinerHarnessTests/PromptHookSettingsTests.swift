@@ -21,8 +21,9 @@ import Foundation
             #expect(entries.count == 1 && entries[0]["matcher"] as? String == "*", "\(event)")
             let h = try handler(event)
             #expect(h["type"] as? String == "command")
-            // Blocking, with Claude's own ten minutes to wait for a person.
-            #expect(h["async"] == nil && h["timeout"] as? Int == 600, "\(event)")
+            // Blocking, with a day to wait for a person (HeldHook.hookTimeout): at 600 s a prompt left
+            // for ten minutes lost its card.
+            #expect(h["async"] == nil && h["timeout"] as? Int == 86_400, "\(event)")
             let command = try #require(h["command"] as? String)
             #expect(command == "[ -x '/opt/j/joiner' ] || exit 0; exec '/opt/j/joiner' hook \(event) --session 's1'", "\(command)")
             // A missing binary must leave the dialog alone: never the blocking exit code.

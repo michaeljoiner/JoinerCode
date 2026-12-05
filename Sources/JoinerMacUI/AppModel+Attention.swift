@@ -61,8 +61,19 @@ extension AppModel {
         notifications.setBadge(attentionCount)
     }
 
+    /// Text for a card that takes none of its own: typed into the agent's terminal as it is, then
+    /// Return. The prompt on screen decides what it means.
+    func typeIntoTerminal(_ a: Attention, text: String) {
+        send(sequence: [.sendInput(sessionID: a.sessionID, text: text), .sendInput(sessionID: a.sessionID, text: "\r")])
+    }
+
     /// Drops dismissals whose item went away or whose session moved to another state.
     func pruneDismissals() {
+        if cardFocus != nil || !collapsedAttention.isEmpty {
+            let open = Set(store.attention.map(\.id))
+            if let f = cardFocus, !open.contains(f) { cardFocus = nil }
+            if !collapsedAttention.isSubset(of: open) { collapsedAttention.formIntersection(open) }
+        }
         guard !dismissedAttention.isEmpty else { return }
         let open = Set(store.attention.map(\.id))
         let kept = dismissedAttention.filter { id, state in

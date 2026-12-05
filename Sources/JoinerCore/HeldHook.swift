@@ -19,9 +19,15 @@ public enum HeldHook {
 
     /// How long the shim waits to hear that the daemon is listening.
     public static let ackTimeout: TimeInterval = 1.5
-    /// How long it waits for the answer. Claude Code cancels the hook at 600 s (the timeout in the
-    /// injected settings); leaving first means the exit is always a clean "no decision".
-    public static let answerTimeout: TimeInterval = 595
+    /// The timeout the injected settings give a held hook, in seconds: a day. The card stays
+    /// answerable that long. It was 600, and a prompt left for ten minutes lost its card and fell back
+    /// to keys typed at the menu. Checked on Claude Code 2.1.337 (2026-12-05): a hook that answered
+    /// after 680 s under a 1200 s timeout was honored, and settings with 86400 load and answer.
+    public static let hookTimeout = 86_400
+    /// How long it waits for the answer: just short of the timeout, so the exit is always a clean
+    /// "no decision". A session started before the timeout was raised still has 600 s in its settings;
+    /// there Claude Code ends the hook itself, which the daemon sees as the hook going away.
+    public static let answerTimeout: TimeInterval = TimeInterval(hookTimeout - 5)
 
     /// Runs the conversation once the hook has been sent. `next` returns the daemon's next line within
     /// the given seconds, or nil when none came or the connection ended. Returns what to print on
