@@ -21,10 +21,10 @@ enum DemoData {
         }
         var accounts = [
             Account(id: "a-max", harnessID: "claude", label: "Claude Max", usage: usage(0.62), weeklyUsage: usage(0.38, "weekly", resets: 3 * 86400)),
-            Account(id: "a-seat1", harnessID: "claude", label: "Seat 1 (Teams)", usage: usage(0.28, resets: 9000), weeklyUsage: usage(0.2, "weekly", resets: 4 * 86400)),
-            Account(id: "a-seat2", harnessID: "claude", label: "Seat 2 (Teams)", usage: usage(0.45, resets: 5400), weeklyUsage: usage(0.51, "weekly", resets: 4 * 86400)),
-            Account(id: "a-seat3", harnessID: "claude", label: "Seat 3 (Teams)", usage: usage(1.0, resets: 2400), weeklyUsage: usage(0.83, "weekly", resets: 2 * 86400)),
-            Account(id: "a-seat4", harnessID: "claude", label: "Seat 4 (Teams)", usage: usage(0.1, resets: 15000), weeklyUsage: usage(0.12, "weekly", resets: 5 * 86400)),
+            Account(id: "a-seat1", harnessID: "claude", label: "Seat 1", usage: usage(0.28, resets: 9000), weeklyUsage: usage(0.2, "weekly", resets: 4 * 86400)),
+            Account(id: "a-seat2", harnessID: "claude", label: "Seat 2", usage: usage(0.45, resets: 5400), weeklyUsage: usage(0.51, "weekly", resets: 4 * 86400)),
+            Account(id: "a-seat3", harnessID: "claude", label: "Seat 3", usage: usage(1.0, resets: 2400), weeklyUsage: usage(0.83, "weekly", resets: 2 * 86400)),
+            Account(id: "a-seat4", harnessID: "claude", label: "Seat 4", usage: usage(0.1, resets: 15000), weeklyUsage: usage(0.12, "weekly", resets: 5 * 86400)),
             Account(id: "a-ocgo", harnessID: "opencode", label: "OpenCode Go", usage: usage(0.33, "monthly", resets: 12 * 86400)),
             Account(id: "a-pi", harnessID: "pi", label: "Pi", usage: nil),
         ]
