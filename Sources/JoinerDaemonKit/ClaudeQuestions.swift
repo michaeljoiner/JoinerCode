@@ -50,7 +50,7 @@ struct ClaudeQuestionFlow: Equatable, Sendable {
                 guard let label = (o["label"] as? String).flatMap(Self.nonEmpty) else { return nil }
                 return Option(label: label, description: (o["description"] as? String).flatMap(Self.nonEmpty))
             }
-            guard !options.isEmpty else { return nil }
+            // A question with no options is still a question: its card takes a typed answer.
             return Question(text: text, header: (q["header"] as? String).flatMap(Self.nonEmpty),
                             options: options, multiSelect: q["multiSelect"] as? Bool ?? false)
         }

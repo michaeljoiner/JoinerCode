@@ -301,11 +301,11 @@ extension Daemon {
             return Attention(sessionID: sessionID, kind: .question, title: p.message ?? "Antigravity is waiting",
                              detail: "Antigravity is waiting on a prompt in its terminal.")
         case .permission:
-            return Attention(sessionID: sessionID, kind: .permission, title: p.message ?? "Permission needed", options: [
-                AttentionOption(id: "yes", label: "Yes", keystrokes: "1", isPrimary: true, role: .allow),
-                AttentionOption(id: "always", label: "Yes, don't ask again", keystrokes: "2", role: .allowAlways),
-                AttentionOption(id: "no", label: "No", keystrokes: "\u{1b}", role: .deny),
-            ])
+            // No guessed keys: "1", "2" and Esc fit one kind of dialog, and a plan approval or a question
+            // reported as `blocked` takes them as something else. Screen sync gives this card the menu's
+            // real choices; until it can, the card says to look at the terminal.
+            return Attention(sessionID: sessionID, kind: .permission, title: p.message ?? "Permission needed",
+                             detail: "The agent is waiting on a prompt in its terminal.")
         case .question:
             return Attention(sessionID: sessionID, kind: .question, title: p.message ?? "Your agent has a question",
                              acceptsText: true)

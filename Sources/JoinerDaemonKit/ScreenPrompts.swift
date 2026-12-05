@@ -8,6 +8,9 @@ import JoinerProtocol
 // (2026-11-01): Claude Code 2.1.316 (permission dialog, AskUserQuestion tabs and review screen),
 // Codex 0.157 (command approval, request_user_input), Antigravity 1.4.12 (AskQuestion). Anything
 // else falls back to a numbered menu with a cursor marker, the shape almost every TUI menu takes.
+// Claude Code 2.1.337 (2026-12-05) changed three of its screens: a blank line under the question
+// tabs, a review screen titled "Review your answers" with no key hint, and a plan approval menu
+// whose third row takes text. The captures are in ScreenPromptLiveCaptureTests.
 //
 // Keys are worked out from the screen as it is (cursor row included), so the daemon reads the screen
 // again right before it types an answer and uses the keys from that read.
@@ -90,7 +93,8 @@ public enum ScreenPromptReader {
         let window = bottom(lines)
         guard !window.isEmpty else { return nil }
         switch harness {
-        case "claude": return claudeQuestion(window) ?? claudeReview(window) ?? claudeNumbered(window) ?? selectMenu(window)
+        case "claude":
+            return claudeQuestion(window) ?? claudeReview(window) ?? claudePlan(window) ?? claudeNumbered(window) ?? selectMenu(window)
         case "codex": return codexQuestion(window) ?? numbered(window, permissionCue: codexCue) ?? selectMenu(window)
         case "agy": return agyQuestion(window) ?? agySelect(window) ?? numbered(window, permissionCue: genericCue)
         default: return numbered(window, permissionCue: genericCue) ?? selectMenu(window)
@@ -101,7 +105,23 @@ public enum ScreenPromptReader {
     /// cancel"): the agent is stopped on an interactive prompt, whether or not a reader above could
     /// make out its options.
     public static func waitsOnPrompt(_ lines: [String], harness: String? = nil) -> Bool {
-        hintIndex(bottom(lines), harness: harness) != nil
+        waits(bottom(lines), harness: harness)
+    }
+
+    /// `waitsOnPrompt` for a window `bottom` already cut. Claude Code's newer dialogs carry no key hint
+    /// (the review screen, plan approval), so there a numbered menu with the cursor on a row, sitting
+    /// at the very bottom of the screen, counts too.
+    static func waits(_ w: [String], harness: String?) -> Bool {
+        if hintIndex(w, harness: harness) != nil { return true }
+        return harness == "claude" && cursorMenuAtBottom(w)
+    }
+
+    /// A Claude menu with the cursor on one of its rows and at most three lines of text under its last
+    /// row. A numbered list in a message the person sent is echoed with the same "❯ 1." but has the
+    /// input box and the status lines under it.
+    static func cursorMenuAtBottom(_ w: [String]) -> Bool {
+        guard let rows = menu(w, claude: true), let last = rows.last else { return false }
+        return w[(last.index + 1)...].filter { !trimmed($0).isEmpty && !isRule($0) }.count <= 3
     }
 
     // MARK: Lines
@@ -366,10 +386,16 @@ public enum ScreenPromptReader {
         var steps: Int?
         while i >= 0 {
             let t = trimmed(w[i])
-            if t.isEmpty || isRule(t) { if !qLines.isEmpty { break }; i -= 1; continue }
+            if t.isEmpty || isRule(t) {
+                if !qLines.isEmpty {
+                    // 2.1.337 leaves a blank line between the tab bar and the question.
+                    if t.isEmpty, i > 0, let tabs = claudeTabs(trimmed(w[i - 1])) { steps = tabs }
+                    break
+                }
+                i -= 1; continue
+            }
             if t.contains("☐") || t.contains("☒") || t.contains("✔ Submit") {
-                let tabs = t.components(separatedBy: .whitespaces).filter { $0 == "☐" || $0 == "☒" }.count
-                if tabs > 1 { steps = tabs }
+                steps = claudeTabs(t)
                 break
             }
             qLines.insert(t, at: 0)
@@ -400,14 +426,57 @@ public enum ScreenPromptReader {
                             textBefore: ["\(n + 1)"], textAfter: ["\r"], steps: steps)
     }
 
-    /// The review screen after the last question: "Ready to submit your answers?" 1 Submit, 2 Cancel.
+    /// The question tabs in a tab bar line (`←  ☐ Color  ☒ Sizes  ✔ Submit  →`), when there are several.
+    static func claudeTabs(_ t: String) -> Int? {
+        guard t.contains("☐") || t.contains("☒") || t.contains("✔ Submit") else { return nil }
+        let tabs = t.components(separatedBy: .whitespaces).filter { $0 == "☐" || $0 == "☒" }.count
+        return tabs > 1 ? tabs : nil
+    }
+
+    /// The review screen after the last question: "Ready to submit your answers?" (to 2.1.326) or
+    /// "Review your answers" (2.1.337, with no key hint under it), then 1 Submit, 2 Cancel. The keys
+    /// move the cursor to the row and press Return, which every version takes.
     static func claudeReview(_ w: [String]) -> ScreenPrompt? {
-        guard w.contains(where: { trimmed($0).hasPrefix("Ready to submit your answers") }),
-              let rows = menu(w, claude: true) else { return nil }
-        let answers = w.map(trimmed).filter { $0.hasPrefix("→") || $0.hasPrefix("●") }
+        guard let head = w.lastIndex(where: {
+            let t = trimmed($0)
+            return t.hasPrefix("Ready to submit your answers") || t == "Review your answers"
+        }), let rows = menu(w, claude: true), rows[0].index > head, let at = rows.firstIndex(where: \.cursor) else { return nil }
+        let answers = w[head...].map(trimmed).filter { $0.hasPrefix("→") || $0.hasPrefix("●") }
         return ScreenPrompt(kind: .question, title: "Submit your answers?",
                             detail: answers.isEmpty ? nil : answers.joined(separator: "\n"),
-                            options: rows.map { .init(label: $0.text, keys: ["\($0.number)"], isPrimary: $0.number == 1) })
+                            options: rows.enumerated().map { k, r in
+                                .init(label: r.text, keys: arrows(from: at, to: k) + ["\r"], isPrimary: r.number == 1)
+                            })
+    }
+
+    /// Plan approval (ExitPlanMode), 2.1.337:
+    ///
+    ///     Would you like to proceed?
+    ///     ❯ 1. Yes, and use auto mode
+    ///       2. Yes, manually approve edits
+    ///       3. Tell Claude what to change
+    ///          shift+tab to approve with this feedback
+    ///     ctrl+g to edit in Vim · ~/.claude/plans/…
+    ///
+    /// No "Esc to cancel" hint, so `claudeNumbered` passes it by. The third row is a text field: the
+    /// cursor goes there, the text is typed, Return sends it back as what to change.
+    static func claudePlan(_ w: [String]) -> ScreenPrompt? {
+        guard let rows = menu(w, claude: true), let at = rows.firstIndex(where: \.cursor),
+              let head = titleAbove(w, rows[0].index), head.title.hasPrefix("Would you like to proceed"),
+              cursorMenuAtBottom(w), rows.contains(where: { $0.text.hasPrefix("Yes") }) else { return nil }
+        let textAt = rows.firstIndex { $0.text.hasPrefix("Tell Claude what to change") }
+        var options: [ScreenPrompt.Option] = []
+        for (k, r) in rows.enumerated() where k != textAt {
+            options.append(.init(label: r.text, keys: arrows(from: at, to: k) + ["\r"], isPrimary: options.isEmpty))
+        }
+        // The plan itself, between "Here is Claude's plan:" and the question.
+        var plan: [String] = []
+        if let start = w[..<head.at].lastIndex(where: { trimmed($0).hasPrefix("Here is Claude's plan") }) {
+            plan = w[(start + 1)..<head.at].map(trimmed).filter { !$0.isEmpty && !isRule($0) }
+        }
+        return ScreenPrompt(kind: .permission, title: "Approve the plan?",
+                            detail: plan.isEmpty ? nil : plan.prefix(12).joined(separator: "\n"), options: options,
+                            textBefore: textAt.map { arrows(from: at, to: $0) }, textAfter: ["\r"])
     }
 
     // MARK: Codex

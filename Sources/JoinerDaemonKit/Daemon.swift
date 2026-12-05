@@ -1337,6 +1337,15 @@ public final class Daemon: @unchecked Sendable {
             return
         }
         let bytes = chosen?.keystrokes ?? ((text ?? "") + "\r")
+        // A prompt's option with no keys of its own (read off the screen, or reported by the harness
+        // with no menu to read) and a screen that can't say what to type: nothing would be written.
+        // The card must not go as if it had been answered.
+        if bytes.isEmpty, a.kind == .permission || a.kind == .question, !isToolOwned(a.id) {
+            log("answer for session \(a.sessionID.prefix(8)) has nothing to type: asking for the terminal")
+            answerInTerminalInstead(a, detail: "JoinerCode can't answer this prompt for you. Answer it in the terminal.")
+            reply(c, rid, false, "JoinerCode can't answer this prompt for you. Answer it in the agent's terminal.")
+            return
+        }
         if !bytes.isEmpty { l.writer.write(Data(bytes.utf8)) }
         finishAnswer(a, by: kind)
         reply(c, rid, true)

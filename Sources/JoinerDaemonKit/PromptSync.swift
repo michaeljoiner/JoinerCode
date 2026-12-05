@@ -10,7 +10,10 @@ import JoinerProtocol
 //   - a menu and a card from a notification or OSC 7501: give the card the screen's real options and keys;
 //   - a card and no menu: the prompt was answered somewhere else (the terminal), so the card goes.
 // Every answer is checked against a fresh read before a key is typed: an answer for a question that
-// is no longer showing is refused instead of landing in another prompt.
+// is no longer showing is refused instead of landing in another prompt. After the keys the screen is
+// read once more (`verifyScreenAnswer`): if the same menu is still there and nothing was drawn since,
+// the keys were lost and are typed again, once. If that fails too the agent gets the "Waiting on a
+// prompt in the terminal" card saying so. An answer never ends with the menu up and no card.
 //
 // Claude Code reports its approvals and questions through a hook the daemon holds open
 // (PermissionHooks.swift). While one is held for a session nothing here raises or changes a card for
@@ -33,6 +36,22 @@ struct PromptSyncState {
     var waitCard: AttentionID?
     /// When a menu with no card was first seen, for sessions whose hooks report prompts.
     var menuSince: Date?
+    /// An answer whose keys were typed, until the screen shows its menu gone.
+    var pending: PendingScreenAnswer?
+    /// The prompt whose answer could not be typed: its card stays "answer in the terminal" while it is up.
+    var failedSignature: String?
+    /// A read is already set for when the person's typing has been quiet long enough.
+    var typingRecheck = false
+}
+
+/// An answer typed at a menu and not yet seen to land.
+struct PendingScreenAnswer {
+    var signature: String
+    /// The option's place in the prompt, or nil for typed text.
+    var option: Int?
+    var text: String?
+    var typedAt: Date
+    var attempt = 1
 }
 
 extension Daemon {
@@ -45,6 +64,10 @@ extension Daemon {
     /// How long a session whose hooks report prompts gets for the hook to arrive, before a prompt
     /// seen on the screen or in a status report gets a card of its own.
     static let promptHookGrace: TimeInterval = 1
+    /// How long after an answer's last key the screen is read to see that its menu went. Long enough
+    /// for a busy Mac to redraw: a second try typed into a menu that was only slow to go would land in
+    /// whatever came next.
+    static let promptVerifyAfter: TimeInterval = 1.5
 
     func promptSyncSoon(_ sid: SessionID) {
         promptSync[sid, default: PromptSyncState()].lastOutputAt = Date()
@@ -70,7 +93,7 @@ extension Daemon {
         let lines = m.screenText().components(separatedBy: "\n")
         let window = ScreenPromptReader.bottom(lines)
         return (ScreenPromptReader.read(harness: s.harnessID, lines: lines), ScreenPromptReader.menu(window, needsCursor: false) != nil,
-                ScreenPromptReader.hintIndex(window, harness: s.harnessID) != nil)
+                ScreenPromptReader.waits(window, harness: s.harnessID))
     }
 
     /// The card for a dialog on screen whose choices no reader could make out. Every client shows it
@@ -115,8 +138,14 @@ extension Daemon {
         }
 
         // A hook holds this session's prompt and its card says exactly what is asked.
-        if permissions.covers(sid) { st.missSince = nil; st.menuSince = nil; return }
+        if permissions.covers(sid) { st.missSince = nil; st.menuSince = nil; st.pending = nil; st.failedSignature = nil; return }
         if read.prompt == nil, !read.waiting { st.menuSince = nil }
+        if let failed = st.failedSignature, read.prompt?.signature != failed { st.failedSignature = nil }
+        // The answer is still being checked (`verifyScreenAnswer`): its menu gets no new card meanwhile.
+        if let pend = st.pending {
+            if read.prompt?.signature == pend.signature { return }
+            st.pending = nil
+        }
 
         // Claude's own folder trust question has its card and keys in StatusTrust.swift.
         if s.harnessID == "claude", ScreenPromptReader.isWorkspaceTrust(read.prompt)
@@ -140,7 +169,7 @@ extension Daemon {
             // unless something already says what it waits on, or the person is at the keyboard.
             if read.waiting, open == nil, s.harnessID != "generic",
                !attention.values.contains(where: { $0.sessionID == sid && $0.kind != .idle }),
-               let l = live[sid], now.timeIntervalSince(l.lastTypedAt) > Self.promptTypingQuiet {
+               let l = live[sid], !typedJustNow(sid, l, &st, now) {
                 if waitsForHook(sid, &st, now) { return }
                 let a = terminalWaitCard(sessionID: sid, createdAt: now)
                 st.waitCard = a.id; st.missSince = nil
@@ -167,6 +196,8 @@ extension Daemon {
         }
         st.missSince = nil
         if let a = open {
+            // An answer typed twice did not move this menu: its card stays "answer in the terminal".
+            if a.id == st.waitCard, st.failedSignature == p.signature { return }
             // The waiting card turns into the full one now that its choices can be read.
             if a.id == st.waitCard { st.waitCard = nil }
             let sameQuestion = st.card == a.id && st.prompt?.signature == p.signature
@@ -178,7 +209,7 @@ extension Daemon {
             return
         }
         // A new menu with no card: raise one unless the person is using it at the keyboard.
-        guard let l = live[sid], now.timeIntervalSince(l.lastTypedAt) > Self.promptTypingQuiet else { return }
+        guard let l = live[sid], !typedJustNow(sid, l, &st, now) else { return }
         if waitsForHook(sid, &st, now) { return }
         let a = promptCard(p, sessionID: sid, id: UUID().uuidString, version: 1, createdAt: now)
         st.card = a.id; st.prompt = p
@@ -186,6 +217,22 @@ extension Daemon {
         s.state = .needsInput
         s.lastMessage = p.title
         commit(s)
+    }
+
+    /// True while the person typed in the terminal within `promptTypingQuiet`: a menu up now may be
+    /// their own. A menu that just sits there draws nothing more, so no output would bring the next
+    /// read: one is set for the moment the quiet has lasted, and the menu gets its card then.
+    private func typedJustNow(_ sid: SessionID, _ l: LiveSession, _ st: inout PromptSyncState, _ now: Date) -> Bool {
+        let left = Self.promptTypingQuiet - now.timeIntervalSince(l.lastTypedAt)
+        guard left > 0 else { return false }
+        if !st.typingRecheck {
+            st.typingRecheck = true
+            queue.asyncAfter(deadline: .now() + left + 0.05) { [weak self] in
+                self?.promptSync[sid]?.typingRecheck = false
+                self?.syncPrompt(sid)
+            }
+        }
+        return true
     }
 
     /// For a session whose hooks report prompts: true while the hook for a menu just seen may still be
@@ -265,10 +312,12 @@ extension Daemon {
         }
         let keys: [String]
         var done = true
+        var picked: Int?
         if let optionID {
             guard let i = Int(optionID.dropFirst()), optionID.hasPrefix("s"), p.options.indices.contains(i) else { return "unknown option" }
             let o = p.options[i]
             keys = o.keys
+            picked = i
             // A tick keeps the card open; sync updates its boxes from the screen.
             if p.multiSelect, !o.isDone { done = false }
         } else if let text, let k = p.keys(forText: text) {
@@ -276,18 +325,81 @@ extension Daemon {
         } else {
             return "this prompt does not take text"
         }
+        guard !keys.isEmpty else { return "JoinerCode has no keys for that choice. Answer it in the agent's terminal." }
         if done {
             st.card = nil; st.prompt = nil
+            st.pending = PendingScreenAnswer(signature: p.signature, option: picked, text: picked == nil ? text : nil, typedAt: Date())
             promptSync[a.sessionID] = st
             resolveAttention(a.id, by: kind)
             if var s = sessions[a.sessionID], s.state == .needsInput { s.state = .working; commit(s) }
         }
         // After the bookkeeping, so this answer's own changes don't stop its later keys.
         typePromptKeys(keys, into: l)
+        if done { verifyScreenAnswerSoon(a.sessionID, keys: keys.count) }
         return ""
     }
 
     func typePromptKeys(_ keys: [String], into l: LiveSession) {
         typeKeys(keys.enumerated().map { (Data($0.element.utf8), 0.25 * Double($0.offset)) }, into: l)
+    }
+
+    // MARK: Checking that an answer landed
+
+    private func verifyScreenAnswerSoon(_ sid: SessionID, keys: Int) {
+        let after = 0.25 * Double(max(0, keys - 1)) + Self.promptVerifyAfter
+        queue.asyncAfter(deadline: .now() + after) { [weak self] in self?.verifyScreenAnswer(sid) }
+    }
+
+    /// Reads the screen after an answer's keys. The menu gone or another one up: it landed. The same
+    /// menu with nothing drawn since the keys: they were lost, so they are typed once more from this
+    /// read. The same menu after something was drawn is either a half-taken answer or the agent asking
+    /// the same thing again, and typing again could approve what nobody approved: it gets a new card.
+    func verifyScreenAnswer(_ sid: SessionID) {
+        guard var st = promptSync[sid], var pend = st.pending else { return }
+        func finish(_ change: (inout PromptSyncState) -> Void = { _ in }) {
+            st.pending = nil
+            change(&st)
+            promptSync[sid] = st
+        }
+        guard let read = screenPrompt(sid), let l = live[sid], !l.exited, var s = sessions[sid], s.state != .exited,
+              !permissions.covers(sid), let p = read.prompt, p.signature == pend.signature else { finish(); return }
+        guard st.lastOutputAt <= pend.typedAt else {
+            finish()
+            syncPrompt(sid)
+            return
+        }
+        let again: [String]? = pend.option.map { p.options.indices.contains($0) ? p.options[$0].keys : [] }
+            ?? pend.text.flatMap { p.keys(forText: $0) }
+        if pend.attempt == 1, let again, !again.isEmpty {
+            log("session \(sid.prefix(8)): the answer's keys did not move \"\(p.title.prefix(40))\", typing them again")
+            pend.attempt = 2
+            pend.typedAt = Date()
+            st.pending = pend
+            promptSync[sid] = st
+            typePromptKeys(again, into: l)
+            verifyScreenAnswerSoon(sid, keys: again.count)
+            return
+        }
+        log("session \(sid.prefix(8)): the answer did not land on \"\(p.title.prefix(40))\", asking for the terminal")
+        var card = terminalWaitCard(sessionID: sid, createdAt: Date())
+        card.detail = "JoinerCode typed your answer twice and the prompt is still open. Answer it in the terminal."
+        finish { $0.waitCard = card.id; $0.card = nil; $0.prompt = nil; $0.failedSignature = p.signature; $0.missSince = nil }
+        raise(card)
+        s.state = .needsInput
+        s.lastMessage = card.title
+        commit(s)
+    }
+
+    /// A card whose answer JoinerCode has no way to deliver becomes the "answer in the terminal" card,
+    /// in place, so the person is told instead of watching the card go and nothing happen.
+    func answerInTerminalInstead(_ a: Attention, detail: String) {
+        var card = terminalWaitCard(sessionID: a.sessionID, id: a.id, createdAt: a.createdAt)
+        card.detail = detail
+        card.version = a.version + 1
+        var st = promptSync[a.sessionID, default: PromptSyncState()]
+        st.waitCard = a.id; st.card = nil; st.prompt = nil; st.missSince = nil
+        promptSync[a.sessionID] = st
+        if status.sessions[a.sessionID]?.blockedAttentionID == a.id { status.sessions[a.sessionID]?.blockedAttentionID = nil }
+        raise(card)
     }
 }

@@ -61,7 +61,8 @@ private func request(_ c: TestClient, _ cmd: Command, id: String) -> (ok: Bool, 
         let raised = c.waitEvent { if case .attentionRaised = $0 { return true }; return false }
         guard case .attentionRaised(let a)? = raised else { Issue.record("no attention"); return }
         #expect(a.kind == .permission)
-        #expect(a.options.map(\.keystrokes) == ["1", "2", "\u{1b}"])
+        // No guessed "1, 2, Esc": those keys mean something else on a plan approval or a question.
+        #expect(a.options.isEmpty)
     }
 
     /// agy reports "Sign in required" while it loads a saved login, then asks to trust the folder. The

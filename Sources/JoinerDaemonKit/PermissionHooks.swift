@@ -169,8 +169,11 @@ extension Daemon {
             }
         } else if let form = held.form {
             answer = form.answer(optionID: optionID, text: text)
+        } else if let optionID {
+            answer = PermissionCard.answer(optionID: optionID, payload: obj)
         } else {
-            answer = optionID.flatMap { PermissionCard.answer(optionID: $0, payload: obj) }
+            // Typed text on an approval refuses it and tells the agent why.
+            answer = text.flatMap { PermissionCard.answer(text: $0, payload: obj) }
         }
         guard let answer, let line = HeldAnswer.line(answer) else {
             reply(c, rid, false, optionID == nil ? "this prompt does not take that answer" : "unknown option"); return true
@@ -217,6 +220,28 @@ extension Daemon {
         let sid = held.key.sessionID
         releaseHeld(held.attentionID, why: "its hook process went away")
         queue.asyncAfter(deadline: .now() + Self.promptQuiet) { [weak self] in self?.syncPrompt(sid) }
+        // Once the screen's card has had its chance (the hook grace included): the agent must not be
+        // left "needs you" with nothing to answer, or "working" behind a menu no reader knows.
+        queue.asyncAfter(deadline: .now() + Self.promptQuiet + Self.promptHookGrace + 0.3) { [weak self] in
+            self?.settleAfterDroppedHook(sid)
+        }
+    }
+
+    func settleAfterDroppedHook(_ sid: SessionID) {
+        guard var s = sessions[sid], s.state != .exited, !permissions.covers(sid),
+              !attention.values.contains(where: { $0.sessionID == sid && $0.kind != .idle }) else { return }
+        guard let read = screenPrompt(sid), read.prompt != nil || read.waiting else {
+            settleAfterHeld(sid)
+            return
+        }
+        // A menu the readers know gets its card from the sync (it may be waiting out the person's typing).
+        if read.prompt != nil { syncPrompt(sid); return }
+        let card = terminalWaitCard(sessionID: sid, createdAt: Date())
+        promptSync[sid, default: PromptSyncState()].waitCard = card.id
+        raise(card)
+        s.state = .needsInput
+        s.lastMessage = card.title
+        commit(s)
     }
 
     /// Other hooks that end a held request: the call it was for ran or was refused, the form was

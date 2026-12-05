@@ -138,6 +138,24 @@ import JoinerTerminal
         #expect(AttentionKeys.key(chars: "1", modifiers: []) == nil)
         #expect(AttentionKeys.key(chars: "\r", modifiers: []) == nil)
         #expect(AttentionKeys.key(chars: "1", modifiers: .command) == nil)
+        // A card that was clicked has the keyboard: plain digits pick, and the buttons say so.
+        #expect(AttentionKeys.plainDigit(chars: "2", modifiers: []) == .option(1))
+        #expect(AttentionKeys.plainDigit(chars: "3", modifiers: .numericPad) == .option(2))
+        #expect(AttentionKeys.plainDigit(chars: "2", modifiers: .shift) == nil)
+        #expect(AttentionKeys.plainDigit(chars: "0", modifiers: []) == nil)
+        #expect(AttentionKeys.plainDigit(chars: "y", modifiers: []) == nil)
+        let pick = Attention(sessionID: Self.sid, kind: .question, title: "Which?",
+                          options: [AttentionOption(id: "a", label: "A", keystrokes: "1"), AttentionOption(id: "b", label: "B", keystrokes: "2")])
+        #expect(AttentionKeys.hint(for: pick.options[1], in: pick) == "⌥⌘2")
+        #expect(AttentionKeys.hint(for: pick.options[1], in: pick, focused: true) == "2")
+        // The reply field is on every question and approval, and says what its text does.
+        #expect(AttentionCard.replyPrompt(pick) == "Type into the terminal")
+        var typed = pick; typed.acceptsText = true
+        #expect(AttentionCard.replyPrompt(typed) == "Or type an answer")
+        var deny = a; deny.acceptsText = true
+        #expect(AttentionCard.replyPrompt(deny) == "Or deny and say why")
+        deny.title = "Approve the plan?"
+        #expect(AttentionCard.replyPrompt(deny) == "Or say what to change")
         #expect(AttentionKeys.option(.allow, in: a)?.id == "yes")
         #expect(AttentionKeys.option(.allowAlways, in: a)?.id == "always")
         #expect(AttentionKeys.option(.deny, in: a)?.id == "no")

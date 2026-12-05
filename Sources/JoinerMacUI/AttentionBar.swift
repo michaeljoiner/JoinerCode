@@ -13,7 +13,17 @@ struct AttentionBar: View {
     var body: some View {
         let a = model.attention(for: sessionID)
         ZStack(alignment: .bottomLeading) {
-            if let a {
+            if let a, model.collapsedAttention.contains(a.id) {
+                // Folded away so the terminal under it shows: one click brings it back.
+                Button { model.collapsedAttention.remove(a.id) } label: {
+                    Label(AttentionCard.headline(a, AttentionSummary(a)), systemImage: AttentionCard.icon(a)).lineLimit(1)
+                }
+                .buttonStyle(RectButtonStyle(kind: .filled(JC.amber, JC.amberInk), height: 28))
+                .help("Show the card again")
+                .shadow(color: .black.opacity(0.35), radius: 10, y: 3)
+                .frame(maxWidth: .infinity, alignment: .bottomTrailing)
+                .transition(.opacity)
+            } else if let a {
                 // Subagents can ask at the same time: one card at a time, saying how many wait behind it.
                 AttentionCard(attention: a, waiting: model.attentionCount(for: sessionID) - 1)
                     .id(a.id)
@@ -22,6 +32,7 @@ struct AttentionBar: View {
         }
         .frame(maxWidth: .infinity, alignment: .bottomLeading)
         .animation(.smooth(duration: 0.2), value: a?.id)
+        .animation(.smooth(duration: 0.2), value: a.map { model.collapsedAttention.contains($0.id) })
     }
 }
 
@@ -35,6 +46,7 @@ struct AttentionCard: View {
     @FocusState private var replyFocused: Bool
 
     private var summary: AttentionSummary { AttentionSummary(attention) }
+    private var focused: Bool { model.cardFocus == attention.id }
 
     var body: some View {
         let s = summary
@@ -52,7 +64,12 @@ struct AttentionCard: View {
         // Opaque under the tint: it sits on the terminal's text.
         .background(RoundedRectangle(cornerRadius: JC.Radius.card, style: .continuous).fill(JC.surface))
         .jcCard(JC.amber)
+        .overlay(RoundedRectangle(cornerRadius: JC.Radius.card, style: .continuous)
+            .strokeBorder(JC.amber, lineWidth: 2).opacity(focused ? 1 : 0).allowsHitTesting(false))
         .shadow(color: .black.opacity(0.35), radius: 14, y: 4)
+        // A click on the card gives it the keyboard: 1 to 9 pick, Esc goes back to the terminal.
+        .contentShape(RoundedRectangle(cornerRadius: JC.Radius.card, style: .continuous))
+        .onTapGesture(perform: takeKeyboard)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Self.headline(attention, s))
     }
@@ -72,6 +89,14 @@ struct AttentionCard: View {
             if waiting > 0 {
                 Text("\(waiting) more waiting").font(JC.ui(JC.Size.caption, weight: .medium)).foregroundStyle(JC.amberText)
             }
+            Button {
+                if focused { model.cardFocus = nil }
+                model.collapsedAttention.insert(attention.id)
+                TerminalPool.shared.requestFocus()
+            } label: { Image(systemName: "chevron.down").font(JC.ui(JC.Size.small, weight: .semibold)) }
+                .buttonStyle(RectButtonStyle(kind: .quiet, height: 22))
+                .help("Show the terminal under this card. The prompt stays open.")
+                .accessibilityLabel("Show terminal")
         }
     }
 
@@ -143,6 +168,7 @@ struct AttentionCard: View {
                     .help("Hide this card and type in the terminal")
                 dismiss
             }
+            replyField.disabled(!model.canSend)
         } else {
             VStack(alignment: .leading, spacing: JC.z(8)) {
                 if !attention.options.isEmpty {
@@ -154,7 +180,8 @@ struct AttentionCard: View {
                 } else {
                     dismiss
                 }
-                if attention.acceptsText { replyField }
+                // Always there on a question or an approval: when no button fits, words still get through.
+                if attention.acceptsText || attention.kind == .question || attention.kind == .permission { replyField }
             }
             // Answers can't reach a daemon that's down; the connection banner says so.
             .disabled(!model.canSend)
@@ -166,13 +193,13 @@ struct AttentionCard: View {
             Button { model.answer(attention, option: o) } label: {
                 HStack(spacing: JC.z(6)) {
                     Text(o.label).lineLimit(1)
-                    if let k = AttentionKeys.hint(for: o, in: attention) {
+                    if let k = AttentionKeys.hint(for: o, in: attention, focused: focused) {
                         Text(k).font(JC.ui(JC.Size.caption)).opacity(0.6)
                     }
                 }
             }
             .buttonStyle(RectButtonStyle(kind: Self.isMain(o, in: attention) ? .filled(JC.amber, JC.amberInk) : .outline, height: 28))
-            .help(AttentionKeys.hint(for: o, in: attention).map { "\(o.label) (\($0))" } ?? o.label)
+            .help(AttentionKeys.hint(for: o, in: attention, focused: focused).map { "\(o.label) (\($0))" } ?? o.label)
         }
     }
 
@@ -194,7 +221,7 @@ struct AttentionCard: View {
 
     private var replyField: some View {
         HStack(spacing: JC.z(8)) {
-            TextField(attention.options.isEmpty ? "Type an answer" : "Or type an answer", text: $reply, axis: .vertical)
+            TextField(Self.replyPrompt(attention), text: $reply, axis: .vertical)
                 .textFieldStyle(.plain).font(JC.ui(JC.Size.body)).lineLimit(1...4)
                 .focused($replyFocused)
                 .onSubmit(sendReply)
@@ -206,10 +233,26 @@ struct AttentionCard: View {
         }
     }
 
+    /// What the reply field does with its text, said in the field.
+    static func replyPrompt(_ a: Attention) -> String {
+        if !a.acceptsText { return "Type into the terminal" }
+        if a.kind == .permission {
+            return a.title == "Approve the plan?" ? "Or say what to change" : "Or deny and say why"
+        }
+        return a.options.isEmpty ? "Type an answer" : "Or type an answer"
+    }
+
+    /// Takes the keyboard from the terminal without putting it in the reply field.
+    private func takeKeyboard() {
+        replyFocused = false
+        NSApp.keyWindow?.makeFirstResponder(nil)
+        model.cardFocus = attention.id
+    }
+
     private func sendReply() {
         let t = reply.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
-        model.answer(attention, text: t)
+        if attention.acceptsText { model.answer(attention, text: t) } else { model.typeIntoTerminal(attention, text: t) }
         reply = ""
         // The card goes away with its field: the keyboard goes back to the terminal, not nowhere.
         TerminalPool.shared.requestFocus()
