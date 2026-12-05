@@ -78,6 +78,8 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-core")
+    // Local speech-to-text (MIT). Pinned; AAR sha256 65282ac1a1381ee99ecf1190f9059c9ef41684e8afb3fea90db8ca150865b52d.
+    implementation("ai.moonshine:moonshine-voice:0.1.6")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
     // QR scanning through Google Play services: no camera permission, the scan runs outside the app.

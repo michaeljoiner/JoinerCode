@@ -82,6 +82,12 @@ struct AppCommands: Commands {
             }
             .keyboardShortcut(".", modifiers: [.command, .option])
             Divider()
+            // AppModel's key monitor takes ⌥⌘V first, so it also works while a terminal has focus.
+            Button("Dictate to Agent") {
+                if let s = model.paletteCurrentSession, s.state != .exited { TerminalDictation.shared.toggle(runKey: s.runKey) }
+            }
+            .keyboardShortcut("v", modifiers: [.command, .option])
+            Divider()
             MuteMenuItem()
         }
     }

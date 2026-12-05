@@ -36,7 +36,11 @@
 	<string>JoinerCode</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>JoinerCode finds other Macs on your network so it can run builds on them.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>JoinerCode uses the microphone when you dictate to an agent. Speech is turned into text on this Mac.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>JoinerCode turns your speech into text on this Mac when you dictate to an agent.</string>
 </dict>
 </plist>

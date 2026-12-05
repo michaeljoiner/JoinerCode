@@ -112,7 +112,9 @@ func runAttach(_ rest: [String]) -> Never {
     guard let sock = try? UnixSocket.connect(path: socketPath()) else {
         fail("joiner: cannot reach joinerd at \(socketPath()). Is it running?")
     }
-    let first = "{\"attach\":\(jsonString(session)),\"cols\":\(cols),\"rows\":\(rows)}\n"
+    // The id ties this terminal's resizes to it, so the daemon can size the PTY for whoever types.
+    let aid = UUID().uuidString
+    let first = "{\"attach\":\(jsonString(session)),\"aid\":\"\(aid)\",\"cols\":\(cols),\"rows\":\(rows)}\n"
     guard UnixSocket.writeAll(sock, Data(first.utf8)) else { fail("joiner: lost connection to joinerd") }
 
     var original = termios()
@@ -155,7 +157,7 @@ func runAttach(_ rest: [String]) -> Never {
         if let due = resizeDue, due.timeIntervalSinceNow <= 0 {
             resizeDue = nil
             let s = terminalSize()
-            sendResize(session: session, cols: s.cols, rows: s.rows)
+            sendResize(session: session, cols: s.cols, rows: s.rows, attachID: aid)
         }
         if fds[1].revents & Int16(POLLIN | POLLHUP | POLLERR) != 0 {
             let n = buf.withUnsafeMutableBytes { read(sock, $0.baseAddress, $0.count) }
@@ -199,9 +201,10 @@ func sessionHasEnded(_ id: String) -> Bool {
     return ended ?? false
 }
 
-func sendResize(session: String, cols: Int, rows: Int) {
+func sendResize(session: String, cols: Int, rows: Int, attachID: String) {
     guard let fd = try? UnixSocket.connect(path: socketPath()),
-          let line = try? JoinerWire.line(CommandEnvelope(command: .resize(sessionID: session, cols: cols, rows: rows))) else { return }
+          let line = try? JoinerWire.line(CommandEnvelope(requestID: "attach:" + attachID,
+                                                          command: .resize(sessionID: session, cols: cols, rows: rows))) else { return }
     UnixSocket.writeAll(fd, line)
     close(fd)
 }

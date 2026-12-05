@@ -207,11 +207,16 @@ fun NewAgentScreen(model: AppModel, link: MacLink, route: Route.NewAgent) {
             }
 
             SectionLabel("Prompt", modifier = Modifier.padding(top = 4.dp))
+            val dictation = rememberDictation({ prompt }, { prompt = it })
             OutlinedTextField(prompt, { prompt = it }, Modifier.fillMaxWidth().heightIn(min = 120.dp),
                 placeholder = { Text(if (coordinator) "What should the project get done?" else "What should it do?", color = c.text2) },
                 shape = RoundedCornerShape(16.dp),
                 colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = c.line, focusedBorderColor = c.accent,
                     unfocusedContainerColor = c.surface, focusedContainerColor = c.surface))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                MicButton(dictation)
+                dictation.notice?.let { Text(it, Modifier.padding(start = 10.dp), color = c.text2, fontSize = 13.sp) }
+            }
 
             (blocked ?: accountProblem)?.let { Text(it, color = c.amber, fontSize = 14.sp) }
             if (existingCoordinator != null && coordinator) {

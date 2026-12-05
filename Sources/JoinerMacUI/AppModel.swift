@@ -301,13 +301,22 @@ public final class AppModel {
 
     /// A test daemon's socket (perf.sh sets it). The app then talks to that daemon only: it doesn't
     /// start or restart the real one, and leaves the login item alone.
-    static let socketOverride: URL? = ProcessInfo.processInfo.environment["JOINER_SOCKET"]
-        .flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
+    /// Another computer's daemon, forwarded over SSH (RemoteComputers.swift), is the same: nothing local
+    /// is started for it.
+    static let socketOverride: URL? = DaemonSocket.override
+
+    /// The other computer this copy of the app shows, or nil for this Mac.
+    static let remote: RemoteComputer? = RemoteComputers.current
+    var remote: RemoteComputer? { Self.remote }
+    var isRemote: Bool { Self.remote != nil }
+    /// The SSH link to `remote`, running while the app does.
+    @ObservationIgnored private(set) var remoteLink: RemoteLink?
 
     static func makeSocketTransport() -> UnixSocketTransport {
         if let url = socketOverride {
             return UnixSocketTransport(socketURL: url, client: .mac,
-                                       clientVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1")
+                                       clientVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1",
+                                       remoteViewer: remote != nil)
         }
         // Start the bundled joinerd if nothing answers; the transport retries until it listens.
         // Off the main thread: when the daemon is down this runs launchctl and waits on it, which
@@ -333,6 +342,12 @@ public final class AppModel {
         let args = CommandLine.arguments
         let demo = args.contains("--demo")
         isDemo = demo
+        RemoteLink.log.notice("computer shown: \(Self.remote?.id ?? "this Mac", privacy: .public), saved: \(RemoteComputers.load().count), socket: \(DaemonSocket.url.path, privacy: .public)")
+        if !demo, let r = Self.remote {
+            let link = RemoteLink(computer: r)
+            link.start()
+            remoteLink = link
+        }
         let socket = demo ? nil : Self.makeSocketTransport()
         self.socket = socket
         let tee = TeeTransport(socket.map { $0 as any DaemonTransport } ?? PreviewTransport())
@@ -341,7 +356,8 @@ public final class AppModel {
         // view that lists sessions. Views showing those fields read `store.live(id)`.
         store = ClientStore(transport: tee, liveFieldsPerSession: true)
         builds = Self.makeBuilds(store: store, tools: tee)
-        if !demo { previewSource = LiveDevicePreviewSource() }
+        // Live device previews read this Mac's simulators and phones; another computer's aren't shown yet.
+        if !demo, Self.remote == nil { previewSource = LiveDevicePreviewSource() }
         store.onToolRequest = { [weak self] requestID, sessionID, name, argumentsJSON in
             self?.handleToolRequest(requestID: requestID, sessionID: sessionID, name: name, argumentsJSON: argumentsJSON)
         }
@@ -366,6 +382,7 @@ public final class AppModel {
         if !demo { LegacyDefaults.migrate() }
         installZoomKeys()
         installAttentionKeys()
+        installDictationKeys()
         installKeyboardHome()
         TerminalPaste.useAttachmentFolder()
         _ = SoundMute.shared  // restores the mute switch, and its tap, from last time
@@ -581,7 +598,12 @@ public final class AppModel {
         return candidates.first { fm.isExecutableFile(atPath: $0) } ?? "joiner"
     }
 
-    func attachCommand(for id: SessionID) -> [String] { [joinerCLIPath, "attach", id] }
+    /// A daemon other than this Mac's own (a test daemon, or another computer's over SSH) is named to the
+    /// CLI in its environment.
+    func attachCommand(for id: SessionID) -> [String] {
+        guard let sock = Self.socketOverride else { return [joinerCLIPath, "attach", id] }
+        return ["/usr/bin/env", "JOINER_SOCKET=" + sock.path, joinerCLIPath, "attach", id]
+    }
 
     // MARK: Actions
 
@@ -711,6 +733,7 @@ public final class AppModel {
     /// NSOpenPanel flow shared by the sidebar "Add project" row and the launcher.
     @discardableResult
     func addProjectFromFolder() -> Project? {
+        if let r = remote { return addRemoteProject(on: r) }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -726,6 +749,28 @@ public final class AppModel {
     }
 
     static func detectKind(_ url: URL) -> ProjectKind { ProjectKindDetector.detect(url) }
+
+    /// Another computer's folders aren't on this Mac's disk, so its path is typed in.
+    private func addRemoteProject(on r: RemoteComputer) -> Project? {
+        let alert = NSAlert()
+        alert.messageText = "Add a Project on \(r.name)"
+        alert.informativeText = "The project folder's full path on \(r.name), like /Users/you/Code/App."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        field.placeholderString = "/Users/\(r.user ?? NSUserName())/"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Add Project")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        var path = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        while path.count > 1, path.hasSuffix("/") { path.removeLast() }
+        guard path.hasPrefix("/") else { return nil }
+        if let existing = store.projects.first(where: { $0.rootPath == path }) { return existing }
+        let name = (path as NSString).lastPathComponent
+        let project = Project(name: name, kind: .other, rootPath: path, colorHex: ProjectKindDetector.color(for: name))
+        send(.upsertProject(project))
+        return project
+    }
 
     // MARK: Accounts and harnesses
 

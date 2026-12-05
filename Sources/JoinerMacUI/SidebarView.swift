@@ -98,7 +98,11 @@ struct SidebarView: View {
     private var full: some View {
         VStack(alignment: .leading, spacing: JC.z(4)) {
             // Traffic lights on the left; the sidebar toggle at the trailing edge, level with them.
-            HStack { Spacer(); SidebarToggleButton().padding(.top, -6) }
+            HStack(spacing: JC.z(6)) {
+                Spacer()
+                ComputerMenu().padding(.top, -6)
+                SidebarToggleButton().padding(.top, -6)
+            }
                 .frame(height: 38, alignment: .top)   // level with the traffic lights, which don't zoom
             overviewRow
             HStack {

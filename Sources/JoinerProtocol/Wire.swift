@@ -75,10 +75,15 @@ public struct ClientHello: Codable, Sendable {
     /// False: a short request connection (the Mac app's browser pane calling a tool). The daemon sends
     /// no snapshot and no event feed, only replies to this connection's own commands. Nil means true.
     public var subscribe: Bool?
+    /// True: a copy of the app on another computer, driving this one over SSH. It shows and controls
+    /// everything, but work only this computer's own app can do (app tools, device views) never goes
+    /// to it. Nil (every older client) means false.
+    public var remoteViewer: Bool?
     public init(wireVersion: Int = JoinerWire.version, client: ClientKind, clientVersion: String, live: Bool? = nil,
-                sessionToken: String? = nil, macToken: String? = nil, subscribe: Bool? = nil) {
+                sessionToken: String? = nil, macToken: String? = nil, subscribe: Bool? = nil, remoteViewer: Bool? = nil) {
         self.wireVersion = wireVersion; self.client = client; self.clientVersion = clientVersion; self.live = live
         self.sessionToken = sessionToken; self.macToken = macToken; self.subscribe = subscribe
+        self.remoteViewer = remoteViewer
     }
 }
 
