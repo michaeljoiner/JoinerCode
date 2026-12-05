@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import JoinerProtocol
 
 /// A strip at the top of the window while the daemon is unreachable (after a second or two, so a
@@ -12,7 +13,16 @@ struct ConnectionBanner: View {
     var body: some View {
         VStack(spacing: 8) {
             if model.showDisconnected, !model.connection.isConnected {
-                row(icon: "bolt.horizontal.circle", tint: JC.amber, text: disconnectedText, dismiss: nil)
+                if model.remoteLink?.problem?.contains(RemoteLink.localNetworkHint) == true {
+                    JCNotice(icon: "network.slash", tint: JC.amber, title: Text(disconnectedText)) {
+                        Button("Open Settings") {
+                            if let url = URL(string: LocalNetworkStatus.settingsURL) { NSWorkspace.shared.open(url) }
+                        }.settingsButton()
+                    }
+                    .background(RoundedRectangle(cornerRadius: JC.Radius.card, style: .continuous).fill(JC.surface))
+                } else {
+                    row(icon: "bolt.horizontal.circle", tint: JC.amber, text: disconnectedText, dismiss: nil)
+                }
             }
             if let error = model.transientError {
                 row(icon: "exclamationmark.triangle", tint: JC.red, text: error) { model.dismissError() }
@@ -26,6 +36,9 @@ struct ConnectionBanner: View {
     }
 
     private var disconnectedText: String {
+        if let r = model.remote {
+            return (model.remoteLink?.problem ?? "Connecting to \(r.name)...") + " Switch computers from the menu at the top of the sidebar."
+        }
         if case .daemonNotRunning = model.connection {
             return "JoinerCode's daemon is not running and could not be started. Retrying."
         }

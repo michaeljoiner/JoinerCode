@@ -52,6 +52,21 @@ struct InstructionsView: View {
     private var tokenEstimate: Int { Int((Double(text.utf8.count) / 3.6).rounded(.up)) }
 
     var body: some View {
+        if let r = model.remote {
+            // The instruction files live on the other computer's disk, which this view reads directly.
+            VStack {
+                JCNotice(icon: "network", tint: JC.blue, title: Text("Instructions for \(r.name)'s projects are edited on \(r.name) for now."),
+                         detail: "Agents there still read them as usual.") { EmptyView() }
+                    .frame(maxWidth: JC.Width.reading)
+                Spacer()
+            }
+            .padding(JC.Space.l)
+        } else {
+            local
+        }
+    }
+
+    private var local: some View {
         HStack(spacing: 0) {
             sidebar.resizablePane("instructionsList", ideal: 280, range: 200...520, trailing: false)
             document.frame(maxWidth: .infinity)

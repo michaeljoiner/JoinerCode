@@ -70,6 +70,10 @@ final class Connection: @unchecked Sendable {
     var sessionToken: String?
     /// From a `.mac` hello (see `SessionTokens.macToken`).
     var macToken: String?
+    /// From the hello: the app on another computer, over SSH (`ClientHello.remoteViewer`).
+    var remoteViewer = false
+    /// This computer's own app: a subscribed `.mac` connection that isn't a remote viewer.
+    var isLocalApp: Bool { kind == .mac && subscribed && !remoteViewer }
     var subscribed = false
     /// The client is visible and wants the periodic stats and system ticks (`.setVisibility`).
     var live = true
@@ -97,6 +101,10 @@ final class Connection: @unchecked Sendable {
     /// size, as `CSI 8 ; rows ; cols t` in the stream. The size last told.
     var reportsSize = false
     var reportedSize: (cols: Int, rows: Int)?
+    /// An attacher that sizes the PTY (`joiner attach`): the id it sends with its resizes, and its
+    /// terminal's size. With two screens on one session, the one typing gets its size (Attach sizing).
+    var attachID: String?
+    var attachSize: (cols: Int, rows: Int)?
     /// Remote jobs whose live output this connection asked for (`.watchRemoteJob`).
     var watchedJobs: Set<String> = []
 
@@ -501,7 +509,7 @@ public final class Daemon: @unchecked Sendable {
         if c.subscribed {
             c.subscribed = false; updateStatsTimer()
             // The app's live device views close with it; only the main (subscribed) app connection counts.
-            if c.kind == .mac, !connections.values.contains(where: { $0.kind == .mac && $0.subscribed }) {
+            if c.kind == .mac, !c.remoteViewer, !connections.values.contains(where: { $0.isLocalApp }) {
                 config.macAppDisconnected?()
             }
         }
@@ -513,7 +521,10 @@ public final class Daemon: @unchecked Sendable {
         switch c.mode {
         case .attach(let s):
             // Focus and mouse reports and query answers come from the terminal, not from a person.
-            if TerminalReports.containsTyping(data) { s.lastTypedAt = Date() }
+            if TerminalReports.containsTyping(data) {
+                s.lastTypedAt = Date()
+                sizeForTypist(c, s)
+            }
             s.writer.write(data)
         case .hook(let sid, let event):
             guard !c.hookTruncated else { break }
@@ -567,6 +578,8 @@ public final class Daemon: @unchecked Sendable {
             }
             let cols = (obj["cols"] as? Int) ?? 0, rows = (obj["rows"] as? Int) ?? 0
             c.reportsSize = obj["reportSize"] as? Bool == true
+            c.attachID = obj["aid"] as? String
+            if !c.reportsSize, cols > 0, rows > 0 { c.attachSize = (cols, rows) }
             c.mode = .attach(live)
             resyncOnOverflow(c)
             attachReplay(c, live, cols: cols, rows: rows)
@@ -659,6 +672,7 @@ public final class Daemon: @unchecked Sendable {
         case .hello(let hello):
             c.kind = hello.client
             c.macToken = hello.macToken
+            c.remoteViewer = hello.remoteViewer == true
             if hello.sessionToken != nil || hello.subscribe == false {
                 // An agent's MCP bridge, or any short request connection: no snapshot and no event feed.
                 if let token = hello.sessionToken { c.sessionToken = token }
@@ -800,6 +814,7 @@ public final class Daemon: @unchecked Sendable {
         case .resize(let sid, let cols, let rows):
             guard let l = live[sid], !l.exited else { reply(c, rid, false, "session is not running"); return }
             let size = (cols: min(max(cols, 1), 1000), rows: min(max(rows, 1), 1000))
+            noteAttachSize(l, requestID: rid, size: size)
             PTY.setWindowSize(l.master, cols: size.cols, rows: size.rows)
             l.model?.resize(cols: size.cols, rows: size.rows)
             reportWindowSize(l)
@@ -1512,7 +1527,7 @@ public final class Daemon: @unchecked Sendable {
         if name == "notify_user" { notifyUser(c, rid, sid, args); return }
         if name == "ask_user" { askUser(c, rid, sid, args); return }
         if tools.isAppTool(name) {
-            guard let mac = connections.values.first(where: { $0.kind == .mac && $0.subscribed }) else {
+            guard let mac = connections.values.first(where: { $0.isLocalApp }) else {
                 send(c, .toolResult(requestID: rid, ok: false,
                                     contentJSON: #"[{"type":"text","text":"The JoinerCode app is not running, so browser tools are unavailable."}]"#))
                 return

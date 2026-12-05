@@ -69,5 +69,8 @@ struct AgentTerminal: View {
                         .allowsHitTesting(false)
                 }
             }
+            .overlay(alignment: .bottomTrailing) {
+                if isVisible { TerminalDictationOverlay(runKey: run) }
+            }
     }
 }

@@ -192,6 +192,12 @@ struct DictationField: View {
     var body: some View {
         VStack(spacing: 0) {
             if let attachments, !attachments.isEmpty || attachments.notice != nil { AttachmentChips(composer: attachments) }
+            if let note = dictation.status ?? dictation.problem {
+                Text(note)
+                    .font(.footnote).foregroundStyle(dictation.problem != nil ? JC.red : JC.text2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16).padding(.top, 8)
+            }
             row
         }
     }

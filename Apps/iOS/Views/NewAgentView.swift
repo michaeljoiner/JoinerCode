@@ -190,6 +190,10 @@ struct NewAgentView: View {
                         Label(dictation.isListening ? "Stop" : "Dictate", systemImage: dictation.isListening ? "mic.fill" : "mic")
                             .font(.subheadline).foregroundStyle(dictation.isListening ? JC.red : JC.accent)
                     }
+                    if let note = dictation.status ?? dictation.problem {
+                        Text(note).font(.footnote).foregroundStyle(dictation.problem != nil ? JC.red : JC.text2)
+                            .multilineTextAlignment(.trailing)
+                    }
                 }
                 .padding(12)
                 .background(JC.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))

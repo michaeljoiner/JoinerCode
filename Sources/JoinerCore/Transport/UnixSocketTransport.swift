@@ -14,6 +14,7 @@ public final class UnixSocketTransport: DaemonTransport, @unchecked Sendable {
     private let socketURL: URL
     private let clientKind: ClientKind
     private let clientVersion: String
+    private let remoteViewer: Bool
 
     // All below confined to `queue`.
     private var fd: Int32 = -1
@@ -35,7 +36,10 @@ public final class UnixSocketTransport: DaemonTransport, @unchecked Sendable {
     private var daemonHasVisibility: Bool?
 
     /// - Parameter live: false starts the connection hidden (no periodic system and memory ticks).
-    public init(socketURL: URL = JoinerWire.socketURL(), client: ClientKind = .mac, clientVersion: String = "0", live: Bool = true) {
+    /// - Parameter remoteViewer: the socket is another computer's daemon, forwarded over SSH.
+    public init(socketURL: URL = JoinerWire.socketURL(), client: ClientKind = .mac, clientVersion: String = "0", live: Bool = true,
+                remoteViewer: Bool = false) {
+        self.remoteViewer = remoteViewer
         self.socketURL = socketURL
         self.clientKind = client
         self.clientVersion = clientVersion
@@ -144,7 +148,7 @@ public final class UnixSocketTransport: DaemonTransport, @unchecked Sendable {
 
         let hello = CommandEnvelope(requestID: "hello-\(UUID().uuidString)",
                                     command: .hello(ClientHello(client: clientKind, clientVersion: clientVersion, live: live,
-                                                                macToken: macToken())))
+                                                                macToken: macToken(), remoteViewer: remoteViewer ? true : nil)))
         daemonHasVisibility = nil
         if let line = try? JoinerWire.line(hello), UnixSocket.writeAll(newFD, line) {
             backoff = 0.25

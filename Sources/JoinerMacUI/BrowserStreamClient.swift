@@ -92,11 +92,11 @@ enum BrowserFrameMapping {
 /// Talks to joinerd's browser channels over short or long unix socket connections. All blocking
 /// socket work runs off the main thread.
 enum BrowserDaemonLink {
-    static var socketPath: String { JoinerWire.socketURL().path(percentEncoded: false) }
+    static var socketPath: String { DaemonSocket.url.path(percentEncoded: false) }
 
     /// The app's token, read the same way as the app's main connection.
     private static func macToken() -> String? {
-        UnixSocketTransport.macToken(socketURL: JoinerWire.socketURL())
+        UnixSocketTransport.macToken(socketURL: DaemonSocket.url)
     }
 
     // MARK: Tab list

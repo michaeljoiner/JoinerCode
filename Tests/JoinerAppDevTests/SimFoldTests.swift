@@ -22,16 +22,16 @@ import JoinerProtocol
 private let devicesJSON = """
 {"devices": {
   "com.apple.CoreSimulator.SimRuntime.iOS-27-1": [
-    {"udid": "BA8DE6DB-674D-4779-A4B5-ACB17FE5C680", "name": "Relay Duo", "state": "Booted", "isAvailable": true,
+    {"udid": "BA8D0000-0000-4000-8000-000000000005", "name": "Relay Duo", "state": "Booted", "isAvailable": true,
      "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo"},
-    {"udid": "2EF5ABD4-9E66-4A2F-AABF-1DC7302AA988", "name": "iPhone Duo", "state": "Booted", "isAvailable": true,
+    {"udid": "2EF50000-0000-4000-8000-000000000004", "name": "iPhone Duo", "state": "Booted", "isAvailable": true,
      "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max"}
   ]
 }}
 """
 
-private let renamedDuo = "BA8DE6DB-674D-4779-A4B5-ACB17FE5C680"
-private let phoneCalledDuo = "2EF5ABD4-9E66-4A2F-AABF-1DC7302AA988"
+private let renamedDuo = "BA8D0000-0000-4000-8000-000000000005"
+private let phoneCalledDuo = "2EF50000-0000-4000-8000-000000000004"
 
 @Test func foldabilityFollowsDeviceTypeNotName() async throws {
     let runner = FakeRunner { _ in CommandResult(out: devicesJSON) }

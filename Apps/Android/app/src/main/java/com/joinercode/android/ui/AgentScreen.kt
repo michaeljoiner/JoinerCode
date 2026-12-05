@@ -53,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
@@ -504,7 +505,9 @@ fun Composer(text: TextFieldState, prompt: String, busy: Boolean, attachments: O
         shot = null
         if (ok && f != null) attachments?.add(listOf(FileProvider.getUriForFile(context, context.packageName + ".fileprovider", f)), cleanup = f) else f?.delete()
     }
+    val dictation = rememberDictation({ text.text.toString() }, { text.setTextAndPlaceCursorAtEnd(it) })
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(if (c.dark) androidx.compose.ui.graphics.Color(0xFF1C1C1E) else androidx.compose.ui.graphics.Color.White)) {
+        dictation.notice?.let { Text(it, Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp), color = c.text2, fontSize = 13.sp) }
         if (attachments != null) AttachmentChips(attachments, Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
             if (attachments != null) {
@@ -531,6 +534,7 @@ fun Composer(text: TextFieldState, prompt: String, busy: Boolean, attachments: O
                 colors = TextFieldDefaults.colors(focusedContainerColor = androidx.compose.ui.graphics.Color.Transparent,
                     unfocusedContainerColor = androidx.compose.ui.graphics.Color.Transparent, focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
                     unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent, cursorColor = c.accent))
+            MicButton(dictation)
             // Text or an uploaded attachment is enough; sending waits for uploads and for failed ones to be retried or removed.
             val hasContent = text.text.isNotBlank() || (attachments?.donePaths?.isNotEmpty() == true)
             val ready = hasContent && !busy && attachments?.uploading != true && attachments?.failed != true

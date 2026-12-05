@@ -25,6 +25,7 @@ struct RootView: View {
                         HStack(spacing: 0) {
                             Color.clear.frame(width: 78)
                             SidebarToggleButton()
+                            ComputerMenu().padding(.leading, 6)
                             Spacer(minLength: 0)
                         }
                         .frame(height: 38)
