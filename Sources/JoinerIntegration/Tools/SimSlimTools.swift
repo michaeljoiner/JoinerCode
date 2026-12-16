@@ -259,13 +259,22 @@ extension JoinerToolRouter {
         }
         await simslim.noteUse(udid, root: root)
         // Held for the setup and the boot, so the boot watch doesn't act on this boot too.
-        let note: String? = try await claimingSimulator(udid) {
-            var note: String?
-            if let plan {
-                note = await applySimPlan(plan, udid: udid, booted: booted, explicit: request.explicit || purpose == .storeMedia)
+        var claimed = false
+        let note: String?
+        do {
+            note = try await claimingSimulator(udid) {
+                claimed = true
+                var note: String?
+                if let plan {
+                    note = await applySimPlan(plan, udid: udid, booted: booted, explicit: request.explicit || purpose == .storeMedia)
+                }
+                try await Simctl(runner: runner, gate: gate).boot(udid, name: name ?? device?.name)
+                return note
             }
-            try await Simctl(runner: runner, gate: gate).boot(udid, name: name ?? device?.name)
-            return note
+        } catch {
+            // Never got as far as the boot, which gives the lease back itself.
+            if !claimed && !booted { await gate.release(id: udid) }
+            throw error
         }
         refreshFootprintsSoon()
         return note
@@ -443,7 +452,7 @@ extension JoinerToolRouter {
         }
         // Switch one simulator.
         let request = try simModeRequest(a)
-        if let udid = try a.optString("udid"), !udid.isEmpty, request.explicit {
+        if let udid = try a.optString("udid"), !udid.isEmpty, request.explicit || a.has("mode") {
             try await checkHolder(udid, a)
             guard simslim.cli != nil else { return .fail("simslim is not installed, so every simulator runs stock. \(SimSlim.installHint)") }
             guard let booted = try await plainSim.list().devices.first(where: { $0.udid == udid }) else { throw ToolError("No simulator \(udid) (sim_list).") }
@@ -666,10 +675,15 @@ extension JoinerToolRouter {
         return r
     }
 
-    /// Waits (up to a minute) for the boot watch to finish with a simulator, then holds it for `body`.
+    /// Waits for another simslim change on a simulator to finish, then holds it for `body`. The wait is
+    /// longer than one simslim call can take (180 s). Running anyway would put two changes on one
+    /// simulator and end the other's claim.
     func claimingSimulator<T: Sendable>(_ udid: String, _ body: () async throws -> T) async throws -> T {
-        for _ in 0..<120 {
-            if await simslim.begin(udid) { break }
+        let deadline = ContinuousClock.now + claimWait
+        while !(await simslim.begin(udid)) {
+            guard ContinuousClock.now < deadline else {
+                throw ToolError("Simulator \(udid) is still being set up by something else. Try again in a minute, or use another one.")
+            }
             try await Task.sleep(for: .milliseconds(500))
         }
         do {

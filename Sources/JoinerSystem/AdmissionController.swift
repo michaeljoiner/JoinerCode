@@ -2009,6 +2009,10 @@ public actor AdmissionController {
             let ids = ext.filter { $0.platform == .ios }.map(\.id)
             if !ids.isEmpty {
                 for (id, f) in await provider(ids) { footprints[id] = f; expectedFootprints[id] = nil }
+                // A shell boot by name leases and expects under the name; it is measured under its udid.
+                for d in ext where footprints[d.id] != nil {
+                    if let key = leaseKey(for: d) { expectedFootprints[key] = nil }
+                }
             }
         }
         let snap = await monitor.snapshot()

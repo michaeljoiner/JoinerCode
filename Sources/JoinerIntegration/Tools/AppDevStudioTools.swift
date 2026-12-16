@@ -9,6 +9,7 @@ extension JoinerToolRouter {
         let raw = try a.string("action")
         guard let action = Adb.SnapshotAction(rawValue: raw) else { throw ToolError("Argument 'action' must be save, load, list or delete.") }
         let serial = try await resolveSerial(a)
+        try requireAVD(serial, "emu_snapshot")
         let out: String
         do { out = try await adb.snapshot(serial, action, name: try a.optString("name")) }
         catch AppDevError.invalid(let m) { throw ToolError(m) }
@@ -23,6 +24,7 @@ extension JoinerToolRouter {
         let mode = try a.string("mode")
         guard mode == "on" || mode == "off" else { throw ToolError("Argument 'mode' must be on or off.") }
         let serial = try await resolveSerial(a)
+        try requireAVD(serial, "emu_animations")
         try await adb.setAnimations(serial, enabled: mode == "on")
         return .text("Animations \(mode) on \(serial) (window, transition and animator scales).")
     }
@@ -126,6 +128,7 @@ extension JoinerToolRouter {
         let path = file.hasPrefix("/") ? file : root + "/" + file
         guard FileManager.default.fileExists(atPath: path) else { throw ToolError("No flow file at \(path). List flows with flow_list.") }
         let device = try await appDevDevice(p, a, session)
+        try requireAVD(device, "flow_run")
         return try await withAppDevHeavyJob(kind: .other, command: "maestro test \((file as NSString).lastPathComponent)", session: session, args: a, tool: "flow_run") {
             let out = TraceStore.defaultDirectory() + "/maestro-\(Int(Date().timeIntervalSince1970))"
             try FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
@@ -173,9 +176,11 @@ extension JoinerToolRouter {
                     catch AppDevError.leaseDenied(let id) { problems.append(await leaseDeniedMessage(id: id)); continue }
                     await state.noteBooted(sim: sim.udid, session: session)
                     booted = true
-                } else if let plan = await simPlan(purpose: .storeMedia, request: SimModeRequest(mode: nil, keep: []), root: root),
-                          let note = await applySimPlan(plan, udid: sim.udid, booted: true, explicit: true) {
-                    notes.append("\(device): \(note)")
+                } else if let plan = await simPlan(purpose: .storeMedia, request: SimModeRequest(mode: nil, keep: []), root: root) {
+                    do {
+                        let note = try await claimingSimulator(sim.udid) { await applySimPlan(plan, udid: sim.udid, booted: true, explicit: true) }
+                        if let note { notes.append("\(device): \(note)") }
+                    } catch let e as ToolError { problems.append("\(device): \(e.message)"); continue }
                 }
                 do {
                     try await plainSim.overrideStatusBar(sim.udid, StoreCapturePlan.statusBar)

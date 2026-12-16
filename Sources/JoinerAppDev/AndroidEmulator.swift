@@ -42,15 +42,37 @@ public struct RunningEmulator: Sendable, Equatable {
     public var port: Int
 }
 
+/// Ports claimed by emulator starts that `adb devices` doesn't list yet. Each agent session has its own
+/// `AndroidEmulator`, so they share one of these: otherwise two agents booting at once both take 5554.
+public final class EmulatorPorts: @unchecked Sendable {
+    private let lock = NSLock()
+    private var claimed: Set<Int> = []
+    public init() {}
+
+    /// The first free console port outside `used`, claimed until `release`.
+    func claim(excluding used: Set<Int>) -> Int? {
+        lock.withLock {
+            guard let p = stride(from: 5554, through: 5584, by: 2).first(where: { !used.contains($0) && !claimed.contains($0) }) else { return nil }
+            claimed.insert(p)
+            return p
+        }
+    }
+    func release(_ port: Int) { lock.withLock { _ = claimed.remove(port) } }
+}
+
 public actor AndroidEmulator {
     public nonisolated let runner: any CommandRunner
     public nonisolated let gate: any DeviceGate
     public nonisolated let adb: Adb
     public nonisolated let sdkPath: String
     private var running: [String: (info: RunningEmulator, handle: (any RunningCommand)?)] = [:]
+    /// AVDs whose boot finished: only those are checked for having died since.
+    private var booted: Set<String> = []
+    private nonisolated let ports: EmulatorPorts
 
-    public init(runner: any CommandRunner = ProcessRunner(), gate: any DeviceGate, sdkPath: String? = nil) {
-        self.runner = runner; self.gate = gate; self.adb = Adb(runner: runner)
+    public init(runner: any CommandRunner = ProcessRunner(), gate: any DeviceGate, sdkPath: String? = nil,
+                ports: EmulatorPorts = EmulatorPorts()) {
+        self.runner = runner; self.gate = gate; self.adb = Adb(runner: runner); self.ports = ports
         self.sdkPath = sdkPath ?? ProcessInfo.processInfo.environment["ANDROID_HOME"] ?? NSHomeDirectory() + "/Library/Android/sdk"
     }
 
@@ -69,8 +91,6 @@ public actor AndroidEmulator {
     public func running(_ avd: String) -> RunningEmulator? { running[avd]?.info }
     public func allRunning() -> [RunningEmulator] { running.values.map(\.info) }
 
-    /// Ports claimed by starts that have not shown up in `adb devices` yet.
-    private var reservedPorts: Set<Int> = []
     /// How long `kill` gives the emulator process to save its quickboot snapshot and exit after `emu kill`.
     public var killGrace: TimeInterval = 20
 
@@ -85,13 +105,20 @@ public actor AndroidEmulator {
     /// An emulator for this AVD that is already running (started before a daemon restart, say) is adopted
     /// instead of launching a second instance.
     public func start(avd: String, options: AVDStart = AVDStart()) async throws -> RunningEmulator {
-        if let r = running[avd] { return r.info }
+        if let r = running[avd] {
+            guard await hasDied(avd, r.info.serial) else { return r.info }
+            // It crashed or was closed from outside: forget it and start again.
+            if running[avd]?.info == r.info {
+                r.handle?.terminate()
+                running[avd] = nil; booted.remove(avd)
+            }
+        }
         guard await gate.acquire(platform: .android, id: "avd:" + avd, name: avd) else {
             throw AppDevError.leaseDenied(id: avd)
         }
         var reserved: Int?
         do {
-            let devices = try await adb.devices().filter(\.isEmulator)
+            let devices = try await adb.devices().filter(\.isAVD)
             for d in devices {
                 guard let port = Int(d.serial.dropFirst(9)), await avdName(of: d.serial) == avd else { continue }
                 if let r = running[avd] { return r.info }
@@ -99,25 +126,24 @@ public actor AndroidEmulator {
                 running[avd] = (info, nil)
                 do { try await adb.waitForBoot(info.serial, timeout: options.bootTimeout) }
                 catch { running[avd] = nil; throw error }
+                booted.insert(avd)
                 return info
             }
             let used = Set(devices.compactMap { Int($0.serial.dropFirst(9)) })
-                .union(running.values.map(\.info.port)).union(reservedPorts)
-            guard let port = stride(from: 5554, through: 5584, by: 2).first(where: { !used.contains($0) }) else {
-                throw AppDevError.invalid("no free emulator port")
-            }
-            // No suspension point between choosing the port and claiming it.
-            reservedPorts.insert(port); reserved = port
+                .union(running.values.map(\.info.port))
+            guard let port = ports.claim(excluding: used) else { throw AppDevError.invalid("no free emulator port") }
+            reserved = port   // held until the boot ends, when adb lists it for everyone
             let args = options.arguments(avd: avd, port: port)
             let handle = try await runner.start(CommandSpec(emulatorBinary, args, timeout: nil))
             let info = RunningEmulator(avd: avd, serial: "emulator-\(port)", port: port)
             running[avd] = (info, handle)
-            reservedPorts.remove(port); reserved = nil
             do { try await adb.waitForBoot(info.serial, timeout: options.bootTimeout) }
             catch { handle.terminate(); running[avd] = nil; throw error }
+            booted.insert(avd)
+            ports.release(port); reserved = nil
             return info
         } catch {
-            if let reserved { reservedPorts.remove(reserved) }
+            if let reserved { ports.release(reserved) }
             await gate.release(id: "avd:" + avd)
             throw error
         }
@@ -134,9 +160,29 @@ public actor AndroidEmulator {
             } else {
                 await waitUntilGone(serial: r.info.serial, within: killGrace)
             }
-            running[avd] = nil
+            running[avd] = nil; booted.remove(avd)
         }
         await gate.release(id: "avd:" + avd)
+    }
+
+    /// True when a booted emulator is gone from `adb devices`. One still booting, or an adb that doesn't
+    /// answer, counts as alive.
+    private func hasDied(_ avd: String, _ serial: String) async -> Bool {
+        guard booted.contains(avd), let now = try? await adb.devices() else { return false }
+        return !now.contains { $0.serial == serial }
+    }
+
+    /// The Android API level of an AVD's system image (`image.sysdir.1=system-images/android-26/...`), nil
+    /// when it can't be read.
+    public nonisolated static func apiLevel(avd: String, home: String? = nil) -> Int? {
+        let dir = home ?? ProcessInfo.processInfo.environment["ANDROID_AVD_HOME"] ?? NSHomeDirectory() + "/.android/avd"
+        return (try? String(contentsOfFile: "\(dir)/\(avd).avd/config.ini", encoding: .utf8)).flatMap(apiLevel(config:))
+    }
+
+    nonisolated static func apiLevel(config: String) -> Int? {
+        guard let line = config.split(whereSeparator: \.isNewline).first(where: { $0.hasPrefix("image.sysdir.1") }),
+              let r = line.range(of: "/android-") else { return nil }
+        return Int(line[r.upperBound...].prefix { $0.isNumber })
     }
 
     /// True when the process exited before the timeout.

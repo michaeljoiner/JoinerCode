@@ -169,11 +169,34 @@ public struct ApkSim: Sendable {
         }
     }
 
+    /// The APK's package name, which is also the instance apksim gives it. Read with the SDK's aapt2; nil
+    /// without build-tools.
+    public func packageName(apkPath: String, sdkPath: String) async -> String? {
+        let tools = sdkPath + "/build-tools"
+        let versions = ((try? FileManager.default.contentsOfDirectory(atPath: tools)) ?? [])
+            .sorted { $0.compare($1, options: .numeric) == .orderedDescending }
+        guard let aapt = versions.map({ "\(tools)/\($0)/aapt2" }).first(where: FileManager.default.isExecutableFile),
+              let r = try? await runner.run(CommandSpec(aapt, ["dump", "packagename", apkPath], timeout: 20)), r.exitCode == 0 else { return nil }
+        let name = r.out.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Self.isValidInstance(name) && SafeInput.isValidPackage(name) ? name : nil
+    }
+
+    /// Waits for an instance that was told to quit to close its control socket.
+    public static func waitUntilGone(_ instance: String, within seconds: TimeInterval = 10, root: String = runRoot) async -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while runningInstances(root: root).contains(instance) {
+            guard Date() < deadline, (try? await Task.sleep(for: .milliseconds(200))) != nil else { return false }
+        }
+        return true
+    }
+
     public static let profiles: Set<String> = ["phone", "phone-small", "foldable", "tablet", "tv", "wear", "auto"]
 
     /// Installs (if new or changed) and starts the APK, and waits for its control socket. Returns the
     /// `apksim:` serial and the process, which runs until the app quits. The first run downloads apksim.
-    public func start(apkPath: String, options o: Start = Start(), root: String = runRoot) async throws -> (serial: String, process: any RunningCommand) {
+    /// `package` is the instance to expect when the options name none, so two apps starting at once can't
+    /// be mistaken for each other; without it the first new instance is taken.
+    public func start(apkPath: String, options o: Start = Start(), package: String? = nil, root: String = runRoot) async throws -> (serial: String, process: any RunningCommand) {
         guard FileManager.default.fileExists(atPath: apkPath) else { throw AppDevError.invalid("No file at \(apkPath)") }
         var args = [apkPath, o.window ? "--window" : "--headless"]
         if let i = o.instance {
@@ -186,7 +209,8 @@ public struct ApkSim: Sendable {
             args += ["--profile", p]
         }
         let before = Set(Self.runningInstances(root: root))
-        if let i = o.instance, before.contains(i) { throw AppDevError.invalid("apksim instance \(i) is already running (\(Self.serial(instance: i))).") }
+        let expected = o.instance ?? package
+        if let i = expected, before.contains(i) { throw AppDevError.invalid("apksim instance \(i) is already running (\(Self.serial(instance: i))).") }
         let process = try await runner.start(spec(args, timeout: nil))
         let ended = EndFlag()
         let watcher = Task { let r = await process.wait(); await ended.set(r) }
@@ -197,7 +221,7 @@ public struct ApkSim: Sendable {
                                                 stderr: Self.startFailure(r))
             }
             let now = Self.runningInstances(root: root)
-            let found = o.instance.map { now.contains($0) ? $0 : nil } ?? now.first { !before.contains($0) }
+            let found = expected.map { now.contains($0) ? $0 : nil } ?? now.first { !before.contains($0) }
             // The socket opens before the app has a main looper ("not an app process"); it is ready once
             // its views can be read.
             if let found, (try? await dumpUI(Self.serial(instance: found)))?.isEmpty == false {
@@ -301,6 +325,15 @@ public actor ApkSimRuns {
         let keys = runs.filter { $0.value.owner == owner }.map(\.key).sorted()
         return keys.compactMap { k in runs.removeValue(forKey: k).map { (k, $0.process) } }
     }
+
+    /// The app quit or crashed on its own: forgets its run, unless the serial was started again since.
+    public func ended(_ serial: String, pid: Int32) {
+        if runs[serial]?.process.pid == pid { runs[serial] = nil }
+    }
+
+    /// Serials running now, with the session that started each.
+    public var owned: [String] { runs.filter { $0.value.owner != nil }.keys.sorted() }
+    public func serials(ownedBy owner: String) -> [String] { runs.filter { $0.value.owner == owner }.keys.sorted() }
 
     /// Removes the record and returns the process, for a last-resort terminate.
     public func remove(_ serial: String) -> (any RunningCommand)? { runs.removeValue(forKey: serial)?.process }
