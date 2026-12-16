@@ -102,12 +102,12 @@ extension AppModel {
                     if !m.isOn(tool, in: pid) { m.toggle(tool, in: pid) }
                 }
             }
-            action("open-Context", "Open Context") { m in
+            action("open-Context", "Open context") { m in
                 m.selection = .project(pid)
                 withAnimation(.smooth(duration: 0.25)) { m.panels[pid] = .context }
             }
             if isAvailable(.sideBySide, in: pid) {
-                action("tool-sideBySide", isSideBySide(in: pid) ? "Show One Agent" : "Show Agents Side by Side",
+                action("tool-sideBySide", isSideBySide(in: pid) ? "Show one agent" : "Show agents side by side",
                        hint: HeaderTool.sideBySide.shortcutText) { $0.toggleSideBySide(in: pid) }
             }
         } else {
@@ -116,6 +116,11 @@ extension AppModel {
         }
         action("oneoff", "New one-off agent (no project)", hint: "\u{21E7}\u{2318}N") { $0.openLauncher(project: Project.generalID) }
         if let current {
+            // The agent's view items, the same ones its "..." menu shows.
+            let menu = AgentMenuItem.items(AgentMenuItem.Facts(session: current, model: self))
+            if menu.contains(.find) { action("find", "Find in \(current.title)", hint: "\u{2318}F") { $0.showReaderFind() } }
+            if menu.contains(.openInTerminal) { action("open-terminal", "Open in Terminal") { $0.openInTerminal(current) } }
+            if menu.contains(.backToChat) { action("back-to-chat", "Back to chat") { $0.backToChat(current) } }
             action("compact", "Compact \(current.title)") { $0.send(.sessionAction(sessionID: current.id, action: .compact)) }
             action("side", "Side question to \(current.title)", hint: "\u{2318};") { $0.sideChatSession = current.id }
         }
@@ -131,6 +136,8 @@ extension AppModel {
                                      haystack: "#\(t.number) \(t.title) \(pn)".lowercased(),
                                      run: { m in
                                          m.selection = .project(t.projectID)
+                                         m.pages[t.projectID] = nil
+                                         m.boardSearchTask = t
                                          withAnimation(.smooth(duration: 0.25)) { m.panels[t.projectID] = .board }
                                      }))
         }
@@ -149,7 +156,7 @@ struct CommandPalette: View {
     var body: some View {
         let results = PaletteSearch.filter(index, query: query)
         ZStack(alignment: .top) {
-            Color.black.opacity(0.30).ignoresSafeArea()
+            QI.bg.opacity(0.5).ignoresSafeArea()
                 .contentShape(Rectangle())
                 .onTapGesture { close() }
             VStack(spacing: 4) {
@@ -193,7 +200,7 @@ struct CommandPalette: View {
             .padding(10)
             .frame(width: 640)
             .glassSurface(.overlay, cornerRadius: JC.Radius.composer)
-            .shadow(color: .black.opacity(0.5), radius: 40, y: 20)
+            .overlay(RoundedRectangle(cornerRadius: QI.Metric.radiusSheet, style: .continuous).strokeBorder(QI.separator, lineWidth: 1))
             .padding(.top, 92)
             .onKeyPress(.downArrow) { move(1, count: results.count); return .handled }
             .onKeyPress(.upArrow) { move(-1, count: results.count); return .handled }

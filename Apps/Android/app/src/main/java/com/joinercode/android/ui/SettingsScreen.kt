@@ -19,6 +19,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -36,13 +39,14 @@ import com.joinercode.android.BuildConfig
 import com.joinercode.android.MainActivity
 import com.joinercode.android.app.AppModel
 import com.joinercode.android.app.Platform
+import com.joinercode.android.feed.ReaderVisibility
 
 @Composable
 fun SettingsScreen(model: AppModel) {
     val c = JC.c
     val context = LocalContext.current
     val stay by model.stayConnected.collectAsState()
-    val detailed by model.detailed.collectAsState()
+    val visibility by model.visibility.collectAsState()
     val links by model.links.collectAsState()
     val many = links.size > 1
     val notificationsOn = context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
@@ -66,14 +70,24 @@ fun SettingsScreen(model: AppModel) {
         HorizontalDivider(color = c.line, modifier = Modifier.padding(top = 8.dp))
 
         SectionLabel("Reader", modifier = Modifier.padding(start = 20.dp, top = 16.dp))
-        Toggle("Show every step", "Thinking, each tool call and the CLI's notes, instead of one line per run of steps.", detailed) { model.setDetailed(it) }
+        ReaderVisibility.entries.forEach { mode ->
+            Row(Modifier.fillMaxWidth().clickable { model.setVisibility(mode) }.padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(visibility == mode, { model.setVisibility(mode) }, colors = RadioButtonDefaults.colors(selectedColor = c.accent))
+                Column(Modifier.weight(1f)) {
+                    Text(mode.label, color = c.text, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                    Text(mode.blurb, color = c.text2, fontSize = 13.sp)
+                }
+            }
+        }
         HorizontalDivider(color = c.line, modifier = Modifier.padding(top = 8.dp))
 
         SectionLabel("Terminal", modifier = Modifier.padding(start = 20.dp, top = 16.dp))
         TerminalTextSize(model)
         HorizontalDivider(color = c.line, modifier = Modifier.padding(top = 8.dp))
 
-        Text("JoinerCode ${BuildConfig.VERSION_NAME} for Android", Modifier.padding(20.dp), color = c.text2, fontSize = 13.sp)
+        SectionLabel("About", modifier = Modifier.padding(start = 20.dp, top = 16.dp))
+        Text("JoinerCode ${BuildConfig.VERSION_NAME} for Android", Modifier.padding(horizontal = 20.dp, vertical = 12.dp), color = c.text2, fontSize = 13.sp)
     }
 }
 
@@ -96,7 +110,7 @@ private fun TerminalTextSize(model: AppModel) {
             valueRange = TerminalText.MIN..TerminalText.MAX,
             onValueChangeFinished = { model.setTerminalTextSize(model.terminalTextSize.value) },
             colors = SliderDefaults.colors(thumbColor = c.accent, activeTrackColor = c.accent))
-        Text("$ swift test --filter Supervision", Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color.Black)
+        Text("$ swift test --filter Supervision", Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(TerminalColors.background)
             .padding(horizontal = 12.dp, vertical = 10.dp), color = TerminalColors.foreground, fontFamily = FontFamily.Monospace,
             fontSize = size.sp, lineHeight = (size * 1.25f).sp, maxLines = 1, overflow = TextOverflow.Clip, softWrap = false)
         if (picked != null) {

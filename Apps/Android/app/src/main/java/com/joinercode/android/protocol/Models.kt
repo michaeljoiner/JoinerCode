@@ -140,9 +140,20 @@ data class Session(
     val usageLimit: UsageLimitHold? = null,
     val titleSource: String? = null,
     val formerTitles: List<String>? = null,
+    /** Reader v2: what the chat driver behind the session can do. Null from daemons without chatDriversV2. */
+    val driverCapabilities: SessionDriverCapabilities? = null,
+    val cacheHitRate: Double? = null,
+    /** Messages the daemon holds for a busy session. */
+    val queuedMessages: List<QueuedUserMessage>? = null,
+    /** The permission mode the agent runs in now (one of `driverCapabilities.permissionModes`). */
+    val permissionMode: String? = null,
+    /** Chat mode: background shell commands and subagents the agent started, running and recently ended. */
+    val backgroundTasks: List<SessionBackgroundTask>? = null,
 ) {
     val sessionState: SessionState get() = SessionState.of(state)
     val isCoordinator: Boolean get() = role == "coordinator"
+    /** The name to show. A coordinator is always "Coordinator", as the Mac shows it, whatever its stored title says. */
+    val displayTitle: String get() = if (isCoordinator) "Coordinator" else title
     /** Still alive: not exited and not ended (`SessionPresentation.isRunning`). */
     val isRunning: Boolean get() = sessionState != SessionState.EXITED && endReason == null
 }
@@ -181,9 +192,21 @@ data class Attention(
     val risk: String? = null,
     /** Set on cards from Claude's PermissionRequest or Elicitation hook; null on cards read from the screen. */
     val request: AttentionRequest? = null,
+    /** "live", "message" or "notResumable"; null from older daemons. Read it with [responseMode]. */
+    val responseCapability: String? = null,
+    /** The plan an ExitPlanMode card asks to approve, as Markdown. */
+    val planMarkdown: String? = null,
+    /** Set on the card the daemon raises when a chat session fails (kind "error", the session exited). Null otherwise. */
+    val failure: ChatFailure? = null,
 ) {
+    /** A value this build doesn't know reads as [AttentionResponse.MESSAGE]. Null when the daemon sent none. */
+    val responseMode: AttentionResponse? get() = responseCapability?.let {
+        when (it) { "live" -> AttentionResponse.LIVE; "notResumable" -> AttentionResponse.NOT_RESUMABLE; else -> AttentionResponse.MESSAGE }
+    }
     val isPermission: Boolean get() = kind == "permission"
     val asksOwner: Boolean get() = kind == "permission" || kind == "question"
+    /** A card that marks a failed chat session. Its options are retry, terminal and dismiss ([ChatFailure]). */
+    val isFailure: Boolean get() = failure != null
     val isLowRisk: Boolean get() = risk == "low"
 
     // The same rules as `Attention.denyOption` / `allowOption` in Models.swift: a wrong pick answers a
@@ -268,6 +291,31 @@ data class TurnMarker(
 @Serializable
 data class AgentNotification(val sessionID: String = "", val title: String? = null, val body: String = "", val at: Instant = Instant.EPOCH)
 
+/**
+ * Why a chat session failed (`ChatFailure` in Models.swift). [kind] is one of the constants below; a kind
+ * this build doesn't know shows as a plain failure card.
+ */
+@Serializable
+data class ChatFailure(
+    val kind: String = "",
+    /** The account a login failure belongs to. One card covers every session waiting on it. */
+    val accountID: String? = null,
+    /** The end of the agent's error output, or how many agents are waiting. */
+    val detail: String? = null,
+) {
+    companion object {
+        const val AUTH = "auth"
+        const val MODEL = "model"
+        const val START_FAILED = "startFailed"
+        const val CRASHED = "crashed"
+        val KINDS = listOf(AUTH, MODEL, START_FAILED, CRASHED)
+        /** Option ids on a failure card, answered with [Command.Answer]. */
+        const val RETRY_OPTION = "retry"
+        const val TERMINAL_OPTION = "terminal"
+        const val DISMISS_OPTION = "dismiss"
+    }
+}
+
 @Serializable
 data class ModelChoice(val id: String, val label: String = "")
 
@@ -282,6 +330,10 @@ data class HarnessInfo(
     val supportsAccounts: Boolean = false,
     val models: List<ModelChoice>? = null,
     val effortLevels: List<String>? = null,
+    /** Chat driver kind: claudePipe, codexStdio, acp or piRPC. Null: terminal only, or an older daemon. */
+    val chatDriver: String? = null,
+    /** New sessions of this harness start in chat. Null from older daemons. */
+    val startsInChat: Boolean? = null,
 )
 
 @Serializable
@@ -333,6 +385,13 @@ data class Subagent(
 )
 
 @Serializable
+data class TaskCheck(val state: String, val note: String? = null, val problems: List<String> = emptyList())
+
+@Serializable
+data class BoardTask(val id: String, val number: Int, val title: String, val note: String? = null,
+                     val verification: TaskCheck? = null)
+
+@Serializable
 data class FullState(
     val projects: List<Project> = emptyList(),
     val accounts: List<Account> = emptyList(),
@@ -348,6 +407,7 @@ data class FullState(
     /** Build computers and recent remote jobs. Null from computers without remote builds. */
     val buildHosts: List<BuildHostState>? = null,
     val remoteJobs: List<RemoteJob>? = null,
+    val tasks: List<BoardTask>? = null,
 )
 
 /** `HostInfo` (Wire.swift): the computer that sends the state. `os` is "mac", "windows" or "linux". */
@@ -372,6 +432,8 @@ data class NewSessionRequest(
     val role: String? = null,
     val model: String? = null,
     val effort: String? = null,
+    /** True chat, false terminal, null lets the daemon decide. The phones leave it null. */
+    val chatMode: Boolean? = null,
 )
 
 /** Reply payload of `listFolders`: folders inside the Mac user's home (ProjectFolders.swift). */
@@ -459,4 +521,19 @@ data class AgentFile(
     val modified: Instant = Instant.EPOCH,
     val kind: String? = null,
     val written: Boolean? = null,
+)
+
+/** A page an agent saved for the owner (`listPages`); the computer keeps the copy. Open it with `readPage`. */
+@Serializable
+data class SavedPage(
+    val id: String,
+    val title: String = "",
+    val path: String = "",
+    val kind: String = "html",
+    val size: Long = 0,
+    val createdAt: Instant = Instant.EPOCH,
+    val updatedAt: Instant = Instant.EPOCH,
+    val projectID: String? = null,
+    val projectName: String? = null,
+    val agentTitle: String? = null,
 )

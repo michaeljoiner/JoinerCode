@@ -49,9 +49,9 @@ struct PanelResizeHandle: View {
             .frame(width: thickness ?? JC.z(12))
             .background {
                 ZStack {
-                    Capsule().fill(Color.white.opacity(start == nil && hover ? 0.22 : 0))
+                    Capsule().fill(QI.text.opacity(start == nil && hover ? 0.22 : 0))
                         .frame(width: 3, height: JC.z(40))
-                    Rectangle().fill(Color.white.opacity(start != nil ? 0.22 : 0)).frame(width: 1)
+                    Rectangle().fill(QI.text.opacity(start != nil ? 0.22 : 0)).frame(width: 1)
                 }
                 .animation(.easeOut(duration: 0.12), value: hover)
                 .allowsHitTesting(false)

@@ -46,4 +46,14 @@ struct WorkspaceAdapter: WorkspaceService {
     func applyLintFix(project: Project, fixID: String) async throws {
         try workspace.linter().apply(project: project, fixID: fixID)
     }
+    func captureTurnCheckpoint(cwd: String, sessionID: SessionID, turn: Int) async {
+        _ = try? await workspace.checkpoints.capture(cwd: cwd, sessionID: sessionID, turn: turn)
+    }
+    func highestCheckpointTurn(cwd: String, sessionID: SessionID) async -> Int {
+        let all = (try? await workspace.checkpoints.list(cwd: cwd, sessionID: sessionID)) ?? []
+        return all.map(\.turn).max() ?? 0
+    }
+    func pruneTurnCheckpoints(cwd: String) async {
+        _ = try? await workspace.checkpoints.prune(cwd: cwd)
+    }
 }

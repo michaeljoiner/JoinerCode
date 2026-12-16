@@ -43,6 +43,7 @@ final class ReadableDeltaTracker: Sendable {
     private struct Entry: Sendable {
         var last: ReadableTurn
         var rev: Int
+        var lastUTF8Count: Int
         /// (revision, UTF-8 length of the text then) since the text last changed other than by growing.
         var lengths: [Mark]
     }
@@ -112,17 +113,34 @@ final class ReadableDeltaTracker: Sendable {
     /// The turn as last served, output whole.
     func turn(_ id: String) -> ReadableTurn? { state.withLock { $0.entries[id]?.last } }
 
+    /// Fast prefix check using contiguous `memcmp` when available (SIMD-accelerated on Apple Silicon,
+    /// with O(1) boundary byte rejection before scanning).
+    @inline(__always)
+    private static func hasUTF8Prefix(_ haystack: String, prefix: String) -> Bool {
+        let pCount = prefix.utf8.count
+        guard haystack.utf8.count >= pCount else { return false }
+        if pCount == 0 { return true }
+        let fast: Bool?? = haystack.utf8.withContiguousStorageIfAvailable { hBuf in
+            prefix.utf8.withContiguousStorageIfAvailable { pBuf in
+                guard hBuf[pCount - 1] == pBuf[pCount - 1], hBuf[0] == pBuf[0] else { return false }
+                return memcmp(hBuf.baseAddress!, pBuf.baseAddress!, pCount) == 0
+            }
+        }
+        return fast.flatMap({ $0 }) ?? haystack.utf8.starts(with: prefix.utf8)
+    }
+
     private static func observe(_ turns: [ReadableTurn], _ st: inout State) {
         for t in turns {
             let length = t.text.utf8.count
             if var e = st.entries[t.id] {
                 guard e.last != t else { continue }
                 st.rev += 1
-                let old = e.last.text.utf8
-                if length >= old.count, t.text.utf8.starts(with: old) {
+                if length >= e.lastUTF8Count, hasUTF8Prefix(t.text, prefix: e.last.text) {
+                    e.lastUTF8Count = length
                     e.lengths.append(Mark(rev: st.rev, length: length))
                     if e.lengths.count > maxLengths { e.lengths.removeFirst(e.lengths.count - maxLengths) }
                 } else {
+                    e.lastUTF8Count = length
                     e.lengths = [Mark(rev: st.rev, length: length)]
                 }
                 e.last = t
@@ -130,7 +148,8 @@ final class ReadableDeltaTracker: Sendable {
                 st.entries[t.id] = e
             } else {
                 st.rev += 1
-                st.entries[t.id] = Entry(last: t, rev: st.rev, lengths: [Mark(rev: st.rev, length: length)])
+                st.entries[t.id] = Entry(last: t, rev: st.rev, lastUTF8Count: length,
+                                         lengths: [Mark(rev: st.rev, length: length)])
             }
         }
         if st.entries.count > maxEntries {
@@ -164,7 +183,19 @@ enum ReadableDeltas {
                       forward: Bool) -> ReadableTurnsPage {
         guard request.delta else { return page }
         let t = tracker(sid, conversationID: conversationID)
-        return forward ? t.serve(page, since: request.since) : t.brief(page)
+        return forward ? t.serve(firstPage(page, request), since: request.since) : t.brief(page)
+    }
+
+    /// A first page cut to the newest `request.limit` turns (phones ask for fewer than the usual 200);
+    /// the older ones come with `ReadableCursor.before`, so `hasEarlier` is set when any were left out.
+    /// Any other page is returned as it is.
+    static func firstPage(_ page: ReadableTurnsPage, _ request: ReadableRequest) -> ReadableTurnsPage {
+        guard let limit = request.limit, request.after == nil, request.since == nil, page.available,
+              page.turns.count > limit else { return page }
+        var p = page
+        p.turns = Array(page.turns.suffix(limit))
+        p.hasEarlier = true
+        return p
     }
 
     /// The reply to `ReadableCursor.output`: the turn as last served (output whole), else as the

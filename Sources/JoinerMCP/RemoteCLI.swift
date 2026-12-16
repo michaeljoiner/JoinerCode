@@ -16,6 +16,7 @@ public enum RemoteCLI {
            joiner remote enable|disable NAME
       run: one argument after -- is a shell line ('swift build && swift test');
            several are run exactly as given (swift test --filter Foo).
+           Without --host it takes the fastest free computer, and moves if another frees up first.
     """
 
     public enum Action: Sendable, Equatable {

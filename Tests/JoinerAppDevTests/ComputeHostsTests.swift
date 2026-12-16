@@ -203,6 +203,34 @@ import JoinerProtocol
         #expect(v(.always, "xcodebuild archive -scheme App", [mac]) == .none)                 // stays here
     }
 
+    @Test func gradleGoesOnlyToHostsKnownToHaveJavaAndTheAndroidSDK() {
+        let mac = Self.candidate("mini")
+        let pc = Self.candidate("desktop", os: "windows", tools: ["java": "found", "android": "found"])
+        let noSDK = Self.candidate("box", os: "linux", tools: ["java": "found"])
+        var unread = Self.candidate("new", os: "windows")
+        unread.health.tools = nil
+        let build = "./gradlew :app:assembleDebug"
+        func v(_ cmd: String, _ c: [(host: BuildHost, health: BuildHostHealth)]) -> BuildHostRouting.Verdict {
+            BuildHostRouting.verdict(routing: BuildRouting(mode: .prefer), command: cmd, candidates: c)
+        }
+        #expect(v(build, [mac, noSDK, unread, pc]) == .sendTo(host: "desktop", waits: false))
+        #expect(v(build, [mac, noSDK, unread]) == .none)
+        #expect(BuildHostRouting.cannotRunReason(build, host: noSDK.host, health: noSDK.health) == "box has no Android SDK set up")
+        // Installing on or testing against a device needs the device, which is here.
+        #expect(BuildHostRouting.staysLocalReason("./gradlew :app:installDebug") != nil)
+        #expect(BuildHostRouting.staysLocalReason("./gradlew connectedAndroidTest") != nil)
+        #expect(v("./gradlew installDebug", [pc]) == .none)
+    }
+
+    @Test func localPropertiesIsNeverCopied() {
+        let root = FileManager.default.temporaryDirectory.appending(path: "lp-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: root.appending(path: "app"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for f in ["local.properties", "app/local.properties", "build.gradle.kts"] { FileManager.default.createFile(atPath: root.appending(path: f).path, contents: Data()) }
+        let list = ProjectMirror.filter(["local.properties", "app/local.properties", "build.gradle.kts"], root: root, fromGit: true)
+        #expect(list.paths == ["build.gradle.kts"])
+    }
+
     // MARK: Linux scripts and tar sync, over loopback
 
     @Test func tarSyncOnALinuxHostSendsChangesAndDeletes() async throws {

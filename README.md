@@ -23,6 +23,8 @@ answering permission prompts and restarting a Mac that ran out of memory.
 - **Coordinator and task board.** A coordinator agent breaks a goal into tasks with dependencies, starts
   agents for them and reviews their work. Agents claim tasks and files, message each other and finish
   tasks with a summary that a verifier checks.
+- **Pages.** When an agent writes an HTML or Markdown report it can save it as a page, and you can open it on
+  your phone later, even offline.
 - **Worktrees and changes.** Agents can work in their own git worktree and branch. The app shows each
   agent's diff, pull request and check status.
 - **Resource control.** A build lock and admission control based on measured RAM, CPU, disk and heat. Builds,

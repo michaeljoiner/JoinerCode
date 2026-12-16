@@ -24,8 +24,8 @@ struct SidebarToggleButton: View {
             Image(systemName: "sidebar.left").font(JC.ui(JC.Size.large))
         }
         .buttonStyle(QuietButtonStyle())
-        .help(hidden ? "Show Sidebar (⌃⌘S)" : "Hide Sidebar (⌃⌘S)")
-        .accessibilityLabel(hidden ? "Show Sidebar" : "Hide Sidebar")
+        .help(hidden ? "Show sidebar (⌃⌘S)" : "Hide sidebar (⌃⌘S)")
+        .accessibilityLabel(hidden ? "Show sidebar" : "Hide sidebar")
     }
 }
 
@@ -33,7 +33,7 @@ struct SidebarToggleButton: View {
 struct SidebarMenuItem: View {
     @AppStorage(SidebarPrefs.hiddenKey) private var hidden = false
     var body: some View {
-        Button(hidden ? "Show Sidebar" : "Hide Sidebar") { SidebarPrefs.toggleHidden() }
+        Button(hidden ? "Show sidebar" : "Hide sidebar") { SidebarPrefs.toggleHidden() }
             .keyboardShortcut("s", modifiers: [.control, .command])
     }
 }
@@ -49,12 +49,13 @@ struct RailProject: Identifiable, Equatable {
     var selected = false
 }
 
-/// The slim sidebar: icons only. Overview, each project's icon (an amber count when something there
+/// The slim sidebar: icons only. Inbox, each project's icon (an amber count when something there
 /// needs you), and add project, settings and usage at the bottom. Plain values in, so it renders
 /// without an `AppModel`; `menu` is what a project's popover shows (its agents).
 struct SidebarRail<Menu: View>: View {
     var overviewSelected = false
-    var attentionCount = 0
+    /// Called in the Inbox button's own body, so a changed count redraws that button only.
+    var attentionCount: @MainActor () -> Int = { 0 }
     let projects: [RailProject]
     var usageSelected = false
     /// The project whose popover is open.
@@ -88,9 +89,7 @@ struct SidebarRail<Menu: View>: View {
         VStack(spacing: JC.z(4)) {
             Color.clear.frame(height: 30) // traffic lights (fixed: the system draws them)
             SidebarToggleButton().padding(.bottom, JC.z(4))
-            RailButton(help: "Overview", selected: overviewSelected, badge: attentionCount, action: onOverview) {
-                Image(systemName: "square.grid.2x2").font(JC.ui(JC.Size.body))
-            }
+            RailInboxButton(selected: overviewSelected, count: attentionCount, action: onOverview)
             .padding(.bottom, JC.z(8))
             if scrolls {
                 ScrollView { projectIcons }.scrollIndicators(.never)
@@ -110,7 +109,7 @@ struct SidebarRail<Menu: View>: View {
                     Image(systemName: "chart.bar").font(JC.ui(JC.Size.large))
                         .foregroundStyle(usageSelected ? Color.primary : JC.secondaryStrong)
                 }
-                RailButton(help: "Build queue", selected: buildsSelected, action: onBuilds) {
+                RailButton(help: "Builds", selected: buildsSelected, action: onBuilds) {
                     Image(systemName: "hammer").font(JC.ui(JC.Size.large))
                         .foregroundStyle(buildsSelected ? Color.primary : JC.secondaryStrong)
                 }
@@ -119,6 +118,18 @@ struct SidebarRail<Menu: View>: View {
         .padding(.vertical, JC.z(14))
         .frame(width: PaneLayout.railWidth * scale)
         .frame(maxHeight: .infinity)
+    }
+}
+
+private struct RailInboxButton: View {
+    let selected: Bool
+    let count: @MainActor () -> Int
+    let action: () -> Void
+
+    var body: some View {
+        RailButton(help: "Inbox", selected: selected, badge: count(), action: action) {
+            Image(systemName: "tray").font(JC.ui(JC.Size.body))
+        }
     }
 }
 
@@ -171,7 +182,7 @@ struct SidebarRailHost: View {
             return RailProject(id: p.id, name: p.name, colorHex: p.colorHex, rootPath: p.rootPath,
                                needsYou: needs, selected: model.selection == .project(p.id))
         }
-        SidebarRail(overviewSelected: model.selection == .overview, attentionCount: model.attentionCount,
+        SidebarRail(overviewSelected: model.selection == .overview, attentionCount: { [model] in model.inboxCount },
                     projects: projects, usageSelected: model.selection == .usage, openMenu: $openMenu,
                     onOverview: { model.select(.overview) },
                     onProject: open,

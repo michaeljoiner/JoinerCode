@@ -3,8 +3,10 @@ import Synchronization
 
 /// Splits a byte stream into newline-delimited messages. Safe against partial reads and huge lines:
 /// a line longer than `maxLineBytes` is dropped (counted in `takeDropped`) instead of growing the buffer.
+/// Uses an advancing head offset so draining many lines stays O(n) with zero per-line memmove.
 public struct LineFramer: Sendable {
     private var buffer = Data()
+    private var head = 0
     private var scanned = 0
     public let maxLineBytes: Int
     /// Inside an oversized line: bytes are thrown away up to its newline.
@@ -15,25 +17,45 @@ public struct LineFramer: Sendable {
 
     /// Appends bytes and returns every complete, non-empty line (without the terminator).
     public mutating func append(_ chunk: Data) -> [Data] {
+        if head == buffer.count {
+            buffer.removeAll(keepingCapacity: buffer.count <= 262_144)
+            head = 0
+            scanned = 0
+        }
         buffer.append(chunk)
         var lines: [Data] = []
-        var start = buffer.startIndex
-        var search = buffer.startIndex + scanned
-        while search < buffer.endIndex, let nl = buffer[search...].firstIndex(of: 0x0A) {
+        let base = buffer.startIndex
+        var start = base + head
+        var search = base + scanned
+        let end = buffer.endIndex
+        while search < end, let nl = buffer[search..<end].firstIndex(of: 0x0A) {
             if discarding {
                 discarding = false
             } else {
-                var line = buffer[start..<nl]
-                if line.last == 0x0D { line = line.dropLast() }
-                if line.count > maxLineBytes { dropped += 1 } else if !line.isEmpty { lines.append(Data(line)) }
+                var lineEnd = nl
+                if lineEnd > start && buffer[lineEnd - 1] == 0x0D { lineEnd -= 1 }
+                let len = lineEnd - start
+                if len > maxLineBytes { dropped += 1 }
+                else if len > 0 { lines.append(Data(buffer[start..<lineEnd])) }
             }
             start = nl + 1
             search = start
         }
-        if start > buffer.startIndex { buffer = Data(buffer[start...]) }
-        scanned = buffer.count
-        if buffer.count > maxLineBytes {
-            buffer = Data()
+        head = start - base
+        scanned = end - base
+        let remaining = end - start
+        if remaining == 0 {
+            buffer.removeAll(keepingCapacity: buffer.count <= 262_144)
+            head = 0
+            scanned = 0
+        } else if head >= buffer.count / 2 && head >= 4096 {
+            buffer = Data(buffer[start..<end])
+            head = 0
+            scanned = buffer.count
+        }
+        if remaining > maxLineBytes {
+            buffer.removeAll(keepingCapacity: false)
+            head = 0
             scanned = 0
             if !discarding { discarding = true; dropped += 1 }
         }
@@ -45,11 +67,13 @@ public struct LineFramer: Sendable {
 
     /// Any trailing bytes with no newline (used at end of input).
     public mutating func finish() -> Data? {
-        defer { buffer = Data(); scanned = 0; discarding = false }
+        defer { buffer.removeAll(keepingCapacity: false); head = 0; scanned = 0; discarding = false }
         if discarding { return nil }
-        var rest = buffer
-        if rest.last == 0x0D { rest = rest.dropLast() }
-        return rest.isEmpty ? nil : rest
+        let start = buffer.startIndex + head
+        guard start < buffer.endIndex else { return nil }
+        var end = buffer.endIndex
+        if buffer[end - 1] == 0x0D { end -= 1 }
+        return end > start ? Data(buffer[start..<end]) : nil
     }
 }
 
@@ -67,7 +91,7 @@ public enum MCPError {
 /// pack as resources (`joiner://skill/<name>`) and prompts, and in the core profile grows its tool
 /// list on request, announcing it with `notifications/tools/list_changed`.
 public final class MCPServer: Sendable {
-    public static let supportedProtocolVersions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+    public static let supportedProtocolVersions = ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
     public static var latestProtocolVersion: String { supportedProtocolVersions[0] }
 
     /// Longest stdin message accepted. Tool arguments are small; this only stops a runaway line
@@ -124,8 +148,10 @@ public final class MCPServer: Sendable {
             return [ToolGuide.help] + tools
         case .core:
             let loaded = state.withLock { $0.loadedGroups }
-            return [ToolGuide.help, ToolGuide.call]
+            return [ToolGuide.help, ToolGuide.call, ToolGuide.batch]
                 + tools.filter { ToolGuide.coreToolNames.contains($0.name) || loaded.contains($0.group) }
+        case .nano:
+            return [ToolGuide.help, ToolGuide.call, ToolGuide.batch]
         }
     }
 
@@ -213,6 +239,7 @@ public final class MCPServer: Sendable {
 
         switch method {
         case "initialize": return initialize(id: id, params: params)
+        case "server/discover": return discover(id: id)
         case "ping": return Self.result(id: id, .object([:]))
         case "tools/list": return listTools(id: id, params: params)
         case "tools/call": return await callTool(id: id, params: params)
@@ -239,14 +266,39 @@ public final class MCPServer: Sendable {
         state.withLock { $0.negotiatedVersion = version }
         return Self.result(id: id, .object([
             "protocolVersion": .string(version),
-            "capabilities": .object([
-                "tools": .object(["listChanged": .bool(profile == .core)]),
-                "resources": .object(["listChanged": .bool(false)]),
-                "prompts": .object(["listChanged": .bool(false)]),
-            ]),
-            "serverInfo": .object(["name": .string("joiner"), "title": .string("JoinerCode"), "version": .string(serverVersion)]),
+            "capabilities": capabilitiesJSON,
+            "serverInfo": serverInfoJSON,
             "instructions": .string(ToolGuide.instructions(profile: profile, tools: tools, skills: skills, host: host)),
         ]))
+    }
+
+    /// MCP 2026-07-28 stateless discovery: returns version, capabilities, instructions and catalog summary in one call.
+    private func discover(id: JSONValue) -> Data {
+        let groups = ToolGroup.allCases.filter { g in tools.contains { $0.group == g } }.map { JSONValue.string($0.helpName) }
+        return Self.result(id: id, .object([
+            "protocolVersion": .string(Self.latestProtocolVersion),
+            "supportedProtocolVersions": .array(Self.supportedProtocolVersions.map(JSONValue.string)),
+            "capabilities": capabilitiesJSON,
+            "serverInfo": serverInfoJSON,
+            "instructions": .string(ToolGuide.instructions(profile: profile, tools: tools, skills: skills, host: host)),
+            "profile": .string(profile.rawValue),
+            "listedToolCount": .int(listedTools.count),
+            "totalToolCount": .int(tools.count),
+            "groups": .array(groups),
+            "skills": .array(skills.map { .string($0.name) }),
+        ]))
+    }
+
+    private var capabilitiesJSON: JSONValue {
+        .object([
+            "tools": .object(["listChanged": .bool(profile == .core)]),
+            "resources": .object(["listChanged": .bool(false)]),
+            "prompts": .object(["listChanged": .bool(false)]),
+        ])
+    }
+
+    private var serverInfoJSON: JSONValue {
+        .object(["name": .string("joiner"), "title": .string("JoinerCode"), "version": .string(serverVersion)])
     }
 
     private func listTools(id: JSONValue, params: JSONValue) -> Data {
@@ -261,13 +313,13 @@ public final class MCPServer: Sendable {
         }
         let end = min(listed.count, offset + pageSize)
         let page = listed[offset..<end].map { t -> JSONValue in
-            guard ToolGuide.coreToolNames.contains(t.name) || t.name == ToolGuide.helpName || t.name == ToolGuide.callName,
+            guard ToolGuide.coreToolNames.contains(t.name) || t.name == ToolGuide.helpName || t.name == ToolGuide.callName || t.name == ToolGuide.batchName,
                   case .object(var o) = t.mcpJSON else { return t.mcpJSON }
             // Antigravity loads MCP tools on demand; this keeps the common ones loaded up front.
-            // Claude Code defers every MCP tool behind tool search; only the guide skips that.
+            // Claude Code defers every MCP tool behind tool search; only the guide and batch runner skip that.
             var meta = o["_meta"]?.objectValue ?? [:]
             meta["antigravity/alwaysLoad"] = .bool(true)
-            if t.name == ToolGuide.helpName { meta["anthropic/alwaysLoad"] = .bool(true) }
+            if t.name == ToolGuide.helpName || t.name == ToolGuide.batchName { meta["anthropic/alwaysLoad"] = .bool(true) }
             o["_meta"] = .object(meta)
             return .object(o)
         }
@@ -285,15 +337,19 @@ public final class MCPServer: Sendable {
         case ToolGuide.helpName:
             return Self.result(id: id, Self.toolResult(await help(args)))
         case ToolGuide.callName:
-            guard profile == .core || byName[ToolGuide.callName] != nil else { break }
+            guard profile == .core || profile == .nano || byName[ToolGuide.callName] != nil else { break }
             if let problem = SchemaValidator.validate(args, against: ToolGuide.call.inputSchema) {
                 return Self.result(id: id, Self.toolResult(.failure("Invalid arguments for joiner_call: \(problem). Example: {\"tool\": \"sim_list\", \"arguments\": {\"bootedOnly\": true}}")))
             }
             let inner = args["tool"]?.stringValue ?? ""
-            guard inner != ToolGuide.callName else { return Self.result(id: id, Self.toolResult(.failure("joiner_call cannot call itself."))) }
+            guard inner != ToolGuide.callName && inner != ToolGuide.batchName else {
+                return Self.result(id: id, Self.toolResult(.failure("joiner_call cannot call \(inner).")))
+            }
             if inner == ToolGuide.helpName { return Self.result(id: id, Self.toolResult(await help(args["arguments"] ?? .object([:])))) }
             guard let def = byName[inner] else { return Self.result(id: id, Self.toolResult(.failure(unknownToolMessage(inner)))) }
             return Self.result(id: id, Self.toolResult(await run(def, args["arguments"] ?? .object([:]))))
+        case ToolGuide.batchName:
+            return Self.result(id: id, Self.toolResult(await runBatch(args)))
         default: break
         }
         guard let def = byName[name] else {
@@ -319,22 +375,117 @@ public final class MCPServer: Sendable {
         return .object(o.filter { !$0.key.hasPrefix("_") })
     }
 
-    /// Cuts text past `maxResultTextBytes` across the result's text blocks, with a note at the cut.
+    /// Deterministic rule-based output elision (arXiv:2609.20804):
+    /// 1) Strips ANSI terminal escape codes when present (zero cost on clean text).
+    /// 2) Collapses long runs of identical consecutive lines (e.g. build/warning spam).
+    /// 3) On oversized results past `limit`, preserves 30% head + 70% tail so command headers AND
+    ///    final errors/stack traces survive intact, cutting on valid UTF-8 scalar boundaries.
     static func capped(_ r: ToolCallResult, limit: Int = maxResultTextBytes) -> ToolCallResult {
         var budget = limit
         var out = r
         out.content = r.content.map { block in
-            guard case .text(let t) = block else { return block }
-            let n = t.utf8.count
-            if n <= budget { budget -= n; return block }
-            // Cut on a scalar boundary, so a multi-byte character is not split into a replacement mark.
-            var end = t.utf8.index(t.utf8.startIndex, offsetBy: budget)
-            while end > t.utf8.startIndex, end.samePosition(in: t.unicodeScalars) == nil { end = t.utf8.index(before: end) }
-            let kept = String(t.unicodeScalars[..<end])
+            guard case .text(let raw) = block else { return block }
+            let cleaned = Self.elideNoise(raw)
+            let n = cleaned.utf8.count
+            if n <= budget {
+                budget -= n
+                return cleaned == raw ? block : .text(cleaned)
+            }
+            guard budget > 0 else {
+                return .text("[Truncated: \(n) bytes omitted. Narrow the query or filter to see more.]")
+            }
+            // Reserve 30% for the head (context/header) and 70% for the tail (errors/summary).
+            let headBudget = max(0, (budget * 3) / 10)
+            let tailBudget = max(0, budget - headBudget)
+            let head = Self.utf8Prefix(cleaned, maxBytes: headBudget)
+            let tail = Self.utf8Suffix(cleaned, maxBytes: tailBudget)
+            let omitted = max(0, n - head.utf8.count - tail.utf8.count)
             budget = 0
-            return .text(kept + "\n[Truncated: this result was \(n) bytes and only the first part is shown. Ask for less (a filter, fewer lines or a smaller scope) to see the rest.]")
+            let note = "\n[Truncated: omitted \(omitted) middle bytes of \(n) total (showing head + tail). Ask for a filter, fewer lines or smaller scope to inspect the middle.]\n"
+            return .text(head + note + tail)
         }
         return out
+    }
+
+    /// Strips ANSI CSI/OSC escape sequences (skipped in O(1) when no ESC byte exists) and folds
+    /// consecutive identical lines repeated 4+ times.
+    static func elideNoise(_ s: String) -> String {
+        let stripped: String
+        if s.utf8.contains(0x1B) {
+            var bytes: [UInt8] = []
+            bytes.reserveCapacity(s.utf8.count)
+            let raw = Array(s.utf8)
+            var i = 0
+            while i < raw.count {
+                if raw[i] == 0x1B, i + 1 < raw.count {
+                    let next = raw[i + 1]
+                    if next == UInt8(ascii: "[") {
+                        // CSI sequence: ESC [ ... final byte 0x40..0x7E
+                        i += 2
+                        while i < raw.count && !(raw[i] >= 0x40 && raw[i] <= 0x7E) { i += 1 }
+                        if i < raw.count { i += 1 }
+                        continue
+                    } else if next == UInt8(ascii: "]") {
+                        // OSC sequence: ESC ] ... BEL or ST (ESC \)
+                        i += 2
+                        while i < raw.count {
+                            if raw[i] == 0x07 { i += 1; break }
+                            if raw[i] == 0x1B && i + 1 < raw.count && raw[i + 1] == UInt8(ascii: "\\") { i += 2; break }
+                            i += 1
+                        }
+                        continue
+                    }
+                }
+                bytes.append(raw[i])
+                i += 1
+            }
+            stripped = String(decoding: bytes, as: UTF8.self)
+        } else {
+            stripped = s
+        }
+        // Only run line-repeat folding on multi-line outputs of meaningful length.
+        guard stripped.utf8.count >= 512, stripped.utf8.contains(0x0A) else { return stripped }
+        let lines = stripped.split(separator: "\n", omittingEmptySubsequences: false)
+        guard lines.count >= 8 else { return stripped }
+        var out: [Substring] = []
+        out.reserveCapacity(lines.count)
+        var i = 0
+        var folded = false
+        while i < lines.count {
+            let line = lines[i]
+            var run = 1
+            while i + run < lines.count && lines[i + run] == line { run += 1 }
+            if run >= 4 && !line.isEmpty {
+                out.append(line)
+                out.append("[... repeated \(run - 1) more times]"[...])
+                folded = true
+            } else {
+                for j in i..<(i + run) { out.append(lines[j]) }
+            }
+            i += run
+        }
+        return folded ? out.joined(separator: "\n") : stripped
+    }
+
+    private static func utf8Prefix(_ s: String, maxBytes: Int) -> String {
+        guard maxBytes > 0 else { return "" }
+        if s.utf8.count <= maxBytes { return s }
+        var end = s.utf8.index(s.utf8.startIndex, offsetBy: maxBytes)
+        while end > s.utf8.startIndex, end.samePosition(in: s.unicodeScalars) == nil {
+            end = s.utf8.index(before: end)
+        }
+        return String(s.unicodeScalars[..<end])
+    }
+
+    private static func utf8Suffix(_ s: String, maxBytes: Int) -> String {
+        guard maxBytes > 0 else { return "" }
+        let total = s.utf8.count
+        if total <= maxBytes { return s }
+        var start = s.utf8.index(s.utf8.startIndex, offsetBy: total - maxBytes)
+        while start < s.utf8.endIndex, start.samePosition(in: s.unicodeScalars) == nil {
+            start = s.utf8.index(after: start)
+        }
+        return String(s.unicodeScalars[start...])
     }
 
     func unknownToolMessage(_ name: String) -> String {
@@ -349,6 +500,220 @@ public final class MCPServer: Sendable {
             + " Call joiner_help with a query to search."
     }
 
+    // MARK: joiner_batch
+
+    private struct BatchCapture: Sendable {
+        var text: String
+        var structured: JSONValue?
+    }
+
+    /// Runs an ordered list of tools in-process in a single MCP round-trip (sequentially with
+    /// `$prev`/`$step.<alias>` + structured JSON path extraction, or concurrently with `parallel: true`).
+    func runBatch(_ args: JSONValue) async -> ToolCallResult {
+        if let problem = SchemaValidator.validate(args, against: ToolGuide.batch.inputSchema) {
+            return .failure("Invalid arguments for joiner_batch: \(problem).")
+        }
+        guard let steps = args["steps"]?.arrayValue, !steps.isEmpty else {
+            return .failure("joiner_batch requires a non-empty steps array.")
+        }
+        guard steps.count <= ToolGuide.maxBatchSteps else {
+            return .failure("joiner_batch accepts at most \(ToolGuide.maxBatchSteps) steps (got \(steps.count)).")
+        }
+        let parallel = args["parallel"] == .bool(true)
+        let stopOnError = args["stopOnError"] != .bool(false)
+        let outputMode = args["output"]?.stringValue ?? (parallel ? "all" : "summary")
+
+        if parallel {
+            let results: [(index: Int, tool: String, result: ToolCallResult)] = await withTaskGroup(
+                of: (Int, String, ToolCallResult).self
+            ) { group in
+                for (idx, step) in steps.enumerated() {
+                    let stepNumber = idx + 1
+                    let toolName = step["tool"]?.stringValue ?? ""
+                    let rawArgs = step["arguments"].flatMap { $0 == .null ? nil : $0 } ?? .object([:])
+                    group.addTask {
+                        let res = await self.executeBatchStep(stepNumber: stepNumber, toolName: toolName, args: rawArgs)
+                        return (stepNumber, toolName, res)
+                    }
+                }
+                var collected: [(Int, String, ToolCallResult)] = []
+                collected.reserveCapacity(steps.count)
+                for await item in group { collected.append(item) }
+                return collected.sorted { $0.0 < $1.0 }
+            }
+            let allOK = results.allSatisfy { $0.result.ok }
+            return Self.formatBatchResult(results, totalRequested: steps.count, mode: outputMode, ok: allOK)
+        }
+
+        var prev = BatchCapture(text: "", structured: nil)
+        var namedOutputs: [String: BatchCapture] = [:]
+        var executed: [(index: Int, tool: String, result: ToolCallResult)] = []
+        var anyFailed = false
+
+        for (idx, step) in steps.enumerated() {
+            let stepNumber = idx + 1
+            let toolName = step["tool"]?.stringValue ?? ""
+            let rawArgs = step["arguments"].flatMap { $0 == .null ? nil : $0 } ?? .object([:])
+            let resolvedArgs = Self.substituteBatchRefs(rawArgs, prev: prev, steps: namedOutputs)
+            let stepResult = await executeBatchStep(stepNumber: stepNumber, toolName: toolName, args: resolvedArgs)
+
+            let capture = BatchCapture(text: Self.plainText(of: stepResult), structured: stepResult.structured)
+            prev = capture
+            namedOutputs[String(stepNumber)] = capture
+            if let alias = step["as"]?.stringValue, !alias.isEmpty { namedOutputs[alias] = capture }
+            executed.append((stepNumber, toolName, stepResult))
+
+            if !stepResult.ok {
+                anyFailed = true
+                if stopOnError { break }
+            }
+        }
+
+        return Self.formatBatchResult(executed, totalRequested: steps.count, mode: outputMode, ok: !anyFailed)
+    }
+
+    private func executeBatchStep(stepNumber: Int, toolName: String, args: JSONValue) async -> ToolCallResult {
+        if toolName == ToolGuide.batchName || toolName == ToolGuide.callName {
+            return .failure("Step \(stepNumber) (\(toolName)): nested \(toolName) is not allowed inside joiner_batch.")
+        } else if toolName == ToolGuide.helpName {
+            return await help(args)
+        } else if let def = byName[toolName] {
+            return await run(def, args)
+        } else {
+            return .failure("Step \(stepNumber): \(unknownToolMessage(toolName))")
+        }
+    }
+
+    private static func plainText(of r: ToolCallResult) -> String {
+        r.content.compactMap { block -> String? in
+            if case .text(let s) = block { return s }
+            return nil
+        }.joined(separator: "\n")
+    }
+
+    /// Resolves a dotted/indexed JSON path like `simulators[0].udid` on a `JSONValue`.
+    static func extractJSONPath(_ path: String, from root: JSONValue?) -> String? {
+        guard var current = root, !path.isEmpty else { return nil }
+        for rawSeg in path.split(separator: ".") {
+            let seg = String(rawSeg)
+            if let lb = seg.firstIndex(of: "["), let rb = seg.firstIndex(of: "]"), lb < rb {
+                let key = String(seg[..<lb])
+                if !key.isEmpty {
+                    guard let next = current[key] else { return nil }
+                    current = next
+                }
+                guard let idx = Int(seg[seg.index(after: lb)..<rb]),
+                      let arr = current.arrayValue, idx >= 0, idx < arr.count else { return nil }
+                current = arr[idx]
+            } else {
+                guard let next = current[seg] else { return nil }
+                current = next
+            }
+        }
+        switch current {
+        case .string(let s): return s
+        case .int(let n): return String(n)
+        case .double(let d): return String(d)
+        case .bool(let b): return b ? "true" : "false"
+        case .null: return nil
+        default: return current.jsonString
+        }
+    }
+
+    /// Replaces `$prev.json.<path>`, `$step.<name>.json.<path>`, `$prev`, and `$step.<name>` inside string values.
+    private static func substituteBatchRefs(_ value: JSONValue, prev: BatchCapture, steps: [String: BatchCapture]) -> JSONValue {
+        switch value {
+        case .string(let s):
+            guard s.contains("$") else { return value }
+            var out = s
+            // First resolve structured JSON path tokens ($prev.json.<path> and $step.<key>.json.<path>).
+            out = replaceJSONPathRefs(in: out, prefix: "$prev.json.", root: prev.structured)
+            for (key, cap) in steps {
+                out = replaceJSONPathRefs(in: out, prefix: "$step.\(key).json.", root: cap.structured)
+            }
+            // Then resolve whole-text tokens.
+            if out.contains("$prev") { out = out.replacingOccurrences(of: "$prev", with: prev.text) }
+            for (key, cap) in steps where out.contains("$step.\(key)") {
+                out = out.replacingOccurrences(of: "$step.\(key)", with: cap.text)
+            }
+            return .string(out)
+        case .array(let arr):
+            return .array(arr.map { substituteBatchRefs($0, prev: prev, steps: steps) })
+        case .object(let obj):
+            return .object(obj.mapValues { substituteBatchRefs($0, prev: prev, steps: steps) })
+        default:
+            return value
+        }
+    }
+
+    private static func replaceJSONPathRefs(in text: String, prefix: String, root: JSONValue?) -> String {
+        guard root != nil, text.contains(prefix) else { return text }
+        var out = ""
+        var i = text.startIndex
+        while let r = text[i...].range(of: prefix) {
+            out += text[i..<r.lowerBound]
+            var end = r.upperBound
+            while end < text.endIndex {
+                let c = text[end]
+                if c.isLetter || c.isNumber || c == "_" || c == "." || c == "[" || c == "]" || c == "-" {
+                    end = text.index(after: end)
+                } else {
+                    break
+                }
+            }
+            let path = String(text[r.upperBound..<end])
+            if let extracted = extractJSONPath(path, from: root) {
+                out += extracted
+            } else {
+                out += text[r.lowerBound..<end]
+            }
+            i = end
+        }
+        out += text[i...]
+        return out
+    }
+
+    private static func formatBatchResult(
+        _ executed: [(index: Int, tool: String, result: ToolCallResult)],
+        totalRequested: Int,
+        mode: String,
+        ok: Bool
+    ) -> ToolCallResult {
+        guard let last = executed.last else { return .failure("No steps executed.") }
+        switch mode {
+        case "last":
+            return ToolCallResult(ok: ok, content: last.result.content)
+        case "all":
+            var blocks: [ContentBlock] = []
+            for item in executed {
+                let status = item.result.ok ? "ok" : "error"
+                let text = plainText(of: item.result)
+                blocks.append(.text("[\(item.index)/\(totalRequested)] \(item.tool) (\(status)):\n\(text)"))
+                for b in item.result.content {
+                    if case .image = b { blocks.append(b) }
+                }
+            }
+            return ToolCallResult(ok: ok, content: blocks)
+        default:
+            // "summary": compact one-line status for earlier steps + full final step (text + images).
+            var lines: [String] = []
+            for item in executed.dropLast() {
+                let text = plainText(of: item.result)
+                let preview = ToolGuide.firstSentence(text.replacingOccurrences(of: "\n", with: " "), max: 120)
+                let status = item.result.ok ? "ok" : "error"
+                lines.append("[\(item.index)/\(totalRequested)] \(item.tool): \(status) (\(text.utf8.count) B)\(preview.isEmpty ? "" : " - \(preview)")")
+            }
+            let lastStatus = last.result.ok ? "ok" : "error"
+            let lastText = plainText(of: last.result)
+            lines.append("[\(last.index)/\(totalRequested)] \(last.tool) (\(lastStatus)):\n\(lastText)")
+            var blocks: [ContentBlock] = [.text(lines.joined(separator: "\n"))]
+            for b in last.result.content {
+                if case .image = b { blocks.append(b) }
+            }
+            return ToolCallResult(ok: ok, content: blocks)
+        }
+    }
+
     // MARK: joiner_help
 
     func help(_ a: JSONValue) async -> ToolCallResult {
@@ -359,8 +724,11 @@ public final class MCPServer: Sendable {
             return .text(s.markdown)
         }
         if let name = a["tool"]?.stringValue {
-            if name == ToolGuide.helpName || name == ToolGuide.callName {
-                return .text(ToolGuide.detail(name == ToolGuide.helpName ? ToolGuide.help : ToolGuide.call))
+            switch name {
+            case ToolGuide.helpName: return .text(ToolGuide.detail(ToolGuide.help))
+            case ToolGuide.callName: return .text(ToolGuide.detail(ToolGuide.call))
+            case ToolGuide.batchName: return .text(ToolGuide.detail(ToolGuide.batch))
+            default: break
             }
             guard let t = byName[name] else { return .failure(unknownToolMessage(name)) }
             return .text(ToolGuide.detail(t))

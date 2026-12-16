@@ -43,7 +43,7 @@ struct FileChips: View {
                         Label(ComputerPath.lastComponent(p), systemImage: Self.icon(p))
                             .font(.footnote.weight(.medium)).lineLimit(1)
                             .padding(.horizontal, 10).frame(height: 30)
-                            .background(Capsule().fill(Color.white.opacity(0.08)))
+                            .background(Capsule().fill(QI.control))
                     }
                     .buttonStyle(.plain).foregroundStyle(JC.accent)
                 }
@@ -90,10 +90,21 @@ struct FilePreviewView: View {
     @Environment(AppModel.self) private var model
     @Environment(Computer.self) private var computer: Computer?
     @Environment(\.dismiss) private var dismiss
-    let sessionID: SessionID
-    let path: String
+    /// A file as it is on the computer now, or the copy of a page the computer keeps.
+    private enum Source { case file(SessionID, String), page(SavedPage) }
+    private let source: Source
     @State private var prepared: PreparedPreview?
     @State private var problem: String?
+
+    init(sessionID: SessionID, path: String) { source = .file(sessionID, path) }
+    init(page: SavedPage) { source = .page(page) }
+
+    private var title: String {
+        switch source {
+        case .file(_, let path): ComputerPath.lastComponent(path)
+        case .page(let page): page.title
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -105,7 +116,7 @@ struct FilePreviewView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(JC.bg)
-            .navigationTitle(ComputerPath.lastComponent(path))
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
@@ -160,12 +171,29 @@ struct FilePreviewView: View {
         try? FileManager.default.removeItem(at: dir)
     }
 
+    /// The `FilePreview` JSON. A page opened before comes from this iPhone.
+    private func fetch(_ computer: Computer) async throws -> String? {
+        switch source {
+        case .file(let sessionID, let path):
+            return try await computer.store.request(.readFile(sessionID: sessionID, path: path), timeout: .seconds(30))
+        case .page(let page):
+            let cache = computer.pageCache
+            if let kept = await Task.detached(operation: { cache.content(page) }).value { return kept }
+            guard computer.isReachable else {
+                throw ClientStore.RequestError(message: "\(computer.name) is out of reach, and this page hasn't been opened on this iPhone yet.")
+            }
+            let json = try await computer.store.request(.readPage(id: page.id), timeout: .seconds(60))
+            if let json, !computer.isDemo { await Task.detached { cache.save(json, for: page) }.value }
+            return json
+        }
+    }
+
     /// Fetches, then decodes the reply, the base64 payload and the image, and writes the share file, all
     /// off the main actor. Nothing in `body` decodes or touches the disk.
     private func load() async {
-        guard let store = computer?.store else { problem = "Not connected to your computer."; return }
+        guard let computer else { problem = "Not connected to your computer."; return }
         do {
-            guard let json = try await store.request(.readFile(sessionID: sessionID, path: path), timeout: .seconds(30)) else {
+            guard let json = try await fetch(computer) else {
                 problem = "The computer sent an empty reply."
                 return
             }

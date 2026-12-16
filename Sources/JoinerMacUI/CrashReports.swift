@@ -239,7 +239,7 @@ struct CrashReportSheet: View {
                 Button("Close") { monitor.isPresented = false }
                     .buttonStyle(RectButtonStyle(kind: .plain))
                     .keyboardShortcut(.cancelAction)
-                Button("Save Report…") { monitor.save() }
+                Button("Save report…") { monitor.save() }
                     .buttonStyle(RectButtonStyle(kind: .primary))
                     .keyboardShortcut(.defaultAction)
             }

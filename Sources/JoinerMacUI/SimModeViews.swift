@@ -95,12 +95,9 @@ struct SimModeChip: View {
 }
 
 /// What the Devices header says about simslim: missing (with the install command), or the memory the
-/// devices use against the budget, plus the project's simulator setting.
+/// devices use against the budget.
 struct SimSlimHeader: View {
     @Environment(AppModel.self) private var model
-    let project: Project
-    @State private var showSettings = false
-    @State private var showDisk = false
     @State private var copied = false
 
     var body: some View {
@@ -122,13 +119,7 @@ struct SimSlimHeader: View {
                 .help(SimModeText.installCommand)
             }
         } else if s?.simslimInstalled == true {
-            // Labels when they fit, icons with tooltips when not, and the buttons under the memory line
-            // in the narrowest panel. Nothing wraps or runs off the edge.
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) { memory(s); Spacer(minLength: 6); buttons(titled: true) }
-                HStack(spacing: 6) { memory(s); Spacer(minLength: 6); buttons(titled: false) }
-                VStack(alignment: .leading, spacing: 4) { memory(s); HStack(spacing: 6) { buttons(titled: false) } }
-            }
+            memory(s)
         }
     }
 
@@ -141,16 +132,25 @@ struct SimSlimHeader: View {
         }
     }
 
-    @ViewBuilder private func buttons(titled: Bool) -> some View {
-        headerButton("Reclaim space", symbol: "externaldrive", titled: titled,
+}
+
+/// Reclaim space and the project's simulator setting, in the Devices header with the other tools.
+struct SimToolButtons: View {
+    let project: Project
+    let titled: Bool
+    @State private var showSettings = false
+    @State private var showDisk = false
+
+    var body: some View {
+        headerButton("Reclaim space", symbol: "externaldrive",
                      help: "Reclaim space: clear caches, logs and temporary files on shut-down simulators") { showDisk.toggle() }
             .popover(isPresented: $showDisk, arrowEdge: .bottom) { SimDiskView() }
-        headerButton("Simulators", symbol: "slider.horizontal.3", titled: titled,
+        headerButton("Simulators", symbol: "slider.horizontal.3",
                      help: "Simulators: slim or stock for \(project.name)") { showSettings.toggle() }
             .popover(isPresented: $showSettings, arrowEdge: .bottom) { SimProjectSettingsView(project: project) }
     }
 
-    private func headerButton(_ title: String, symbol: String, titled: Bool, help: String,
+    private func headerButton(_ title: String, symbol: String, help: String,
                               action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Group {

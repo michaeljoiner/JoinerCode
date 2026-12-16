@@ -1,6 +1,7 @@
 package com.joinercode.android
 
 import com.joinercode.android.feed.FeedItem
+import com.joinercode.android.feed.ReaderVisibility
 import com.joinercode.android.feed.ReadableAttachments
 import com.joinercode.android.protocol.ReadableImage
 import com.joinercode.android.protocol.ReadableToolCall
@@ -78,7 +79,7 @@ class AttachmentsTest {
         val image = ReadableImage("i1", "image/png", 10, 20)
         val owner = ReadableTurn("o", "owner", "look /Users/me/Desktop/a.png")
         val picked = ReadableTurn("t", "tool", "Read a.png", tool = "Read", images = listOf(image), call = ReadableToolCall(path = "/Users/me/Desktop/a.png"))
-        val items = FeedItem.build(listOf(owner, picked), isSubagent = false, detailed = true)
+        val items = FeedItem.build(listOf(owner, picked), isSubagent = false, visibility = ReaderVisibility.SHOW_ALL)
         assertNull((items[1] as FeedItem.Tools).turns.single().images)
     }
 

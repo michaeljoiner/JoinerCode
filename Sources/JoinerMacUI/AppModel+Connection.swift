@@ -21,6 +21,9 @@ struct CommandReply: Sendable {
 extension AppModel {
     static let notConnectedText = "JoinerCode's daemon is not running, so that wasn't sent. Try again once it reconnects."
 
+    /// The daemon's welcome lists this feature (`DaemonFeature`). False from older daemons and while down.
+    func has(_ feature: String) -> Bool { store.daemonFeatures.contains(feature) }
+
     /// Whether commands can go out now. Views disable their actions when this is false.
     var canSend: Bool { isDemo || store.connected }
 
@@ -69,6 +72,7 @@ extension AppModel {
     func observeConnection() {
         withObservationTracking {
             _ = store.connected
+            _ = store.daemonFeatures
         } onChange: { [weak self] in
             Task { @MainActor in self?.connectionStateChanged(); self?.observeConnection() }
         }
@@ -77,6 +81,7 @@ extension AppModel {
 
     private func connectionStateChanged() {
         if store.connected {
+            fetchTournamentsIfAdvertised()
             everConnected = true
             supervisor?.cancel()
             supervisor = nil
@@ -84,6 +89,7 @@ extension AppModel {
             if showDisconnected { showDisconnected = false }
             return
         }
+        fetchedTournaments = false
         guard supervisor == nil else { return }
         if connection.isConnected { connection = .reconnecting(since: .now) }
         guard !isDemo else { return }
@@ -113,6 +119,60 @@ extension AppModel {
             }
             try? await Task.sleep(for: delay)
             delay = min(delay * 2, .seconds(60))
+        }
+    }
+}
+
+// MARK: Tournaments
+
+extension AppModel {
+    /// Runs for a project, newest first: pushed updates over the fetched list, by `runID`.
+    func tournaments(in projectID: ProjectID) -> [TournamentRunSummary] {
+        var out = store.tournaments
+        let seen = Set(out.compactMap(\.runID))
+        out += listedTournaments.filter { $0.runID.map { !seen.contains($0) } ?? true }
+        return out.filter { $0.projectID == projectID }
+    }
+
+    /// One fetch per connection that advertises `tournamentsV2`; pushes keep it current after that.
+    func fetchTournamentsIfAdvertised() {
+        guard has(DaemonFeature.tournamentsV2), !fetchedTournaments else { return }
+        fetchedTournaments = true
+        Task {
+            do {
+                listedTournaments = try await store.request(.listTournaments, as: [TournamentRunSummary].self, timeout: .seconds(15))
+            } catch {
+                fetchedTournaments = false
+            }
+        }
+    }
+
+    /// Starts a Best-of-N run. The reply comes when the run ends; the Board follows it through pushes.
+    func startTournament(_ request: TournamentRequest) -> Bool {
+        guard has(DaemonFeature.chatDriversV2), canSend else { showError(Self.notConnectedText); return false }
+        tournamentNote = "Tournament started with \(request.slots.count) contenders."
+        Task {
+            let reply = await perform(.startTournament(request), timeout: .seconds(3 * 3600))
+            if reply != nil { tournamentNote = "Tournament finished." }
+        }
+        return true
+    }
+
+    func mergeTournamentWinner(_ run: TournamentRunSummary, candidate: TournamentCandidateSummary) {
+        guard let runID = run.runID, mergingRunID == nil else { return }
+        mergingRunID = runID
+        Task {
+            defer { mergingRunID = nil }
+            do {
+                let r = try await store.request(.mergeTournamentWinner(runID: runID, candidateID: candidate.id),
+                                                as: TournamentMergeResult.self, timeout: .seconds(120))
+                let name = r.branch ?? candidate.branch
+                tournamentNote = r.merged
+                    ? (r.note ?? "Merged \(name) into the project.")
+                    : "Not merged. " + (r.note ?? "The daemon gave no reason.")
+            } catch {
+                tournamentNote = "Not merged. \(error.localizedDescription)"
+            }
         }
     }
 }

@@ -263,7 +263,7 @@ enum CodexPatch {
 extension Daemon {
     /// Codex keeps each conversation in `<home>/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl`.
     /// Newest days are searched first.
-    static func codexRolloutPath(home: String?, conversationID: String) -> String? {
+    public static func codexRolloutPath(home: String?, conversationID: String) -> String? {
         let safe = conversationID.filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
         guard !safe.isEmpty, safe == conversationID else { return nil }
         let base = NSString(string: home ?? "~/.codex").expandingTildeInPath + "/sessions"

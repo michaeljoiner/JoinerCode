@@ -57,6 +57,25 @@ struct VerifyJob: Sendable {
     var codexConfigDir: String?
     /// The project's test command, trimmed; nil when none is set.
     var testCommand: String?
+    /// The project's quick check (a type check), run before the test command and the model. Nil: none.
+    var fastCheckCommand: String? = nil
+}
+
+/// The optional fast check of a project: `.joiner/verify.json` in the project root, `{"fastCheck": "swift build --target App"}`.
+/// It needs no wire change, so it lives beside the other project-local settings (`.joiner/worktree.json`).
+/// A project without the file just uses `verifyCommand` as the only gate.
+enum FastCheckConfig {
+    static func command(root: String) -> String? {
+        guard let data = FileManager.default.contents(atPath: root + "/.joiner/verify.json"),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        return parse(obj["fastCheck"])
+    }
+
+    static func parse(_ raw: Any?) -> String? {
+        guard let text = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty, text.count <= 500, !text.contains("\0") else { return nil }
+        return text
+    }
 }
 
 typealias VerifierRunner = @Sendable (VerifyJob) async -> VerifierRun
@@ -242,7 +261,8 @@ extension Daemon {
         let job = VerifyJob(task: t, worker: s.id, workerTitle: s.title, workerHarness: s.harnessID, cwd: workRoot(s),
                             base: s.worktree?.baseRef, setting: project?.verification,
                             claudeConfigDir: configDir("claude"), codexConfigDir: configDir("codex"),
-                            testCommand: command.flatMap { $0.isEmpty ? nil : $0 })
+                            testCommand: command.flatMap { $0.isEmpty ? nil : $0 },
+                            fastCheckCommand: project.flatMap { FastCheckConfig.command(root: $0.rootPath) })
         coord.verifier.waiting.append(job)
         pumpVerifiers()
         return t
@@ -341,6 +361,26 @@ extension Daemon {
     static func verify(_ job: VerifyJob, workspace: WorkspaceService, governor: ResourceGovernor, slot: BuildSlot,
                        model: @Sendable (VerifyJob, String, TestCommandRun?) async -> VerifierRun) async -> VerifierRun {
         let diff = await collectDiff(workspace: workspace, cwd: job.cwd, base: job.base)
+        // Fast-fail: broken work never costs a test run or a model call.
+        let quick = FastFail.problems(inDiff: diff).filter { $0 != "The diff is empty." }
+        if !quick.isEmpty {
+            return VerifierRun(outcome: .verdict(VerifierVerdict(pass: false, problems: quick, note: "Failed the fast checks before tests ran.")),
+                               label: "Fast checks")
+        }
+        // The quick check next, before the longer test command and before any model is woken.
+        if let fast = job.fastCheckCommand {
+            switch await runTestCommand(fast, job: job, slot: slot) {
+            case .failure(let why): return VerifierRun(outcome: .failed(why.message), label: "Fast check")
+            case .success(let run):
+                if !run.passed {
+                    let how = run.timedOut ? "timed out" : "failed with exit code \(run.exitCode)"
+                    let tail = String(run.output.trimmingCharacters(in: .whitespacesAndNewlines).suffix(1500))
+                    return VerifierRun(outcome: .verdict(VerifierVerdict(
+                        pass: false, problems: ["The fast check \(fast) \(how)." + (tail.isEmpty ? "" : " End of its output:\n" + tail)],
+                        note: "Failed the project's fast check; no tests ran and no model was asked.")), label: "Fast check")
+                }
+            }
+        }
         var tests: TestCommandRun?
         if let command = job.testCommand {
             switch await runTestCommand(command, job: job, slot: slot) {
@@ -466,5 +506,79 @@ extension Daemon {
         if let verdict = parseVerdict(text) { return VerifierRun(outcome: .verdict(verdict), label: label) }
         let stderr = r.stderrText.trimmingCharacters(in: .whitespacesAndNewlines)
         return failed(stderr.isEmpty ? "It gave no verdict." : "It gave no verdict: " + String(stderr.suffix(200)))
+    }
+}
+
+// MARK: Fast-fail pre-checks
+
+/// Cheap checks that run before any test command or model gets involved. They read the diff text only
+/// (no process, no build slot), so a broken candidate never costs a build or a judge call.
+enum FastFail {
+    /// Problems found in a unified diff. Empty means it passed the fast checks.
+    static func problems(inDiff diff: String) -> [String] {
+        var problems: [String] = []
+        if diff.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return ["The diff is empty."]
+        }
+        var file = ""
+        var markers = 0
+        var firstMarker: String?
+        for line in diff.split(separator: "\n", omittingEmptySubsequences: false) {
+            if line.hasPrefix("+++ b/") { file = String(line.dropFirst(6)); continue }
+            guard line.hasPrefix("+"), !line.hasPrefix("+++") else { continue }
+            let added = line.dropFirst()
+            if added.hasPrefix("<<<<<<< ") || added == "=======" || added.hasPrefix(">>>>>>> ") {
+                if added == "=======" { continue }   // alone it is also a Markdown rule; the other two mark a conflict
+                markers += 1
+                if firstMarker == nil { firstMarker = file }
+            }
+        }
+        if markers > 0 {
+            problems.append("Leftover merge conflict markers\(firstMarker.map { " in \($0)" } ?? "").")
+        }
+        return problems
+    }
+}
+
+// MARK: Blind judge
+
+/// The blind second-model judge for a tournament: candidates are labelled A, B, C so the judge never
+/// sees a harness or model name.
+enum BlindJudge {
+    static func label(_ index: Int) -> String {
+        let letters = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+        return index < letters.count ? String(letters[index]) : "C\(index)"
+    }
+
+    static func prompt(task: String, diffs: [(label: String, diff: String)]) -> String {
+        var parts = ["""
+        You are judging several solutions to the same task. Each one already builds and passes its tests. \
+        Score each from 0 to 100 for correctness, completeness, fit with the codebase and how small and \
+        clean the change is. You cannot run commands or change files.
+
+        Task:
+        \(task)
+        """]
+        for d in diffs {
+            parts.append("Solution \(d.label):\n\(d.diff.isEmpty ? "(empty)" : String(d.diff.prefix(Daemon.verifierDiffLimit)))")
+        }
+        parts.append("""
+        Answer with one JSON object and nothing else: {"scores": {"A": {"score": 80, "notes": "one short sentence"}}}, \
+        with one entry per solution label.
+        """)
+        return parts.joined(separator: "\n\n")
+    }
+
+    /// label to score and notes. Tolerates prose around the JSON; ignores entries without a number.
+    static func parse(_ text: String) -> [String: (score: Double, notes: String)] {
+        guard let open = text.firstIndex(of: "{"), let close = text.lastIndex(of: "}"), open < close,
+              let obj = try? JSONSerialization.jsonObject(with: Data(text[open...close].utf8)) as? [String: Any],
+              let scores = obj["scores"] as? [String: Any] else { return [:] }
+        var out: [String: (Double, String)] = [:]
+        for (label, v) in scores {
+            guard let d = v as? [String: Any], let s = (d["score"] as? NSNumber)?.doubleValue else { continue }
+            out[label] = (min(100, max(0, s)), (d["notes"] as? String) ?? "")
+        }
+        return out
     }
 }

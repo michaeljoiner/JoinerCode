@@ -2,32 +2,41 @@ import SwiftUI
 import AppKit
 import JoinerProtocol
 
-/// Settings window: the app's own look (window glass from the Glass slider, the sidebar's lighter
-/// tone, cards instead of grouped forms), so it reads as part of JoinerCode and follows the slider live.
+/// Settings window: the app's own look (the window's black at the Glass slider's opacity, cards
+/// instead of grouped forms), so it reads as part of JoinerCode and follows the slider live.
 struct SettingsView: View {
+    /// Five tabs (design 5.3.8). Every card the seven old tabs held has a row on one of these.
     enum Page: String, CaseIterable, Identifiable {
-        case general, accounts, devices, harnesses, resources, notifications, appStore
+        case general, accounts, agents, devices, advanced
         var id: String { rawValue }
         var title: String {
             switch self {
             case .general: "General"
             case .accounts: "Accounts"
+            case .agents: "Agents"
             case .devices: "Devices"
-            case .harnesses: "Harnesses"
-            case .resources: "Resources"
-            case .notifications: "Notifications"
-            case .appStore: "App Store Connect"
+            case .advanced: "Advanced"
             }
         }
         var symbol: String {
             switch self {
             case .general: "gearshape"
             case .accounts: "person.2"
+            case .agents: "square.stack.3d.up"
             case .devices: "iphone"
-            case .harnesses: "terminal"
-            case .resources: "gauge.with.dots.needle.67percent"
-            case .notifications: "bell"
-            case .appStore: "bag"
+            case .advanced: "slider.horizontal.3"
+            }
+        }
+
+        /// The tab for a saved or linked id, old ids included: Harnesses moved to Agents; Resources and
+        /// App Store Connect to Advanced; Notifications to General, which has its switch. Anything else
+        /// opens General.
+        static func resolve(_ id: String) -> Page {
+            if let p = Page(rawValue: id) { return p }
+            switch id {
+            case "harnesses": return .agents
+            case "resources", "appStore": return .advanced
+            default: return .general
             }
         }
     }
@@ -37,7 +46,7 @@ struct SettingsView: View {
 
     var body: some View {
         // Demo screenshots of the add-account sheet show Accounts without changing the saved page.
-        let current = CommandLine.arguments.contains("--demo-screen=add-account") ? .accounts : Page(rawValue: page) ?? .general
+        let current = CommandLine.arguments.contains("--demo-screen=add-account") ? .accounts : Page.resolve(page)
         let f = UIScale.shared.factor
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 2) {
@@ -65,17 +74,16 @@ struct SettingsView: View {
             }
             .padding(EdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10))
             .frame(width: 204 * f)
-            .background(JC.Fill.card)
+            // The window's black, like the main window's sidebar, with a hairline at its edge.
+            .overlay(alignment: .trailing) { Rectangle().fill(QI.separator).frame(width: QI.Metric.hairline) }
 
             Group {
                 switch current {
                 case .general: GeneralSettings()
                 case .accounts: AccountsSettings()
+                case .agents: HarnessSettings()
                 case .devices: DevicesSettings()
-                case .harnesses: HarnessSettings()
-                case .resources: ResourceSettings()
-                case .notifications: NotificationSettings()
-                case .appStore: AppStoreConnectSettings()
+                case .advanced: AdvancedSettings()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -296,9 +304,9 @@ struct SettingsIconButton: View {
 
 struct GeneralSettings: View {
     @AppStorage(GlassSettings.key) private var intensity = GlassSettings.defaultValue
-    @AppStorage("showChangesView") private var showChangesView = false
-    @AppStorage("autoRestartForUpdates") private var autoRestart = false
     @AppStorage(LoginItems.defaultsKey) private var startAtLogin = true
+    @AppStorage("notifyAttention") private var notifyAttention = true
+    @AppStorage("notifyDone") private var notifyDone = true
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -308,7 +316,7 @@ struct GeneralSettings: View {
                     .onChange(of: startAtLogin) { _, on in Task.detached { LoginItems.apply(enabled: on) } }
             }
 
-            SettingsCard("Window", footer: "Solid is an opaque dark window. Toward Clear, what's behind the window shows through, blurred and darkened. Text size applies to the whole app and the terminals.") {
+            SettingsCard("Window", footer: "Solid is pure black. Toward Clear, what's behind the window shows through the whole window evenly, blurred and darkened. Text size applies to the whole app and the terminals.") {
                 SettingsRow(title: "Glass") {
                     HStack(spacing: 10) {
                         Text("Solid").font(JC.ui(JC.Size.label)).foregroundStyle(JC.secondary)
@@ -324,18 +332,30 @@ struct GeneralSettings: View {
                             .font(JC.mono(JC.Size.bodySmall)).monospacedDigit().frame(minWidth: JC.z(48))
                         SettingsIconButton(symbol: "plus", help: "Larger (⌘+)") { model.zoom(.in) }
                             .disabled(!UIScale.shared.canZoomIn)
-                        Button("Actual Size") { model.zoom(.reset) }.settingsButton().disabled(UIScale.shared.isActualSize)
+                        Button("Actual size") { model.zoom(.reset) }.settingsButton().disabled(UIScale.shared.isActualSize)
                     }
                 }
             }
 
             TerminalStyleSettingsCard()
 
-            SettingsCard("Agents", footer: "Type in the terminal. Paste or drop a picture on it to attach it: Claude Code shows it as [Image #1]. Show changes adds a Changes view with a read-only diff. When Claude Code or another harness updates itself, running agents keep the old version until restarted; with Restart idle agents after updates on, each one restarts the next time it's idle and picks its conversation back up. Agents that are working or waiting on you are never interrupted.") {
-                SettingsToggle(title: "Show changes", isOn: $showChangesView)
-                SettingsToggle(title: "Restart idle agents after updates", isOn: $autoRestart)
-                    .onChange(of: autoRestart) { _, on in if on { model.autoRestartForUpdatesIfNeeded() } }
+            SettingsCard("Notifications", footer: "Notifies you when an agent needs you or finishes while JoinerCode is in the background. Advanced has the details. The Dock badge always shows how many agents need you.") {
+                SettingsToggle(title: "Notifications", isOn: Binding(
+                    get: { notifyAttention || notifyDone },
+                    set: { notifyAttention = $0; notifyDone = $0 }))
             }
+
+            SoundSettingsCard()
+        }
+    }
+}
+
+/// Mute all sound, with the tap's status. In General.
+struct SoundSettingsCard: View {
+    var body: some View {
+        SettingsCard("Sound", footer: "Mutes JoinerCode's own sounds and the audio of every simulator, emulator, agent tool and browser it runs. Also in the Control menu (⌥⌘M), the menu bar and the Devices panel. macOS asks once for System Audio Recording permission, which muting other processes needs.") {
+            SettingsToggle(title: "Mute all sound", isOn: Binding(get: { SoundMute.shared.isMuted }, set: { SoundMute.shared.setMuted($0) }))
+            MuteStatusNote()
         }
     }
 }
@@ -490,7 +510,7 @@ private struct AddAccountSheet: View {
         }
         .padding(20)
         .frame(width: 460 * f)
-        .background(Color(hex: "#16161b"))
+        .background(QI.sidebar)
         .preferredColorScheme(.dark)
         .onAppear { if choice == nil { choice = allowed.first } }
     }
@@ -683,8 +703,11 @@ private struct AccountRow: View {
     }
 }
 
+/// Settings > Agents: where new agents start, the harnesses with their versions, updates and launch
+/// defaults, and the cards about what agents can reach.
 struct HarnessSettings: View {
     @Environment(AppModel.self) private var model
+    @AppStorage("autoRestartForUpdates") private var autoRestart = false
     @State private var expanded: HarnessID?
     @State private var notes: [HarnessID: HarnessReleaseNotes] = [:]
     @State private var notesError: [HarnessID: String] = [:]
@@ -692,9 +715,9 @@ struct HarnessSettings: View {
     @State private var updateError: [HarnessID: String] = [:]
 
     var body: some View {
-        SettingsPage(title: "Harnesses") {
-            XcodeToolsCard()
-            SettingsCard("Updates", footer: "With Auto-update on, a harness updates itself when a new version is out and none of its agents is working. If one is, the update waits and runs when they finish. Agents on the old version then restart onto the new one once they are idle.") {
+        SettingsPage(title: "Agents") {
+            if model.has(DaemonFeature.chatFirst) { StartInCard() }
+            SettingsCard("Updates", footer: "With Auto-update on, a harness updates itself when a new version is out and none of its agents is working. If one is, the update waits and runs when they finish. Running agents keep the old version until they restart; with Restart idle agents after updates on, each one restarts the next time it's idle and picks its conversation back up. Agents that are working or waiting on you are never interrupted.") {
                 SettingsRow(title: "Check for updates",
                             subtitle: model.store.harnesses.compactMap(\.lastCheckedAt).max().map {
                                 let age = $0.compactAge
@@ -702,11 +725,13 @@ struct HarnessSettings: View {
                             }) {
                     Button("Check now") { model.send(.checkHarnessUpdates) }.settingsButton()
                 }
+                SettingsToggle(title: "Restart idle agents after updates", isOn: $autoRestart)
+                    .onChange(of: autoRestart) { _, on in if on { model.autoRestartForUpdatesIfNeeded() } }
             }
             if let error = model.store.lastError {
                 Text(error).font(JC.ui(JC.Size.label)).foregroundStyle(JC.redText)
             }
-            SettingsCard("Installed") {
+            SettingsCard("Installed", footer: "Defaults sets the model, effort and compaction new agents and coordinators of a harness start with. A project can override them from its menu in the sidebar.") {
                 ForEach(model.store.harnesses.filter { $0.id != "generic" }) { h in
                     VStack(alignment: .leading, spacing: 8) {
                         row(h)
@@ -714,6 +739,7 @@ struct HarnessSettings: View {
                     }
                 }
             }
+            XcodeToolsCard()
             AgentCapabilitiesCard()
             if model.store.harnesses.contains(where: { $0.id == "agy" && $0.installed }) {
                 AgyPluginCard(cliPath: model.joinerCLIPath)
@@ -846,7 +872,7 @@ struct HarnessSettings: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: JC.Radius.row, style: .continuous).fill(Color.white.opacity(0.04)))
+        .background(RoundedRectangle(cornerRadius: JC.Radius.row, style: .continuous).fill(JC.Fill.inset))
     }
 
     private func versionText(_ h: HarnessInfo) -> String {
@@ -854,6 +880,80 @@ struct HarnessSettings: View {
         let installed = h.installedVersion.map { "Installed \($0)" } ?? "Installed"
         if let latest = h.latestVersion { return installed + (h.updateAvailable ? " · latest \(latest)" : " · up to date") }
         return installed
+    }
+}
+
+/// The "Start in" choice of design 3.4: one master switch over `HarnessLaunchDefaults.startIn` for every
+/// harness with a chat driver, and a picker per harness under it.
+enum StartInSetting {
+    /// Harnesses the switch covers: installed, with a chat driver.
+    static func covered(_ harnesses: [HarnessInfo]) -> [HarnessInfo] {
+        harnesses.filter { $0.installed && $0.chatDriver != nil }
+    }
+
+    /// The master switch reads on when every covered harness is set to the terminal.
+    static func allTerminal(_ harnesses: [HarnessInfo]) -> Bool {
+        let list = covered(harnesses)
+        return !list.isEmpty && list.allSatisfy { $0.launchDefaults?.startIn == HarnessLaunchDefaults.startInTerminal }
+    }
+
+    /// Where the harness starts now: its own choice, else the daemon's answer.
+    static func startsInChat(_ h: HarnessInfo) -> Bool {
+        if let s = h.launchDefaults?.startIn { return s == HarnessLaunchDefaults.startInChat }
+        return h.startsInChat ?? true
+    }
+
+    /// The harness's defaults with `startIn` set (nil clears it), or nil when nothing is left to store.
+    static func defaults(_ h: HarnessInfo, startIn: String?) -> HarnessLaunchDefaults? {
+        var d = h.launchDefaults ?? HarnessLaunchDefaults()
+        d.startIn = startIn
+        return d.isEmpty ? nil : d
+    }
+}
+
+/// Settings > Agents: "Start new agents in the terminal", with a Chat or Terminal choice per harness.
+private struct StartInCard: View {
+    @Environment(AppModel.self) private var model
+    @State private var perHarness = false
+
+    var body: some View {
+        let list = StartInSetting.covered(model.store.harnesses)
+        SettingsCard("New agents", footer: "New agents open in the Reader, where you can answer questions and approvals in place. With this on, they start in a terminal instead. Either way, the agent's menu has Open in Terminal and Back to chat, and the launcher can choose for one agent. Coordinators start in the terminal.") {
+            SettingsToggle(title: "Start new agents in the terminal", isOn: Binding(
+                get: { StartInSetting.allTerminal(model.store.harnesses) },
+                set: { on in
+                    for h in list {
+                        set(h, on ? HarnessLaunchDefaults.startInTerminal : nil)
+                    }
+                }))
+            if !list.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    Button { withAnimation(.snappy(duration: 0.2)) { perHarness.toggle() } } label: {
+                        HStack(spacing: 5) {
+                            DisclosureChevron(open: perHarness)
+                            Text("Per harness").font(JC.ui(JC.Size.label))
+                        }
+                        .foregroundStyle(JC.secondary).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    if perHarness {
+                        ForEach(list) { h in
+                            SettingsRow(title: h.displayName) {
+                                JCSegmented(items: [JCSegment(value: true, title: "Chat"), JCSegment(value: false, title: "Terminal")],
+                                            selection: StartInSetting.startsInChat(h)) {
+                                    set(h, $0 ? HarnessLaunchDefaults.startInChat : HarnessLaunchDefaults.startInTerminal)
+                                }
+                                .accessibilityLabel("\(h.displayName) starts in")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func set(_ h: HarnessInfo, _ startIn: String?) {
+        model.send(.setHarnessLaunchDefaults(id: h.id, defaults: StartInSetting.defaults(h, startIn: startIn)))
     }
 }
 
@@ -902,14 +1002,33 @@ private struct AgyPluginCard: View {
     }
 }
 
-struct ResourceSettings: View {
+/// Settings > Advanced: resources and admission, build Macs, App Store Connect, notification detail
+/// and the Changes view switch.
+struct AdvancedSettings: View {
+    @AppStorage("showChangesView") private var showChangesView = true
+
+    var body: some View {
+        SettingsPage(title: "Advanced") {
+            ResourceCards()
+            BuildMacsCard()
+            AppStoreConnectCards()
+            NotificationDetailCard()
+            SettingsCard("Agent view", footer: "Adds Changes next to the Reader or the terminal: a read-only diff of what the agent changed.") {
+                SettingsToggle(title: "Show the Changes view", isOn: $showChangesView)
+            }
+        }
+    }
+}
+
+/// Live resources and the admission policy. In Advanced.
+struct ResourceCards: View {
     @Environment(AppModel.self) private var model
     @State private var draft = AdmissionPolicy.default
     @State private var loaded = false
 
     var body: some View {
-        SettingsPage(title: "Resources") {
-            SettingsCard("Live") {
+        VStack(alignment: .leading, spacing: 24) {
+            SettingsCard("Resources") {
                 if let s = model.store.system {
                     meter("Memory", value: Double(s.memoryUsedBytes) / Double(max(1, s.memoryTotalBytes)),
                           text: "\(formattedGB(s.memoryUsedBytes)) of \(formattedGB(s.memoryTotalBytes))")
@@ -922,7 +1041,7 @@ struct ResourceSettings: View {
                     Text("Waiting for the daemon").font(JC.ui(JC.Size.body)).foregroundStyle(JC.secondary)
                 }
             }
-            SettingsCard("Policy") {
+            SettingsCard("Admission") {
                 stepper("Booted devices (iOS + Android)", "\(draft.maxBootedDevices)", value: $draft.maxBootedDevices, in: 0...6)
                 SettingsRow(title: "Heavy jobs", subtitle: draft.heavyJobMode == .strict
                             ? "One build, test run or encode at a time, across all agents."
@@ -946,7 +1065,6 @@ struct ResourceSettings: View {
                         value: Binding(get: { Int(draft.minFreeDiskBytes / 1_000_000_000) },
                                        set: { draft.minFreeDiskBytes = UInt64($0) * 1_000_000_000 }), in: 5...200, step: 5)
             }
-            BuildMacsCard()
         }
         .onAppear { draft = model.store.policy; loaded = true }
         .onChange(of: draft) { _, new in if loaded && new != model.store.policy { model.send(.setAdmissionPolicy(new)) } }
@@ -980,23 +1098,18 @@ struct ResourceSettings: View {
     }
 }
 
-struct NotificationSettings: View {
+/// Which notifications JoinerCode sends. In Advanced; General has the one switch.
+struct NotificationDetailCard: View {
     @AppStorage("notifyAttention") private var attention = true
     @AppStorage("notifyDone") private var done = true
     @AppStorage("notifySound") private var sound = true
 
     var body: some View {
-        SettingsPage(title: "Notifications") {
-            SettingsCard("When the app is in the background",
-                         footer: "Permission notifications carry Allow and Deny. Questions carry up to three answer buttons and a reply field. The Dock badge always shows how many agents need you.") {
-                SettingsToggle(title: "An agent needs you", subtitle: "Permissions and questions", isOn: $attention)
-                SettingsToggle(title: "An agent finishes", isOn: $done)
-                SettingsToggle(title: "Play a sound", isOn: $sound)
-            }
-            SettingsCard("Sound", footer: "Mutes JoinerCode's own sounds and the audio of every simulator, emulator, agent tool and browser it runs. Also in the Control menu (⌥⌘M), the menu bar and the Devices panel. macOS asks once for System Audio Recording permission, which muting other processes needs.") {
-                SettingsToggle(title: "Mute all sound", isOn: Binding(get: { SoundMute.shared.isMuted }, set: { SoundMute.shared.setMuted($0) }))
-                MuteStatusNote()
-            }
+        SettingsCard("Notifications",
+                     footer: "Sent while the app is in the background. Permission notifications carry Allow and Deny. Questions carry up to three answer buttons and a reply field.") {
+            SettingsToggle(title: "An agent needs you", subtitle: "Permissions and questions", isOn: $attention)
+            SettingsToggle(title: "An agent finishes", isOn: $done)
+            SettingsToggle(title: "Play a sound", isOn: $sound)
         }
     }
 }

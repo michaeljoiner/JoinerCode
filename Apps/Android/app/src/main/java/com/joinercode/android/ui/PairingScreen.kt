@@ -113,7 +113,7 @@ fun PairingScreen(model: AppModel, adding: Boolean = false) {
                 TextButton({ showPaste = true }) { Text("Paste pairing code", color = c.accent, fontSize = 16.sp) }
                 if (!model.hasVpn()) {
                     Text("Tailscale isn't connected on this phone, so the computer can't be reached yet.",
-                        Modifier.padding(top = 20.dp), color = c.amber, fontSize = 14.sp, textAlign = TextAlign.Center)
+                        Modifier.padding(top = 20.dp), color = c.text, fontSize = 14.sp, textAlign = TextAlign.Center)
                     TextButton({ openTailscale(context) }) { Text("Get Tailscale", color = c.accent, fontSize = 16.sp) }
                 }
                 Text("This phone reaches your computers over Tailscale. Install the Tailscale app here and sign in with the same account as the computer first.",

@@ -45,6 +45,11 @@ struct SessionStatusState {
     var hasWorked = false
     /// A fresh prompt is up (SessionStart hook or OSC idle) but nothing has run yet.
     var ready = false
+    /// Status read off the screen (ScreenStatus.swift): the last state applied, the last read, and
+    /// whether a read after output pauses is due.
+    var screenStatus: ProgramStatus.State?
+    var screenStatusReadAt = Date.distantPast
+    var screenStatusScheduled = false
     var compaction = CompactionTracker()
     var lastActivityAt = Date()
     var lastGap: TimeInterval = 0
@@ -375,6 +380,9 @@ extension Daemon {
         case "Stop", "StopFailure", "SessionEnd":
             status.sessions[sid, default: SessionStatusState()].hasWorked = true
             status.sessions[sid, default: SessionStatusState()].tools.reset()
+            if event == "Stop", let s = sessions[sid], !s.isCoordinator, s.projectID != Project.generalID {
+                captureCheckpoint(for: s)
+            }
         default: break
         }
         var o = outcome
@@ -383,6 +391,24 @@ extension Daemon {
             o.newState = nil
         }
         return o
+    }
+
+    /// Saves the files as they are after a turn. The turn number continues from the highest checkpoint the
+    /// session already has (looked up once per daemon run), so a restart never overwrites earlier refs.
+    func captureCheckpoint(for s: Session) {
+        guard !s.isCoordinator, s.projectID != Project.generalID else { return }
+        let sid = s.id, cwd = s.cwd, ws = workspace
+        let known = checkpointTurns[sid]
+        Task.detached(priority: .utility) { [weak self] in
+            let base: Int
+            if let known { base = known } else { base = await ws.highestCheckpointTurn(cwd: cwd, sessionID: sid) }
+            guard let self else { return }
+            self.queue.async {
+                let next = max(self.checkpointTurns[sid] ?? 0, base) + 1
+                self.checkpointTurns[sid] = next
+                Task.detached(priority: .utility) { await ws.captureTurnCheckpoint(cwd: cwd, sessionID: sid, turn: next) }
+            }
+        }
     }
 
     /// Main-agent events that start or end a turn: a key scheduled before one is for a screen that's gone.
@@ -504,6 +530,10 @@ extension Daemon {
     @discardableResult
     func deliver(text: String, to sessionID: SessionID, from source: DeliverySource,
                  requireIdle: Bool = false) -> DeliveryOutcome {
+        // A chat-mode session the daemon drives takes messages through its driver, not a terminal.
+        if chat.sessions[sessionID] != nil, sessions[sessionID]?.state != .exited {
+            return chatDeliver(text, to: sessionID, from: source, requireIdle: requireIdle)
+        }
         guard let s = sessions[sessionID], s.state != .exited, let l = live[sessionID], !l.exited else {
             return .failed("The session is not running.")
         }
@@ -658,23 +688,44 @@ extension Daemon {
     /// Writes keys at offsets (seconds from now, increasing). The first key at offset 0 goes now; each
     /// later one only if the session's key epoch hasn't moved. Call after the answer's own
     /// bookkeeping (resolving its card, committing the state), so that doesn't count as a move.
-    func typeKeys(_ keys: [(Data, TimeInterval)], into l: LiveSession) {
+    func typeKeys(_ keys: [(Data, TimeInterval)], into l: LiveSession, expectedMenu: (String, Int)? = nil, trustSelection: Bool? = nil) {
         let sid = l.id
         let epoch = keyEpoch(sid)
+        let verify = config.terminalFirst
         if let last = keys.last?.1, last > 0 {
             let until = Date().addingTimeInterval(last + 0.5)
             promptSync[sid, default: PromptSyncState()].ownKeysUntil = until
             // A held Enter waits until these keys have had their effect: it must not reach the menu they answer.
             status.sessions[sid]?.heldEnter?.notBefore = until
         }
-        for (bytes, at) in keys {
+        for (index, key) in keys.enumerated() {
+            let (bytes, at) = key
             if at <= 0 { if !l.exited { l.writer.write(bytes) }; continue }
             queue.asyncAfter(deadline: .now() + at) { [weak self, weak l] in
-                guard let self, let l, !l.exited else { return }
+                guard let self, let l, !l.exited, self.live[sid] === l else { return }
                 let now = self.keyEpoch(sid)
                 guard now == epoch else {
                     self.log("session \(sid): dropped a delayed key, the prompt changed (\(now.changes(since: epoch)))")
                     return
+                }
+                if verify {
+                    if let (signature, option) = expectedMenu {
+                        // Even the same menu can be on the wrong row if an
+                        // earlier arrow was lost. Never confirm that row.
+                        guard let screen = self.screenPrompt(sid)?.prompt, screen.signature == signature,
+                              screen.options.indices.contains(option),
+                              screen.options[option].keys.map({ Data($0.utf8) }) == keys[index...].map({ $0.0 }) else {
+                            self.promptSyncSoon(sid)
+                            return
+                        }
+                    }
+                    if let trustSelection {
+                        let menu = self.trustMenu(l)
+                        if menu.yesSelected != trustSelection {
+                            if menu.onScreen, let s = self.sessions[sid] { self.raiseTrustCard(s) }
+                            return
+                        }
+                    }
                 }
                 l.writer.write(bytes)
             }
@@ -700,6 +751,7 @@ extension Daemon {
         guard let s = sessions[sid] else { reply(c, rid, false, "no such session"); return }
         switch action {
         case .compact:
+            if chat.sessions[sid] != nil { chatCompact(c, rid, sid); return }
             if let api = launcher as? CompactingLauncher, api.canCompact(session: s) {
                 compactThroughAPI(api, s, c, rid); return
             }
@@ -769,7 +821,8 @@ extension Daemon {
                               options: LaunchOptions) {
         guard let project = projects[s.projectID] else { reply(c, rid, false, "no such project"); return }
         let req = NewSessionRequest(projectID: s.projectID, harnessID: s.harnessID, accountID: s.accountID,
-                                    title: title, initialPrompt: prompt, tools: s.tools)
+                                    title: title, initialPrompt: prompt, tools: s.tools,
+                                    chatMode: ChatModePolicy.modeForCopy(of: s.chatMode))
         // Forks and hand-offs run where the source ran, so they skip worktree preparation.
         Task { [self] in
             let verdict = await governor.admitAgentStart()

@@ -13,10 +13,86 @@ public struct LaunchSpec: Sendable {
     /// Extra variables layered over the daemon's base environment (PATH, TERM, JOINER_* are set by the daemon first).
     public var environment: [String: String]
     public var cwd: String
+    /// Set for a chat-mode session the daemon drives over pipes with a `ChatDriver` (no PTY). The
+    /// arguments are the driver's.
+    public var chatDriver: ChatDriverKind?
+    /// What an ACP agent is told over the protocol once its session opens (model, mode, MCP servers).
+    /// Set by the launcher when `chatDriver` is `.acp`.
+    public var acp: ACPLaunchOptions?
 
-    public init(executable: String, arguments: [String] = [], environment: [String: String] = [:], cwd: String) {
+    public init(executable: String, arguments: [String] = [], environment: [String: String] = [:], cwd: String,
+                chatDriver: ChatDriverKind? = nil, acp: ACPLaunchOptions? = nil) {
         self.executable = executable; self.arguments = arguments
-        self.environment = environment; self.cwd = cwd
+        self.environment = environment; self.cwd = cwd; self.chatDriver = chatDriver; self.acp = acp
+    }
+}
+
+/// What an ACP agent needs after `session/new`, since `acp` subcommands take no model or mode flags.
+public struct ACPLaunchOptions: Sendable, Hashable {
+    /// The session's model id, as the manifest spells it. Nil: the agent's own default.
+    public var model: String?
+    /// Thought level, when the model id does not carry it.
+    public var effort: String?
+    /// Permission mode id to set after the session opens. Nil: the mode `session/new` reports stays.
+    public var mode: String?
+    /// Stdio MCP servers for `session/new` and the reopen requests. Every `JOINER_*` variable of the
+    /// driver's environment is added to each server's `env`.
+    public var mcpServers: [ACPMCPServer]
+    /// Send pictures named in a message as image blocks when the agent takes them.
+    public var promptAttachments: Bool
+    /// Where pasted pictures are saved. Only files in this folder are attached. Nil: `AttachmentFolder.url`.
+    public var attachmentsDir: String?
+
+    public init(model: String? = nil, effort: String? = nil, mode: String? = nil, mcpServers: [ACPMCPServer] = [],
+                promptAttachments: Bool = true, attachmentsDir: String? = nil) {
+        self.model = model; self.effort = effort; self.mode = mode; self.mcpServers = mcpServers
+        self.promptAttachments = promptAttachments; self.attachmentsDir = attachmentsDir
+    }
+}
+
+/// One stdio MCP server for an ACP agent's `session/new`.
+public struct ACPMCPServer: Sendable, Hashable {
+    public var name: String
+    public var command: String
+    public var args: [String]
+    public var env: [String: String]
+
+    public init(name: String, command: String, args: [String] = [], env: [String: String] = [:]) {
+        self.name = name; self.command = command; self.args = args; self.env = env
+    }
+}
+
+/// Which protocol driver runs a chat-mode session.
+public enum ChatDriverKind: String, Sendable, Hashable {
+    case claudePipe, codexStdio, acp, piRPC
+
+    /// The driver kind a harness id has, nil when its chat mode is not driven by the daemon.
+    public static func forHarness(_ id: HarnessID) -> ChatDriverKind? {
+        if id == "claude" { return .claudePipe }
+        if id == "codex" { return .codexStdio }
+        if id == "opencode" || id == "opencode2" || id == "gemini" || id == "agy" { return .acp }
+        if id == "pi" { return .piRPC }
+        return nil
+    }
+
+    /// The arguments that make an ACP agent speak ACP on stdio. `{attachmentsDir}` and `{sessionDir}` are
+    /// placeholders the launcher fills in, as in a manifest. `agy acp` takes no model, effort or mode flags
+    /// (agy 1.5.27): those go over the protocol (`ACPLaunchOptions`).
+    public static func acpArguments(for id: HarnessID) -> [String] {
+        switch id {
+        case "opencode", "opencode2": return ["acp"]
+        case "gemini": return ["--acp"]
+        case "agy": return ["acp", "--add-dir", "{attachmentsDir}", "--log-file", "{sessionDir}/agy.log"]
+        default: return []
+        }
+    }
+
+    /// Whether the harness's terminal opens the conversation the driver keeps, so a session can move
+    /// between chat and a terminal. Claude and Codex resume by conversation id; Pi shares its session file;
+    /// OpenCode's ACP session id is its own session id, and so is Antigravity's (`session/list` over ACP
+    /// and `agy conversations list` show the same ids, agy 1.5.27). Gemini's terminal resumes by index.
+    public static func canHandoffToTerminal(_ kind: ChatDriverKind, harness: HarnessID) -> Bool {
+        kind != .acp || harness == "opencode" || harness == "opencode2" || harness == "agy"
     }
 }
 
@@ -292,6 +368,18 @@ public protocol WorkspaceService: Sendable {
     func instructionStack(project: Project, harnessID: HarnessID, account: Account?) async -> InstructionStack
     func lintInstructions(project: Project) async -> [LintFinding]
     func applyLintFix(project: Project, fixID: String) async throws
+    /// Captures a lightweight index-free git checkpoint under `refs/joiner/turns/<session>/<turn>`.
+    func captureTurnCheckpoint(cwd: String, sessionID: SessionID, turn: Int) async
+    /// Prunes old turn checkpoints under `refs/joiner/turns/` to keep repo disk overhead bounded.
+    func pruneTurnCheckpoints(cwd: String) async
+    /// The highest turn number among the session's saved checkpoints; 0 when it has none.
+    func highestCheckpointTurn(cwd: String, sessionID: SessionID) async -> Int
+}
+
+public extension WorkspaceService {
+    func captureTurnCheckpoint(cwd: String, sessionID: SessionID, turn: Int) async {}
+    func pruneTurnCheckpoints(cwd: String) async {}
+    func highestCheckpointTurn(cwd: String, sessionID: SessionID) async -> Int { 0 }
 }
 
 public struct DefaultWorkspaceService: WorkspaceService {

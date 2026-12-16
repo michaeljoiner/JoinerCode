@@ -18,13 +18,13 @@ struct ApprovalSheet: View {
                     // A question can come back with the next one under the same id (Claude's multi-question
                     // menu), so the sheet closes when the attention is gone, not on every answer.
                     RequestCard(attention: attention, session: session, place: .sheet) {
-                        if attention.kind == .permission { dismiss() }
+                        if attention.kind == .permission || attention.failure != nil { dismiss() }
                     }
                 }
                 Spacer(minLength: 0)
             } else {
                 Spacer()
-                Text("This request was already handled.").font(.headline).foregroundStyle(JC.text).frame(maxWidth: .infinity)
+                Text("This request was already handled.").font(QI.Typo.rowStrong).foregroundStyle(QI.text).frame(maxWidth: .infinity)
                 Button("Done") { dismiss() }.buttonStyle(PrimaryButtonStyle())
                 Spacer()
             }
@@ -32,7 +32,7 @@ struct ApprovalSheet: View {
         .padding(.horizontal, 22).padding(.top, 24).padding(.bottom, 12)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
-        .presentationBackground(Color(white: 0.1))
+        .presentationBackground(QI.panel)
         // Answered on the Mac, in the terminal or on another phone: the Mac resolves it and the sheet goes.
         .onChange(of: attention == nil) { _, gone in if gone { dismiss() } }
     }
@@ -54,7 +54,7 @@ struct ProposalSheet: View {
                 }
             } else {
                 Spacer()
-                Text("This proposal was already answered.").font(.headline).foregroundStyle(JC.text).frame(maxWidth: .infinity)
+                Text("This proposal was already answered.").font(QI.Typo.rowStrong).foregroundStyle(QI.text).frame(maxWidth: .infinity)
                 Button("Done") { dismiss() }.buttonStyle(PrimaryButtonStyle())
                 Spacer()
             }
@@ -62,16 +62,18 @@ struct ProposalSheet: View {
         .padding(.horizontal, 22).padding(.top, 24).padding(.bottom, 12)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
-        .presentationBackground(Color(white: 0.1))
+        .presentationBackground(QI.panel)
         .onChange(of: proposal == nil) { _, gone in if gone { dismiss() } }
     }
 }
 
 // MARK: Request card
 
-/// A permission or a question, the same everywhere it shows: the Inbox, the agent's conversation and
-/// the sheet a notification opens. It goes away by itself when the request is answered anywhere,
-/// because the Mac resolves it and the store drops it.
+/// A permission, a question or a failure, the same everywhere it shows: the Inbox, the agent's
+/// conversation and the sheet a notification opens. Compact: a context line, the request on at most
+/// a few lines (the rest behind More), numbered choices, then one primary button, one quiet one and
+/// "...". In the Inbox, tapping the card opens the agent. It goes away by itself when the request is
+/// answered anywhere, because the computer resolves it and the store drops it.
 struct RequestCard: View {
     enum Place { case inbox, conversation, sheet }
 
@@ -81,45 +83,169 @@ struct RequestCard: View {
     var session: Session?
     var place: Place
     var onAnswered: () -> Void = {}
+    @State private var expanded = false
 
     var body: some View {
-        let summary = RequestSummary(attention)
-        VStack(alignment: .leading, spacing: 12) {
-            if place != .conversation, let session { header(session) }
-            HStack(spacing: 6) {
-                Label(summary.verb, systemImage: summary.icon)
-                if let asker = summary.asker { Text("· \(asker)").foregroundStyle(JC.text2) }
+        VStack(alignment: .leading, spacing: QI.Metric.space3) {
+            if place != .conversation { contextLine }
+            if attention.failure != nil {
+                FailureCardBody(attention: attention, expanded: expanded || place == .sheet,
+                                openAgent: openAgentAction, onAnswered: onAnswered)
+            } else {
+                request
             }
-            .font(.footnote.weight(.semibold)).foregroundStyle(JC.amber)
-            RequestSummaryView(summary: summary, compact: place != .sheet)
-            AttentionControls(attention: attention, onAnswered: onAnswered)
-            if place == .inbox, let session {
-                Button("Open agent") {
-                    model.openAgent(session.id, on: computer?.id)
-                }
-                .font(.subheadline).foregroundStyle(JC.accent)
+            if place == .inbox, !expanded, hasMore {
+                Button("More") { withAnimation(.snappy) { expanded = true } }
+                    .font(QI.Typo.secondary).foregroundStyle(QI.accent)
             }
         }
-        .padding(place == .conversation ? 14 : 0)
-        .padding(.vertical, place == .inbox ? 4 : 0)
+        .padding(.vertical, place == .conversation ? QI.Metric.cardPaddingVertical : (place == .inbox ? QI.Metric.space1 : 0))
+        .padding(.horizontal, place == .conversation ? QI.Metric.cardPaddingHorizontal : 0)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             if place == .conversation {
-                RoundedRectangle(cornerRadius: 18, style: .continuous).fill(JC.amber.opacity(0.08))
+                RoundedRectangle(cornerRadius: QI.Metric.radiusCard, style: .continuous).fill(QI.panel)
             }
         }
+        .overlay {
+            if place == .conversation {
+                RoundedRectangle(cornerRadius: QI.Metric.radiusCard, style: .continuous)
+                    .strokeBorder(attention.failure != nil ? QI.error.opacity(0.4) : QI.attention.opacity(0.4), lineWidth: 1)
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { if place == .inbox { openAgentAction?() } }
     }
 
-    private func header(_ session: Session) -> some View {
-        let store = computer?.store
-        return HStack(spacing: 10) {
-            HarnessLogo(harnessID: session.harnessID, glyph: store?.harness(session.harnessID)?.glyph ?? "terminal", size: 22)
-            Text([store?.project(session.projectID)?.name, session.title].compactMap { $0 }.filter { !$0.isEmpty }
-                    .joined(separator: " · "))
-                .font(.subheadline.weight(.semibold)).foregroundStyle(JC.text).lineLimit(1)
-            Spacer(minLength: 4)
-            Text(relative(attention.createdAt)).font(.footnote).foregroundStyle(JC.text2)
+    @ViewBuilder private var request: some View {
+        let summary = RequestSummary(attention)
+        HStack(spacing: 6) {
+            Label(summary.verb, systemImage: summary.icon)
+            if let asker = summary.asker { Text("· \(asker)") }
         }
+        .font(QI.Typo.secondary.weight(.semibold)).foregroundStyle(QI.textMuted)
+        RequestSummaryView(summary: summary, compact: place != .sheet && !expanded, titleLines: place == .sheet || expanded ? nil : 2)
+        if let plan = attention.planMarkdown, !plan.isEmpty { PlanCardView(markdown: plan, key: attention.id) }
+        AttentionControls(attention: attention, showAll: place == .sheet || expanded,
+                          openAgent: openAgentAction, onAnswered: onAnswered)
+    }
+
+    /// Whether the compact card leaves something out: a long body or more than four choices.
+    private var hasMore: Bool {
+        if attention.options.count > AttentionControls.visibleChoices, attention.kind != .permission { return true }
+        let text = attention.failure?.detail ?? attention.detail ?? attention.request?.command ?? attention.request?.diff ?? ""
+        return text.count > 240 || text.split(separator: "\n").count > 4
+    }
+
+    /// "Open agent", in the card's "..." menu. Only off the agent's own screen.
+    private var openAgentAction: (() -> Void)? {
+        guard place != .conversation, let session else { return nil }
+        return { model.openAgent(session.id, on: computer?.id) }
+    }
+
+    /// "tennis · Upload ASC localizations", and how long ago it was asked.
+    private var contextLine: some View {
+        let store = computer?.store
+        return HStack(spacing: QI.Metric.space2) {
+            if let session {
+                HarnessLogo(harnessID: session.harnessID, glyph: store?.harness(session.harnessID)?.glyph ?? "terminal",
+                            size: QI.Metric.glyph)
+                Text([store?.project(session.projectID)?.name, session.displayTitle].compactMap { $0 }.filter { !$0.isEmpty }
+                        .joined(separator: " · "))
+                    .font(QI.Typo.secondary).foregroundStyle(QI.textMuted).lineLimit(1)
+            }
+            Spacer(minLength: QI.Metric.space1)
+            Text(relative(attention.createdAt)).font(QI.Typo.secondary).foregroundStyle(QI.textMuted)
+        }
+    }
+}
+
+/// A failed chat session's card (`Attention.failure`): what went wrong in `errorText`, the end of the
+/// agent's error output, and a way out: Retry, Open in Terminal (on the computer) and Dismiss. A login
+/// failure says to log in on the computer. An unknown kind shows the same plain card.
+struct FailureCardBody: View {
+    @Environment(Computer.self) private var computer: Computer?
+    var attention: Attention
+    var expanded: Bool
+    var openAgent: (() -> Void)?
+    var onAnswered: () -> Void = {}
+    @State private var busy = false
+
+    var body: some View {
+        let failure = attention.failure
+        let retry = option(ChatFailure.retryOption)
+        let terminal = option(ChatFailure.terminalOption)
+        let dismiss = option(ChatFailure.dismissOption)
+        let known = Set([ChatFailure.retryOption, ChatFailure.terminalOption, ChatFailure.dismissOption])
+        let others = attention.options.filter { !known.contains($0.id) }
+        VStack(alignment: .leading, spacing: QI.Metric.space3) {
+            Label(attention.title, systemImage: "exclamationmark.triangle")
+                .font(QI.Typo.rowStrong).foregroundStyle(QI.errorText)
+                .lineLimit(expanded ? nil : 2)
+            if let detail = failure?.detail ?? attention.detail, !detail.isEmpty {
+                Text(detail)
+                    .font(failure?.kind == ChatFailure.auth ? QI.Typo.secondary : QI.Typo.code)
+                    .foregroundStyle(QI.textMuted)
+                    .lineLimit(expanded ? nil : 4)
+                    .textSelection(.enabled)
+            }
+            if failure?.kind == ChatFailure.auth {
+                Label("Log in on the computer", systemImage: "person.crop.circle.badge.exclamationmark")
+                    .font(QI.Typo.secondary).foregroundStyle(QI.text)
+            }
+            HStack(spacing: QI.Metric.space2) {
+                if let retry {
+                    Button("Retry") { submit(retry) }.buttonStyle(PrimaryButtonStyle())
+                }
+                if failure?.kind == ChatFailure.model, let openAgent {
+                    Button("Change model", action: openAgent).buttonStyle(NeutralButtonStyle())
+                } else if let terminal {
+                    Button("Open in Terminal") { submit(terminal) }.buttonStyle(NeutralButtonStyle())
+                        .accessibilityHint("Opens on the computer")
+                }
+                if dismiss != nil || openAgent != nil || !others.isEmpty || (failure?.kind == ChatFailure.model && terminal != nil) {
+                    Menu {
+                        if failure?.kind == ChatFailure.model, let terminal {
+                            Button { submit(terminal) } label: { Label("Open in Terminal", systemImage: "terminal") }
+                        }
+                        ForEach(others) { o in Button(o.label.isEmpty ? o.id : o.label) { submit(o) } }
+                        if let openAgent {
+                            Button(action: openAgent) { Label("Open agent", systemImage: "arrow.up.forward") }
+                        }
+                        if let dismiss {
+                            Button { submit(dismiss) } label: { Label("Dismiss", systemImage: "xmark") }
+                        }
+                    } label: { MoreButtonLabel() }
+                    .accessibilityLabel("More")
+                }
+            }
+            if terminal != nil, failure?.kind != ChatFailure.model {
+                Text("Open in Terminal opens on the computer.").font(QI.Typo.secondary).foregroundStyle(QI.textMuted)
+            }
+        }
+        .disabled(busy)
+    }
+
+    private func option(_ id: String) -> AttentionOption? { attention.options.first { $0.id == id } }
+
+    private func submit(_ o: AttentionOption) {
+        busy = true
+        Task {
+            let ok = await computer?.answer(attention, option: o) ?? false
+            busy = false
+            if ok { onAnswered() }
+        }
+    }
+}
+
+/// The "..." button on a card: a quiet square the height of the card's buttons.
+struct MoreButtonLabel: View {
+    var body: some View {
+        Image(systemName: "ellipsis")
+            .font(QI.Typo.button)
+            .foregroundStyle(QI.text)
+            .frame(width: QI.Metric.buttonHeight, height: QI.Metric.buttonHeight)
+            .background(QI.control, in: RoundedRectangle(cornerRadius: QI.Metric.radiusButton, style: .continuous))
     }
 }
 
@@ -217,26 +343,29 @@ struct RequestSummaryView: View {
     let summary: RequestSummary
     /// On a list or in the conversation: shorter diffs and fewer lines.
     var compact = true
+    /// The title's line limit; nil shows all of it.
+    var titleLines: Int? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let title = summary.title, !title.isEmpty {
-                Text(title).font(.body.weight(.semibold)).foregroundStyle(JC.text)
+                Text(title).font(QI.Typo.rowStrong).foregroundStyle(QI.text)
+                    .lineLimit(titleLines)
                     .fixedSize(horizontal: false, vertical: true)
             }
             switch summary.body {
             case .command(let command)?:
                 Text(command)
                     .font(.system(.footnote, design: .monospaced)).foregroundStyle(JC.text)
-                    .lineLimit(compact ? 8 : nil)
+                    .lineLimit(compact ? 4 : nil)
                     .textSelection(.enabled)
-                    .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(JC.codeFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .padding(QI.Metric.space3).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(QI.inset, in: RoundedRectangle(cornerRadius: QI.Metric.radiusCard, style: .continuous))
             case .file(let path, let hunks, let more)?:
                 Label(ReadableToolInfo.abbreviate(path), systemImage: "doc.text")
                     .font(.system(.footnote, design: .monospaced)).foregroundStyle(JC.text)
                     .lineLimit(2).truncationMode(.head)
-                if !hunks.isEmpty { ReadableDiff(hunks: hunks, collapsed: compact ? 10 : 60) }
+                if !hunks.isEmpty { ReadableDiff(hunks: hunks, collapsed: compact ? 6 : 60) }
                 if let more { Text(more).font(.caption).foregroundStyle(JC.text2) }
             case .domain(let domain, let url)?:
                 Label(domain, systemImage: "globe")
@@ -246,8 +375,8 @@ struct RequestSummaryView: View {
                         .lineLimit(compact ? 2 : nil).textSelection(.enabled)
                 }
             case .text(let text)?:
-                Text(text).font(.subheadline).foregroundStyle(JC.text2)
-                    .lineLimit(compact ? 8 : nil)
+                Text(text).font(QI.Typo.secondary).foregroundStyle(QI.textMuted)
+                    .lineLimit(compact ? 4 : nil)
                     .fixedSize(horizontal: false, vertical: true)
             case nil:
                 EmptyView()
@@ -258,24 +387,41 @@ struct RequestSummaryView: View {
 
 // MARK: Controls
 
-/// Allow, Always allow and Deny for a permission; the choices (one or several) and a typed answer for
-/// a question.
+/// The answer row of a card. A permission: Allow (primary), Deny (quiet), and "..." with Always allow,
+/// any other option and Open agent. A question: up to four numbered choices (the rest with More), then
+/// "Answer N" for the picked one, Reply for a typed answer, and "...". A multiple-choice question ticks
+/// boxes and submits with its own button.
 struct AttentionControls: View {
     @Environment(AppModel.self) private var model
     @Environment(Computer.self) private var computer: Computer?
     var attention: Attention
+    /// Every choice, not just the first four (the sheet, or after More).
+    var showAll = true
+    var openAgent: (() -> Void)?
     var onAnswered: () -> Void = {}
     @State private var text = ""
     @State private var busy = false
+    @State private var picked = 0
+    @State private var replying = false
+
+    /// Choices shown on a compact card.
+    static let visibleChoices = 4
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        // A card whose live channel is gone degrades to a chat message instead of hanging.
+        if let mode = attention.responseMode, mode != .live {
+            StaleCardControls(attention: attention, resumable: mode == .message, onAnswered: onAnswered)
+        } else { live }
+    }
+
+    private var live: some View {
+        VStack(alignment: .leading, spacing: QI.Metric.space2) {
             if attention.kind == .permission { permission } else { choices }
-            if attention.kind != .permission, attention.acceptsText {
-                DictationField(text: $text, prompt: "Or type an answer", isBusy: busy, clearsOnSend: false) { t in
+            if attention.kind != .permission, attention.acceptsText, replying || attention.options.isEmpty {
+                DictationField(text: $text, prompt: "Type an answer", isBusy: busy, clearsOnSend: false) { t in
                     submit(option: nil, text: t)
                 }
-                .background(JC.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .background(QI.control, in: RoundedRectangle(cornerRadius: QI.Metric.radiusComposer, style: .continuous))
             }
         }
         .disabled(busy)
@@ -283,51 +429,83 @@ struct AttentionControls: View {
 
     @ViewBuilder private var permission: some View {
         let buttons = PermissionButtons(attention)
-        // Which option is Allow and which is Deny comes from the roles the Mac set (`Attention.allowOption`).
-        // Allow is amber like the Mac; Deny and the rest are neutral.
-        HStack(spacing: 10) {
-            if let deny = buttons.deny {
-                Button(deny.label) { submit(option: deny) }.buttonStyle(NeutralButtonStyle())
-            }
+        let plan = !(attention.planMarkdown ?? "").isEmpty
+        // Which option is Allow and which is Deny comes from the roles the computer set
+        // (`Attention.allowOption`). Allow answers a waiting agent, so it carries the attention color.
+        HStack(spacing: QI.Metric.space2) {
             if let allow = buttons.allow {
-                Button(allow.label) { submit(option: allow) }
-                    .buttonStyle(PrimaryButtonStyle(tint: JC.amber, foreground: JC.amberInk))
+                Button(allow.label.isEmpty && plan ? "Approve" : allow.label) { submit(option: allow) }
+                    .buttonStyle(PrimaryButtonStyle(tint: QI.attention, foreground: QI.onAttention))
             }
-        }
-        if let always = buttons.always {
-            Button(always.label) { submit(option: always) }.buttonStyle(NeutralButtonStyle())
-        }
-        ForEach(buttons.others) { o in
-            Button(o.label) { submit(option: o) }.buttonStyle(GhostButtonStyle())
+            if let deny = buttons.deny {
+                Button(deny.label.isEmpty && plan ? "Keep planning" : deny.label) { submit(option: deny) }
+                    .buttonStyle(NeutralButtonStyle())
+            }
+            if buttons.always != nil || !buttons.others.isEmpty || openAgent != nil {
+                Menu {
+                    if let always = buttons.always {
+                        Button { submit(option: always) } label: { Label(always.label, systemImage: "checkmark.seal") }
+                    }
+                    ForEach(buttons.others) { o in Button(o.label) { submit(option: o) } }
+                    if let openAgent {
+                        Button(action: openAgent) { Label("Open agent", systemImage: "arrow.up.forward") }
+                    }
+                } label: { MoreButtonLabel() }
+                .accessibilityLabel("More")
+            }
         }
         if attention.risk != .low {
             Label("Face ID required to allow.", systemImage: "faceid")
-                .font(.footnote).foregroundStyle(JC.text2)
+                .font(QI.Typo.secondary).foregroundStyle(QI.textMuted)
         }
     }
 
     @ViewBuilder private var choices: some View {
         let list = QuestionChoices(attention)
+        let shown = showAll ? list.rows : Array(list.rows.prefix(Self.visibleChoices))
         if list.multiSelect {
-            Text("Pick any, then \(list.submit?.label ?? "Submit").").font(.footnote).foregroundStyle(JC.text2)
+            Text("Pick any, then \(list.submit?.label ?? "Submit").").font(QI.Typo.secondary).foregroundStyle(QI.textMuted)
         }
-        ForEach(Array(list.rows.enumerated()), id: \.element.option.id) { i, row in
-            Button { submit(option: row.option) } label: {
-                HStack(spacing: 10) {
+        let numbered = !list.multiSelect && list.rows.count > 1
+        ForEach(Array(shown.enumerated()), id: \.element.option.id) { i, row in
+            Button {
+                if numbered { picked = i } else { submit(option: row.option) }
+            } label: {
+                HStack(spacing: QI.Metric.space3) {
                     if list.multiSelect {
                         Image(systemName: row.ticked ? "checkmark.square.fill" : "square")
-                            .foregroundStyle(row.ticked ? JC.accent : JC.text2)
-                    } else if list.rows.count > 1 {
-                        Text("\(i + 1)").foregroundStyle(JC.text2).monospacedDigit()
+                            .foregroundStyle(row.ticked ? QI.accent : QI.textMuted)
+                    } else if numbered {
+                        Text("\(i + 1)").font(QI.Typo.chip)
+                            .foregroundStyle(picked == i ? QI.onAttention : QI.textMuted)
+                            .frame(width: 22, height: 22)
+                            .background(picked == i ? QI.attention : QI.control, in: RoundedRectangle(cornerRadius: QI.Metric.radiusTile, style: .continuous))
                     }
-                    Text(row.label).multilineTextAlignment(.leading)
+                    Text(row.label).multilineTextAlignment(.leading).foregroundStyle(QI.text)
                 }
             }
             .buttonStyle(GhostButtonStyle())
-            .accessibilityAddTraits(list.multiSelect && row.ticked ? .isSelected : [])
+            .accessibilityAddTraits((list.multiSelect && row.ticked) || (numbered && picked == i) ? .isSelected : [])
         }
-        if let submit = list.submit {
-            Button(submit.label) { self.submit(option: submit) }.buttonStyle(PrimaryButtonStyle())
+        HStack(spacing: QI.Metric.space2) {
+            if let submit = list.submit {
+                Button(submit.label) { self.submit(option: submit) }
+                    .buttonStyle(PrimaryButtonStyle(tint: QI.attention, foreground: QI.onAttention))
+            } else if numbered, list.rows.indices.contains(picked) {
+                Button("Answer \(picked + 1)") { submit(option: list.rows[picked].option) }
+                    .buttonStyle(PrimaryButtonStyle(tint: QI.attention, foreground: QI.onAttention))
+                    .accessibilityHint(list.rows[picked].label)
+            }
+            if attention.acceptsText, !attention.options.isEmpty {
+                Button(replying ? "Cancel" : "Reply") { withAnimation(.snappy) { replying.toggle() } }
+                    .buttonStyle(NeutralButtonStyle())
+            }
+            if let openAgent {
+                Menu {
+                    Button(action: openAgent) { Label("Open agent", systemImage: "arrow.up.forward") }
+                } label: { MoreButtonLabel() }
+                .accessibilityLabel("More")
+            }
         }
     }
 
@@ -336,7 +514,7 @@ struct AttentionControls: View {
         Task {
             let ok = await computer?.answer(attention, option: option, text: text) ?? false
             busy = false
-            if ok { self.text = ""; onAnswered() }
+            if ok { self.text = ""; replying = false; onAnswered() }
         }
     }
 }

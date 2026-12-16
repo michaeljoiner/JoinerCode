@@ -102,44 +102,68 @@ public final class HarnessSessionLauncher: SessionLauncher, OptionLaunching, Dir
     private func buildLaunchSpec(session stored: Session, project: Project, account: Account?, initialPrompt: String?,
                                  options: LaunchOptions?) throws -> JoinerDaemonKit.LaunchSpec {
         // JoinerCode's computer use (cu_ tools) only when its Settings switch is on, and never for coordinators.
+        let capSettings = CapabilitySettings.load(from: registry.paths.capabilitiesURL)
         var session = stored
         session.tools = HarnessCapabilities.toolKinds(stored.tools, coordinator: stored.isCoordinator,
-                                                      settings: CapabilitySettings.load(from: registry.paths.capabilitiesURL))
+                                                      settings: capSettings)
         guard let manifest = registry.manifest(session.harnessID) else { throw HarnessError.unknownHarness(session.harnessID) }
         try prepareAccount(account, for: manifest)
 
-        // Chat mode: the first message goes in as stream-json on stdin, not as a positional prompt.
-        let chat = session.chatMode == true && manifest.id == "claude"
+        // Chat mode: the first message goes in as stream-json on stdin, not as a positional prompt. The daemon
+        // has already decided chat or terminal for this session (`ChatModePolicy`), coordinators included.
+        let chatKind = session.chatMode == true ? ChatDriverKind.forHarness(manifest.id) : nil
+        let chat = chatKind != nil
         let role = (session.role ?? .worker).rawValue
         let toolKinds = session.tools.map(\.rawValue).joined(separator: ",")
+        let effectiveProfile = HarnessCapabilities.effectiveToolProfile(manifestProfile: manifest.toolProfile, settings: capSettings)
         let defaults = launchDefaults(session: session, project: project)
         let scoutArgs = manifest.id == "claude" && !session.isCoordinator ? SessionIntegration.scoutArgs(model: defaults.scoutModel) : []
         let joinerCLIPath = cliInstaller?.refresh(log: log) ?? fixedCLIPath
+        let mcpCommand = Self.mcpCommand(joinerCLIPath: joinerCLIPath, session: session, profile: effectiveProfile,
+                                         token: daemon.sessionToken(for: session.id))
         let spec = try registry.launchSpec(
             session: session, project: project, account: account, initialPrompt: chat ? nil : initialPrompt,
             joinerCLIPath: joinerCLIPath,
-            mcpServerCommand: Self.mcpCommand(joinerCLIPath: joinerCLIPath, session: session, profile: manifest.toolProfile,
-                                              token: daemon.sessionToken(for: session.id)),
+            mcpServerCommand: mcpCommand,
             resumeConversationID: options?.resumeSessionID, fork: options?.forkSession ?? false,
             sessionInstructions: Self.systemPromptHint + (session.projectID == Project.generalID ? Self.generalHint
                     : Self.buildHostHint(project: project, hosts: BuildHosts.service?.hosts() ?? []))
                 + CoordinationPrompts.suffix(for: session, scout: !scoutArgs.isEmpty),
-            skills: Self.skillFiles(for: session), compactWindow: defaults.compactWindow)
+            skills: Self.skillFiles(for: session), compactWindow: defaults.compactWindow,
+            httpHook: daemon.httpHookEndpoint.map { ($0.baseURL, $0.token) })
 
         var args = spec.arguments
         var env = spec.environment
         if let token = daemon.sessionToken(for: session.id) { env["JOINER_SESSION_TOKEN"] = token }
         env["JOINER_TOOLS"] = toolKinds
         env["JOINER_ROLE"] = role   // `joiner mcp` hides coordinator-only tools from workers
-        env["JOINER_TOOL_PROFILE"] = manifest.toolProfile
+        env["JOINER_TOOL_PROFILE"] = effectiveProfile
         if manifest.id == "claude" {
             args += CoordinatorLaunch.coordinatorArguments(for: session) + scoutArgs
             for file in spec.generatedFiles where file.hasSuffix("claude-settings.json") { CoordinatorLaunch.patchClaimHook(settingsPath: file, coordinator: session.isCoordinator) }
             if let statusLine = userStatusLine(), !statusLine.isEmpty { env["JOINER_USER_STATUSLINE"] = statusLine }
             args += xcodeSkillArgs(for: session)
         }
-        var executable = spec.executable
-        if chat { (executable, args) = Self.chatLaunch(executable: executable, arguments: args, env: &env, firstMessage: initialPrompt) }
+        let executable = spec.executable
+        if let chatKind {
+            // Chat mode: the daemon drives the agent over pipes with a ChatDriver (no PTY, no TUI), so
+            // nothing else touches its input or output. The first message goes through the driver too.
+            var acp: ACPLaunchOptions?
+            switch chatKind {
+            case .claudePipe: args += ClaudePipeDriver.streamArguments
+            case .codexStdio: break   // the driver adds `app-server`
+            case .acp:
+                // `acp` subcommands take no model or mode flags: those, and the MCP server, go over the protocol.
+                args = acpArguments(manifest: manifest, session: session)
+                acp = Self.acpOptions(manifest: manifest, session: session, mcpCommand: mcpCommand,
+                                      agyPluginInstalled: manifest.id == "agy" && AntigravityPlugin.isInstalled())
+            case .piRPC: args = ["--mode", "rpc"] + args.filter { !$0.isEmpty }
+            }
+            // Antigravity's transcript is found through the HOME it ran with. No log watcher: the driver reports state.
+            if manifest.id == "agy" { rememberAgyHome(session, home: env["HOME"]) }
+            return JoinerDaemonKit.LaunchSpec(executable: executable, arguments: args, environment: env, cwd: spec.cwd,
+                                              chatDriver: chatKind, acp: acp)
+        }
         if manifest.id == "codex", CodexRemoteLaunch.enabled, !session.isCoordinator {
             let socket = CodexRemoteLaunch.socketPath(id: session.id)
             let split = CodexRemoteLaunch.rewrite(arguments: args, socket: socket)
@@ -197,6 +221,53 @@ public final class HarnessSessionLauncher: SessionLauncher, OptionLaunching, Dir
         return ["--plugin-dir", dir.path]
     }
 
+    /// `ChatDriverKind.acpArguments` with `{attachmentsDir}` and `{sessionDir}` filled in. Both folders are
+    /// created, since `--add-dir` and `--log-file` need them.
+    func acpArguments(manifest: HarnessManifest, session: Session) -> [String] {
+        let attachments = registry.paths.attachmentsDir
+        let sessionDir = registry.paths.sessionDir(session.id)
+        let args = ChatDriverKind.acpArguments(for: manifest.id)
+        if args.contains(where: { $0.contains("{attachmentsDir}") }) {
+            try? FileManager.default.createDirectory(at: attachments, withIntermediateDirectories: true)
+        }
+        if args.contains(where: { $0.contains("{sessionDir}") }) {
+            try? FileManager.default.createDirectory(at: sessionDir, withIntermediateDirectories: true)
+        }
+        return args.map {
+            $0.replacingOccurrences(of: "{attachmentsDir}", with: attachments.path)
+                .replacingOccurrences(of: "{sessionDir}", with: sessionDir.path)
+        }
+    }
+
+    /// What an ACP agent is told after `session/new`.
+    ///
+    /// - Model and effort: the session's, unless the manifest puts the model in its config document
+    ///   (OpenCode 2), which reaches `acp` through the environment. An effort a model id already carries
+    ///   (agy's `gemini-4-neon-high`) is not sent again.
+    /// - Mode: the session's stored permission mode only. Otherwise the agent keeps its own (agy: `default`,
+    ///   which asks before edits and commands, as a terminal agy worker does).
+    /// - MCP: the JoinerCode server, except when something else hands it to the agent already: OpenCode's
+    ///   config document (`OPENCODE_CONFIG_CONTENT`, which `opencode acp` and `opencode2 acp` read), or the
+    ///   JoinerCode plugin for agy. So the tools are never registered twice.
+    static func acpOptions(manifest: HarnessManifest, session: Session, mcpCommand: [String],
+                           agyPluginInstalled: Bool) -> ACPLaunchOptions {
+        let opts = manifest.modelOptions
+        let modelInConfig = opts?.modelInConfig == true
+        let model = modelInConfig ? nil : session.model.flatMap { ModelOptions.isValidModelID($0) ? $0 : nil }
+        let effort: String? = {
+            guard !modelInConfig, let e = session.effort, opts?.effortLevels.contains(e) == true,
+                  opts?.modelCarriesEffort(model) != true else { return nil }
+            return e
+        }()
+        let configCarriesMCP = manifest.mcp == .opencodeConfigContent || manifest.mcp == .opencode2ConfigContent
+        let skipMCP = configCarriesMCP || (manifest.id == "agy" && agyPluginInstalled)
+        var servers: [ACPMCPServer] = []
+        if !skipMCP, let command = mcpCommand.first {
+            servers = [ACPMCPServer(name: "joiner", command: command, args: Array(mcpCommand.dropFirst()))]
+        }
+        return ACPLaunchOptions(model: model, effort: effort, mode: session.permissionMode, mcpServers: servers)
+    }
+
     /// `joiner mcp` with the session's tool toggles, role and profile as arguments, because some
     /// harnesses (Codex) start MCP servers with a filtered environment.
     static func mcpCommand(joinerCLIPath: String, session: Session, profile: String, token: String? = nil) -> [String] {
@@ -245,23 +316,6 @@ public final class HarnessSessionLauncher: SessionLauncher, OptionLaunching, Dir
         codexServers.withLock { $0[session.id]?.socket }
     }
 
-    /// Chat mode: `claude -p` with stream-json in and out. The PTY is switched to raw, no echo, and
-    /// `cat` feeds its input to claude through a pipe, so long messages aren't cut at the terminal's
-    /// line limit and a first message can go in ahead of the owner's.
-    static func chatLaunch(executable: String, arguments: [String], env: inout [String: String],
-                           firstMessage: String?) -> (String, [String]) {
-        if let m = firstMessage?.trimmingCharacters(in: .whitespacesAndNewlines), !m.isEmpty {
-            env["JOINER_CHAT_FIRST"] = String(decoding: ChatStreamParser.userMessage(m), as: UTF8.self)
-        }
-        let script = """
-        stty -echo -icanon 2>/dev/null
-        if [ -n "$JOINER_CHAT_FIRST" ]; then { printf '%s' "$JOINER_CHAT_FIRST"; cat; } | "$0" "$@"; else cat | "$0" "$@"; fi
-        """
-        let flags = ["-p", "--input-format", "stream-json", "--output-format", "stream-json",
-                     "--include-partial-messages", "--verbose", "--permission-prompts", "none"]
-        return ("/bin/sh", ["-c", script, executable] + arguments + flags)
-    }
-
     public func readableWatchPath(session: Session, conversationID: String) -> String? {
         session.harnessID == "agy" ? AgyTranscript.path(conversationID: conversationID, directory: agyFolder(session)) : nil
     }
@@ -288,6 +342,15 @@ public final class HarnessSessionLauncher: SessionLauncher, OptionLaunching, Dir
                 var o = JoinerDaemonKit.HookOutcome()
                 o.subagents = signals
                 daemon.apply(outcome: o, to: sid)
+            },
+            onTurn: { event in
+                // The terminal UI has no hooks: its rollout is what says a turn ended.
+                switch event {
+                case .started: daemon.apply(outcome: JoinerDaemonKit.HookOutcome(newState: .working), to: sid)
+                case .finished(let message):
+                    daemon.apply(outcome: JoinerDaemonKit.HookOutcome(newState: .done, resolvesAttention: true,
+                                                                      lastMessage: message), to: sid)
+                }
             })
         codexWatchers.withLock { $0.updateValue(watcher, forKey: sid) }?.stop()
         watcher.start()

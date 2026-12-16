@@ -30,6 +30,46 @@ private func roundTrip(_ page: ReadableTurnsPage) throws -> ReadableTurnsPage {
         #expect(ReadableRequest(nil).after == nil)
     }
 
+    /// Phones ask for a short first page; the cap rides in the `since` slot so older daemons ignore it.
+    @Test func firstPageLimit() throws {
+        let raw = ReadableCursor.delta(since: nil, after: nil, limit: 3)
+        #expect(raw == "delta:~3:")
+        let r = ReadableRequest(raw)
+        #expect(r.delta && r.limit == 3 && r.since == nil && r.after == nil)
+        // Only a first page carries it.
+        #expect(ReadableCursor.delta(since: "e.4", after: nil, limit: 3) == ReadableCursor.delta(since: "e.4", after: nil))
+        #expect(ReadableCursor.delta(since: nil, after: "t1", limit: 3) == ReadableCursor.delta(since: nil, after: "t1"))
+        #expect(ReadableRequest("delta:~x:").limit == nil && ReadableRequest("delta:~0:").limit == nil)
+
+        var log = ReadableTurnLog()
+        for i in 0..<10 { log.append(agent("a\(i)", "text \(i)")) }
+        let sid = "limit-\(UUID().uuidString)"
+        defer { ReadableDeltas.drop(sid) }
+        let first = ReadableDeltas.shape(log.page(after: nil, limit: 200), r, sid: sid, conversationID: "c", forward: true)
+        #expect(first.turns.map(\.id) == ["a7", "a8", "a9"])
+        #expect(first.hasEarlier == true && first.cursor == "a9" && first.revision != nil)
+        // The turns left out come back with `before`.
+        let back = ReadableRequest(ReadableCursor.delta(since: nil, after: ReadableCursor.before("a7")))
+        let older = ReadableDeltas.shape(ReadableTurnsPage(available: true, turns: Array(log.turns(before: "a7", limit: 150) ?? []),
+                                                           cursor: "a9", hasEarlier: false),
+                                         back, sid: sid, conversationID: "c", forward: false)
+        #expect(older.turns.count == 7)
+        // The next forward page is a delta against the three held.
+        log.append(agent("a10", "new"))
+        let next = try roundTrip(ReadableDeltas.shape(log.page(after: first.cursor, limit: 200),
+                                                      ReadableRequest(ReadableCursor.delta(since: first.revision, after: first.cursor)),
+                                                      sid: sid, conversationID: "c", forward: true))
+        #expect(next.expanded(holding: first.turns)?.turns.map(\.id) == ["a9", "a10"])
+        // A page that fits needs no cut, and a plain reader is never cut.
+        let small = ReadableDeltas.shape(ReadableTurnsPage(available: true, turns: [agent("x", "y")], cursor: "x", hasEarlier: false),
+                                         ReadableRequest(ReadableCursor.delta(since: nil, after: nil, limit: 3)),
+                                         sid: sid + "b", conversationID: "c", forward: true)
+        #expect(small.turns.count == 1 && small.hasEarlier == false)
+        ReadableDeltas.drop(sid + "b")
+        let plain = ReadableDeltas.shape(log.page(after: nil, limit: 200), ReadableRequest(nil), sid: sid, conversationID: "c", forward: true)
+        #expect(plain.turns.count == 11)
+    }
+
     @Test func deltaSendsOnlyChangedTurnsAndAddedText() throws {
         var log = ReadableTurnLog()
         log.append(owner("u1"))

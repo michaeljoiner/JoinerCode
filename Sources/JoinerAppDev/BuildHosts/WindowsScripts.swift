@@ -198,13 +198,22 @@ public enum WindowsScripts {
       if((Test-Path -LiteralPath $cargoBin) -and (($env:PATH -split ';') -notcontains $cargoBin)){ $env:PATH=$env:PATH+';'+$cargoBin }
       if($mode -eq 'shell'){
         $line=$JArgs[5]
+        # The Unix gradlew script can't start here: call the project's gradlew.bat, or a batch file that runs the
+        # wrapper jar when there is none. joiner-gradlew only returns the path; a function that ran the build
+        # would hide its exit code, and a failed build would read as a success.
+        $line=$line -replace '(?<!&)&\s*(\./|\.\\)?gradlew(?=\s|$)','& (joiner-gradlew)'
+        $line=$line -replace '(^|[;|(\n]\s*|&&\s*)(\./|\.\\)?gradlew(?=\s|$)','$1& (joiner-gradlew)'
         $host7=(Get-Command pwsh.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
         if(-not $host7){ $host7=(Get-Command powershell.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source }
-        $prelude='$ProgressPreference=''SilentlyContinue''; '
+        $prelude='$ProgressPreference=''SilentlyContinue''; function joiner-gradlew { if(Test-Path -LiteralPath "gradlew.bat"){ (Resolve-Path -LiteralPath "gradlew.bat").ProviderPath } else { $b=Join-Path $env:TEMP "joiner-gradlew.bat"; [IO.File]::WriteAllText($b,"@java -classpath gradle\wrapper\gradle-wrapper.jar org.gradle.wrapper.GradleWrapperMain %*`r`n"); $b } }; '
         $enc=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($prelude+$line))
         $p=Start-Native $host7 @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-OutputFormat','Text','-EncodedCommand',$enc) $dir $true
       } else {
         $exe=$JArgs[5]
+        if($exe -match '^(\./|\.\\)?gradlew$'){
+          if(Test-Path -LiteralPath (Join-Path $dir 'gradlew.bat')){ $exe=Join-Path $dir 'gradlew.bat' }
+          else { $JArgs=@($JArgs[0..4])+@('java','-classpath',(Join-Path $dir 'gradle\wrapper\gradle-wrapper.jar'),'org.gradle.wrapper.GradleWrapperMain')+@($JArgs | Select-Object -Skip 6); $exe='java' }
+        }
         $rest=@(); if($JArgs.Count -gt 6){ $rest=$JArgs[6..($JArgs.Count-1)] }
         $found=Get-Command $exe -ErrorAction SilentlyContinue | Where-Object { $_.CommandType -eq 'Application' } | Select-Object -First 1
         if(-not $found){ Warn ('joiner remote: '+$exe+' was not found on the build computer'); Finish 127 }
@@ -316,6 +325,12 @@ public enum WindowsScripts {
       Tool 'go' 'go.exe' @('version') $true
       Tool 'docker' 'docker.exe' @('--version') $true
       Tool 'gradle' 'gradle.bat' @() $false
+      # Gradle builds need a JDK and the Android SDK (with a platform installed). Only the SDK the variables
+      # name counts: local.properties isn't copied, so that's the one Gradle finds there.
+      if((Get-Command java.exe -CommandType Application -ErrorAction SilentlyContinue) -or ($env:JAVA_HOME -and (Test-Path -LiteralPath (Join-Path $env:JAVA_HOME 'bin\java.exe')))){ Say 'java=found' }
+      foreach($d in @($env:ANDROID_HOME,$env:ANDROID_SDK_ROOT)){
+        if($d -and (Test-Path -LiteralPath (Join-Path $d 'platforms'))){ Say 'android=found'; break }
+      }
       $vsw=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
       if(Test-Path -LiteralPath $vsw){
         $v=''; try{ $v=(& $vsw -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationVersion 2>$null | Select-Object -First 1) }catch{}

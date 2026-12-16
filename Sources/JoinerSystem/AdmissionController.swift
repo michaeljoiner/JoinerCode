@@ -817,7 +817,7 @@ public actor AdmissionController {
             try? await Task.sleep(for: .seconds(keep))
             await self?.dropBumped(wid)
         }
-        log("slot: grant for \"\(t.command.prefix(60))\" not used in \(Int(contendedGrantHold)) s while others wait, "
+        log("slot: grant for \"\(HeavyJobClassifier.label(t.command))\" not used in \(Int(contendedGrantHold)) s while others wait, "
             + "passed on; place kept at the front")
         schedulePump()
         notify(.grantPassedOn(t, waitID: wid, placeKeptFor: keep))
@@ -840,7 +840,7 @@ public actor AdmissionController {
         w.slot = nil
         w.orphan = nil
         jobQueue.insert(w, at: 0)
-        log("slot: \"\(w.command.prefix(60))\" back at the front of the line")
+        log("slot: \"\(HeavyJobClassifier.label(w.command))\" back at the front of the line")
         startRecheck()
         schedulePump()
         return 0
@@ -872,7 +872,7 @@ public actor AdmissionController {
         }
         unpark(id)
         running[t.id] = nil
-        log("slot: grant for \"\(t.command.prefix(60))\" not used in \(Int(grantHold)) s, freed")
+        log("slot: grant for \"\(HeavyJobClassifier.label(t.command))\" not used in \(Int(grantHold)) s, freed")
         schedulePump()
         notify(.unusedGrantReleased(t))
     }
@@ -891,7 +891,7 @@ public actor AdmissionController {
     public func release(_ ticket: HeavyJobTicket) {
         if let t = running[ticket.id] {
             recordRun(t)
-            if t.announced { log("slot: released \"\(t.command.prefix(60))\" after \(Int(Date().timeIntervalSince(t.since))) s") }
+            if t.announced { log("slot: released \"\(HeavyJobClassifier.label(t.command))\" after \(Int(Date().timeIntervalSince(t.since))) s") }
         }
         running[ticket.id] = nil
         for (wid, t) in parked where t.id == ticket.id { unpark(wid) }
@@ -1007,7 +1007,7 @@ public actor AdmissionController {
         case .bottom: to = jobQueue.count; w.passedBy = 0
         }
         jobQueue.insert(w, at: to)
-        log("slot: owner moved \"\(w.command.prefix(60))\" \(move.rawValue), now \(to + 1) of \(jobQueue.count)")
+        log("slot: owner moved \"\(HeavyJobClassifier.label(w.command))\" \(move.rawValue), now \(to + 1) of \(jobQueue.count)")
         signalChange(force: true)
         schedulePump()
         return true
@@ -1144,7 +1144,7 @@ public actor AdmissionController {
             peakHistory[memoryKey] = peaks
             peakUsed[memoryKey] = now
             savePeaks()
-            if t.announced { log("slot: \"\(t.command.prefix(60))\" peak \(Self.gib(peak)) GB (\(memoryKey))") }
+            if t.announced { log("slot: \"\(HeavyJobClassifier.label(t.command))\" peak \(Self.gib(peak)) GB (\(memoryKey))") }
         }
         guard t.hook else { return }
         guard d >= 1 else { return }
@@ -1154,7 +1154,7 @@ public actor AdmissionController {
         if runs.count > Self.historyDepth { runs.removeFirst(runs.count - Self.historyDepth) }
         durationHistory[key] = runs
         historyUsed[key] = now
-        log("slot: \(t.command.prefix(60)) ran \(Int(d)) s" + (peak > 0 ? ", peak \(Self.gib(peak)) GB" : ""))
+        log("slot: \(HeavyJobClassifier.label(t.command)) ran \(Int(d)) s" + (peak > 0 ? ", peak \(Self.gib(peak)) GB" : ""))
         saveRunTimes()
     }
 
@@ -1470,7 +1470,7 @@ public actor AdmissionController {
         for j in i..<jobQueue.count { jobQueue[j].passedBy += 1 }
         jobQueue.insert(w, at: i)
         signalChange()
-        if i < jobQueue.count - 1 { log("slot: quick job \"\(w.command.prefix(60))\" goes ahead of \(jobQueue.count - 1 - i)") }
+        if i < jobQueue.count - 1 { log("slot: quick job \"\(HeavyJobClassifier.label(w.command))\" goes ahead of \(jobQueue.count - 1 - i)") }
         return i
     }
 
@@ -2055,6 +2055,8 @@ public actor AdmissionController {
     /// When the queue last had work waiting, nothing running and nothing holding it, yet nothing started.
     private var stalledSince: Date?
     private var lastDiskRelief: Date?
+    /// Session and command pairs already told to split device work from their build (`adviseSplitOnce`).
+    private var splitAdvised: Set<String> = []
     private var diskRelief: (@Sendable () async -> DiskRelief.Result)?
     private var day = DayStats()
 
@@ -2086,6 +2088,13 @@ public actor AdmissionController {
     static let diskReliefInterval: TimeInterval = 30 * 60
     /// A build daemon whose CPU hasn't moved for this long is stopped when memory holds the queue.
     static let idleDaemonAfter: TimeInterval = 20 * 60
+
+    /// True the first time `session` sends `command`, false when it sends the same command again: a
+    /// bundled build is turned back once with advice to split it, then let through if the agent insists.
+    public func adviseSplitOnce(session: SessionID, command: String) -> Bool {
+        if splitAdvised.count > 500 { splitAdvised.removeAll() }
+        return splitAdvised.insert(session + "\u{1}" + command).inserted
+    }
 
     /// What frees disk when the floor holds the queue (`DiskRelief.run`); nil leaves disk alone.
     public func setDiskRelief(_ f: (@Sendable () async -> DiskRelief.Result)?) { diskRelief = f }
@@ -2127,20 +2136,20 @@ public actor AdmissionController {
             let active = cpu < p.cpu || Self.isActive(cpuDelta: cpu - p.cpu, window: window)
             p.cpu = cpu; p.checkedAt = now
             if active {
-                if p.warnedStuck { log("slot: \"\(t.command.prefix(60))\" is working again") }
+                if p.warnedStuck { log("slot: \"\(HeavyJobClassifier.label(t.command))\" is working again") }
                 p.lastActive = now; p.warnedStuck = false
             }
             let idle = now.timeIntervalSince(p.lastActive)
             if idle >= Self.stuckWarnAfter, !p.warnedStuck {
                 p.warnedStuck = true
-                log("slot: \"\(t.command.prefix(60))\" looks stuck: no CPU for \(Int(idle / 60)) min, \(jobQueue.count) waiting")
+                log("slot: \"\(HeavyJobClassifier.label(t.command))\" looks stuck: no CPU for \(Int(idle / 60)) min, \(jobQueue.count) waiting")
                 notify(.looksStuck(t, idleMinutes: Int(idle / 60), stopInMinutes: Int(((jobQueue.isEmpty ? Self.stuckStopAlone : Self.stuckStopAfter) - idle) / 60)))
                 signalChange(force: true)
             }
             if !p.warnedLong, let typical = typicalSeconds(kind: t.kind, command: t.command),
                now.timeIntervalSince(t.since) > Self.overrunLimit(typical: typical) {
                 p.warnedLong = true
-                log("slot: \"\(t.command.prefix(60))\" has run \(Int(now.timeIntervalSince(t.since) / 60)) min, usually \(Int((typical / 60).rounded(.up))) min")
+                log("slot: \"\(HeavyJobClassifier.label(t.command))\" has run \(Int(now.timeIntervalSince(t.since) / 60)) min, usually \(Int((typical / 60).rounded(.up))) min")
                 notify(.runningLong(t, minutes: Int(now.timeIntervalSince(t.since) / 60), usualMinutes: Int((typical / 60).rounded(.up))))
             }
             progress[t.id] = p
@@ -2172,7 +2181,7 @@ public actor AdmissionController {
         progress[t.id] = nil
         day.stuckStopped += 1
         let n = await ProcessTree.terminate(pids, protect: managedRoots)
-        log("slot: stopped stuck \"\(t.command.prefix(60))\" after \(idleMin) min with no CPU (\(n) processes), \(jobQueue.count) waiting")
+        log("slot: stopped stuck \"\(HeavyJobClassifier.label(t.command))\" after \(idleMin) min with no CPU (\(n) processes), \(jobQueue.count) waiting")
         notify(.stoppedStuck(t, idleMinutes: idleMin))
         await refreshJobs(force: true)
         signalChange(force: true)
@@ -2365,7 +2374,7 @@ public actor AdmissionController {
                                rodeAlong: rideAlong, waited: waited, weight: first.weight)
             hand(ticket, to: first)
             noteGrant(waited: waited)
-            log("slot: granted \"\(first.command.prefix(60))\" after waiting \(Int(waited)) s, "
+            log("slot: granted \"\(HeavyJobClassifier.label(first.command))\" after waiting \(Int(waited)) s, "
                 + "\(jobQueue.count) still queued" + (first.slot == nil ? ", agent away" : "")
                 + (i > 0 ? ", ahead of \(i) that can't start yet" : "") + (rideAlong ? ", riding along" : "")
                 + (running.count > 1 ? ", \(running.count) running" : "")
@@ -2405,7 +2414,7 @@ public actor AdmissionController {
             guard c.slot != nil, announcedSlot(of: c.sessionID) == nil else { continue }
             let d = poolDecision(c, snap)
             if d.block == nil {
-                log("slot: \"\(c.command.prefix(60))\" goes ahead of \"\(w.command.prefix(40))\" (its agent is away)")
+                log("slot: \"\(HeavyJobClassifier.label(c.command))\" goes ahead of \"\(HeavyJobClassifier.label(w.command, limit: 40))\" (its agent is away)")
                 return (j, d.rideAlong)
             }
         }
@@ -2417,7 +2426,7 @@ public actor AdmissionController {
     /// The jobs that take a place in the pool: tickets of their own (not a session's work inside its slot).
     private var poolMembers: [HeavyJobPool.Member] {
         running.values.filter { t in t.nestedIn.map { running[$0] == nil } ?? true }
-            .map { HeavyJobPool.Member(weight: $0.weight, label: $0.command.isEmpty ? $0.kind.rawValue : String($0.command.prefix(60)),
+            .map { HeavyJobPool.Member(weight: $0.weight, label: $0.command.isEmpty ? $0.kind.rawValue : HeavyJobClassifier.label($0.command),
                                         rodeAlong: $0.rodeAlong, expectedBytes: jobEstimate($0), measuredBytes: jobMemory[$0.id]?.now) }
     }
 

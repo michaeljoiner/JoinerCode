@@ -16,6 +16,7 @@ import com.joinercode.android.protocol.Proposal
 import com.joinercode.android.protocol.ServerEvent
 import com.joinercode.android.protocol.Session
 import com.joinercode.android.protocol.Subagent
+import com.joinercode.android.protocol.TournamentRunSummary
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -27,6 +28,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.JsonObject
 
+/** One pushed Reader page and its per-session sequence number. */
+data class ReaderPush(val seq: Int, val page: com.joinercode.android.protocol.ReadableTurnsPage)
+
 /** Everything the screens list, replaced as a whole on each change (cheap: lists of small values). */
 data class StoreState(
     val projects: List<Project> = emptyList(),
@@ -35,9 +39,12 @@ data class StoreState(
     val attention: List<Attention> = emptyList(),
     val harnesses: List<HarnessInfo> = emptyList(),
     val proposals: List<Proposal> = emptyList(),
+    val tasks: List<com.joinercode.android.protocol.BoardTask> = emptyList(),
     val subagents: Map<String, List<Subagent>> = emptyMap(),
     /** Bumps per session each time its readable turns change; feeds refetch when theirs moves. */
     val turnsRevision: Map<String, Int> = emptyMap(),
+    /** The newest page the daemon pushed per session (`readerDelta`); cleared on a new connection. */
+    val readerDelta: Map<String, ReaderPush> = emptyMap(),
     /** Keyed "sessionID/subagentID". */
     val subagentTurnsRevision: Map<String, Int> = emptyMap(),
     val hasSnapshot: Boolean = false,
@@ -51,7 +58,21 @@ data class StoreState(
     val buildHosts: List<BuildHostState>? = null,
     /** Recent remote jobs, newest first. */
     val remoteJobs: List<RemoteJob> = emptyList(),
+    /** Optional daemon features from its welcome (`DaemonFeature`). Empty when no welcome reached this phone. */
+    val features: Set<String> = emptySet(),
+    /** Tournament runs pushed with `tournamentUpdated`, newest first, at most 20. */
+    val tournaments: List<TournamentRunSummary> = emptyList(),
 ) {
+    /**
+     * True when the daemon listed [feature]. A phone behind the gateway never sees the daemon's welcome, so
+     * with no features known at all, [evidence] (a field only a daemon with the feature fills in) stands in
+     * for it. Features without evidence stay off then.
+     */
+    fun supports(feature: String, evidence: Boolean = false) = if (features.isEmpty()) evidence else feature in features
+
+    /** Some session carries chat driver fields, so the daemon has chatDriversV2. */
+    val seesChatDrivers: Boolean get() = sessions.any { it.driverCapabilities != null }
+
     fun remoteJob(id: String?) = id?.let { j -> remoteJobs.firstOrNull { it.id == j } }
 
     fun session(id: String) = sessions.firstOrNull { it.id == id }
@@ -61,6 +82,14 @@ data class StoreState(
     fun attentionFor(sessionID: String) = attention.firstOrNull { it.sessionID == sessionID }
     /** The permissions and questions a session waits on, oldest first. Subagents can ask in parallel. */
     fun requestsFor(sessionID: String) = attention.filter { it.sessionID == sessionID && it.asksOwner }.sortedBy { it.createdAt }
+    /**
+     * The cards an agent screen shows: its permissions and questions ([requestsFor]) plus its failure cards
+     * (`Attention.failure`), in [NeedsYouOrder].
+     */
+    fun cardsFor(sessionID: String) =
+        NeedsYouOrder.sorted(attention.filter { it.sessionID == sessionID && (it.asksOwner || it.isFailure) })
+    /** The open failure card of an ended chat session, if any. The agent list marks such a session as failed. */
+    fun failureFor(sessionID: String) = attention.firstOrNull { it.sessionID == sessionID && it.isFailure }
     fun sessionsIn(projectID: String) = sessions.filter { it.projectID == projectID }.sortedBy { it.startedAt }
 
     /** Permission and question items with their sessions, oldest first. */
@@ -68,6 +97,10 @@ data class StoreState(
         get() = attention.filter { it.asksOwner }
             .mapNotNull { a -> session(a.sessionID)?.let { a to it } }
             .sortedBy { it.first.createdAt }
+
+    /** Every open card, failures and idle prompts included, in [NeedsYouOrder]. What the Inbox shows. */
+    val inboxAttention: List<Attention>
+        get() = NeedsYouOrder.sorted(attention)
 
     /** Open proposals waiting on a decision (notices excluded), oldest first. */
     val pendingProposals: List<Proposal>
@@ -106,10 +139,12 @@ class ClientStore(private val sendEnvelope: (CommandEnvelope) -> Unit) {
             is ServerEvent.Snapshot -> s.copy(
                 projects = event.state.projects, accounts = event.state.accounts, sessions = event.state.sessions,
                 attention = event.state.attention, harnesses = event.state.harnesses,
+                tasks = event.state.tasks.orEmpty(),
                 proposals = event.state.proposals ?: emptyList(), subagents = event.state.subagents ?: emptyMap(),
                 // Deliveries the snapshot no longer lists settled long ago: keep ours so a bubble doesn't go back to sending.
                 deliveries = pruned(s.deliveries + (event.state.deliveries ?: emptyList()).associateBy { it.id }, java.time.Instant.now()),
                 hasSnapshot = true,
+                readerDelta = emptyMap(),
                 host = event.state.host ?: s.host,
                 buildHosts = event.state.buildHosts ?: s.buildHosts,
                 remoteJobs = event.state.remoteJobs?.let(::newestFirst) ?: s.remoteJobs,
@@ -118,6 +153,8 @@ class ClientStore(private val sendEnvelope: (CommandEnvelope) -> Unit) {
             is ServerEvent.ProjectRemoved -> s.copy(projects = s.projects.filter { it.id != event.id })
             is ServerEvent.AccountUpserted -> s.copy(accounts = s.accounts.upsert(event.account) { it.id })
             is ServerEvent.AccountRemoved -> s.copy(accounts = s.accounts.filter { it.id != event.id })
+            is ServerEvent.TaskUpserted -> s.copy(tasks = s.tasks.upsert(event.task) { it.id })
+            is ServerEvent.TaskRemoved -> s.copy(tasks = s.tasks.filterNot { it.id == event.id })
             is ServerEvent.SessionUpserted -> s.copy(sessions = s.sessions.upsert(event.session) { it.id })
             is ServerEvent.SessionRemoved -> s.copy(
                 sessions = s.sessions.filter { it.id != event.id },
@@ -132,6 +169,10 @@ class ClientStore(private val sendEnvelope: (CommandEnvelope) -> Unit) {
             is ServerEvent.ProposalUpserted -> s.copy(proposals = s.proposals.upsert(event.proposal) { it.id })
             is ServerEvent.ProposalRemoved -> s.copy(proposals = s.proposals.filter { it.id != event.id })
             is ServerEvent.TurnsChanged -> s.copy(turnsRevision = s.turnsRevision + (event.sessionID to (s.turnsRevision[event.sessionID] ?: 0) + 1))
+            is ServerEvent.ReaderDelta ->
+                // Keeps the newest: a lower or equal seq (late, duplicate) is dropped.
+                if ((s.readerDelta[event.sessionID]?.seq ?: -1) >= event.seq) s
+                else s.copy(readerDelta = s.readerDelta + (event.sessionID to ReaderPush(event.seq, event.page)))
             is ServerEvent.Subagents -> s.copy(subagents = if (event.list.isEmpty()) s.subagents - event.sessionID else s.subagents + (event.sessionID to event.list))
             is ServerEvent.SubagentTurnsChanged -> {
                 val key = event.sessionID + "/" + event.subagentID
@@ -148,6 +189,12 @@ class ClientStore(private val sendEnvelope: (CommandEnvelope) -> Unit) {
                 val m = event.marker
                 s.copy(turnMarkers = s.turnMarkers + (m.sessionID to ((s.turnMarkers[m.sessionID] ?: emptyList()) + m).takeLast(200)))
             }
+            is ServerEvent.Welcome -> s.copy(features = event.features.orEmpty().toSet())
+            is ServerEvent.TournamentUpdated -> {
+                val run = event.run
+                val i = if (run.runID == null) -1 else s.tournaments.indexOfFirst { it.runID == run.runID }
+                s.copy(tournaments = if (i >= 0) s.tournaments.toMutableList().also { it[i] = run } else (listOf(run) + s.tournaments).take(20))
+            }
             is ServerEvent.BuildHosts -> s.copy(buildHosts = event.hosts)
             is ServerEvent.RemoteJobUpserted -> s.copy(remoteJobs = newestFirst(s.remoteJobs.upsert(event.job) { it.id }).take(MAX_JOBS))
             is ServerEvent.Notification, is ServerEvent.RemoteJobOutput, is ServerEvent.Unknown -> s
@@ -160,6 +207,14 @@ class ClientStore(private val sendEnvelope: (CommandEnvelope) -> Unit) {
     fun applyRemoteBuilds(hosts: List<BuildHostState>?, jobs: List<RemoteJob>?) {
         val s = _state.value
         _state.value = s.copy(buildHosts = hosts ?: s.buildHosts, remoteJobs = jobs?.let { newestFirst(it).take(MAX_JOBS) } ?: s.remoteJobs)
+    }
+
+    /** Runs fetched with `listTournaments`; a run already pushed keeps its pushed (newer) copy. */
+    @Synchronized
+    fun applyTournaments(listed: List<TournamentRunSummary>) {
+        val s = _state.value
+        val known = s.tournaments.mapNotNull { it.runID }.toSet()
+        _state.value = s.copy(tournaments = (s.tournaments + listed.filter { it.runID == null || it.runID !in known }).take(20))
     }
 
     /** The saved copy shown before the Mac answers (read only). */
@@ -176,8 +231,8 @@ class ClientStore(private val sendEnvelope: (CommandEnvelope) -> Unit) {
     }
 
     /** Sends a command and waits for its reply's payload JSON, or throws the daemon's error. */
-    suspend fun request(command: Command, timeoutMs: Long = 30_000): String? {
-        val envelope = CommandEnvelope(command)
+    suspend fun request(command: Command, timeoutMs: Long = 30_000, requestID: String? = null): String? {
+        val envelope = if (requestID != null) CommandEnvelope(command, requestID) else CommandEnvelope(command)
         val d = CompletableDeferred<String?>()
         synchronized(this) { pending[envelope.requestID] = d }
         try {

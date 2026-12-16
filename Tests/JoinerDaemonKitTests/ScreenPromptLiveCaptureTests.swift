@@ -307,7 +307,8 @@ Review your answers
         #expect(p.steps == 2)
         let ticked = try #require(Self.read("claude", Self.claude_ask_q2_ticked))
         #expect(ticked.options.map(\.checked) == [true, false, true, nil])
-        #expect(ticked.signature == p.signature)
+        // The same question, but an answer has to mean the boxes as they are now.
+        #expect(ticked.title == p.title && ticked.signature != p.signature)
     }
 
     /// "Review your answers" with "1. Submit answers / 2. Cancel" and no key hint under it. Unread, a

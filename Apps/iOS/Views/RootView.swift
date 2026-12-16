@@ -15,7 +15,7 @@ struct RootView: View {
             if model.isPaired { tabs } else { PairingView() }
         }
         .preferredColorScheme(.dark)
-        .tint(JC.accent)
+        .tint(QI.accent)
         .overlay(alignment: .top) { BannerView() }
         // Covers the first frames, before the cover window exists. The window covers sheets too.
         .overlay { if coverShown { LockView() } }
@@ -52,27 +52,17 @@ struct RootView: View {
         }
     }
 
+    /// Inbox, Agents, Settings, the same three tabs in the same order as Android. The computer's page
+    /// (health, simulators, usage, builds) is under Settings > Computers.
     @ViewBuilder private var tabs: some View {
         @Bindable var model = model
         TabView(selection: $model.selectedTab) {
-            Tab("Agents", systemImage: "square.stack.3d.up", value: AppTab.agents) { HomeView() }
             Tab("Inbox", systemImage: "tray", value: AppTab.inbox) { InboxView() }
                 .badge(model.inboxTotal)
-            Tab(computerTabTitle, systemImage: computerTabSymbol, value: AppTab.mac) { MacStatusView() }
+            Tab("Agents", systemImage: "square.stack.3d.up", value: AppTab.agents) { HomeView() }
             Tab("Settings", systemImage: "gearshape", value: AppTab.settings) { SettingsView() }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
-    }
-
-    /// One computer: "Mac" (or "PC"), as before. Several: "Computers".
-    private var computerTabTitle: String {
-        guard model.computers.count == 1, let only = model.computers.first else { return "Computers" }
-        return only.kind == .mac ? "Mac" : (only.kind == .windows ? "PC" : "Computer")
-    }
-
-    private var computerTabSymbol: String {
-        guard model.computers.count == 1, let only = model.computers.first else { return "desktopcomputer" }
-        return only.kind.symbol
     }
 }
 

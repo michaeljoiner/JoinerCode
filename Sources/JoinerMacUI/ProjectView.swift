@@ -13,7 +13,7 @@ struct ProjectView: View {
     private var current: Session? { model.currentSession(in: project.id) }
     private var panel: SidePanel? { model.panels[project.id] }
     private var page: ProjectPage { model.pages[project.id] ?? .agents }
-    @AppStorage("showChangesView") private var changesEnabled = false
+    @AppStorage("showChangesView") private var changesEnabled = true
     /// Side-by-side sessions that still exist and run.
     private var splitIDs: [SessionID] {
         let rows = agents
@@ -30,7 +30,11 @@ struct ProjectView: View {
     var body: some View {
         VStack(spacing: 0) {
             ProjectHeader(project: project, current: current)
-            if page == .agents {
+            if page == .agents && panel == .board {
+                BoardPanel(project: project).id(project.id)
+            } else if page == .agents && panel == .devices && model.expandedDevices {
+                DevicesPanel(project: project).id(project.id)
+            } else if page == .agents {
                 HStack(spacing: 0) {
                     mainColumn
                     if let panel {
@@ -50,9 +54,9 @@ struct ProjectView: View {
                 pageView.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        // A newly shown agent gets the keyboard in its terminal.
+        // A newly shown agent gets the keyboard: the composer for a chat session, the terminal otherwise.
         .onChange(of: current?.id, initial: true) { _, new in
-            if new != nil { TerminalPool.shared.requestFocus() }
+            if new != nil && panel != .board && !(panel == .devices && model.expandedDevices) { model.focusAgentInput() }
         }
     }
 

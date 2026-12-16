@@ -27,10 +27,13 @@ struct ProjectAgents: Equatable, Sendable {
     var all: [Session] = []
     /// The live coordinator, if any.
     var coordinator: Session?
-    /// Live sessions other than the coordinator, in the user's tab order.
+    /// Live sessions other than the coordinator, in the user's tab order. An ended session with an open
+    /// failure card stays here (marked failed) until the card is answered or dismissed.
     var workers: [Session] = []
-    /// Ended sessions, oldest first.
+    /// Ended sessions, oldest first. The History row lists these.
     var ended: [Session] = []
+    /// Sessions with an open failure card (`Attention.failure`) that hasn't been dismissed.
+    var failed: Set<SessionID> = []
     /// Attention items on this project's agents (`.idle` notes excluded).
     var needYou = 0
     /// Working or starting.
@@ -98,12 +101,14 @@ extension AppModel {
         let projectOf = Dictionary(inputs.sessions.map { ($0.id, $0.projectID) }, uniquingKeysWith: { a, _ in a })
         let stateOf = Dictionary(inputs.sessions.map { ($0.id, $0.state) }, uniquingKeysWith: { a, _ in a })
         var needYouByProject: [ProjectID: Int] = [:]
+        var failedIDs: Set<SessionID> = []
         var t = SessionTally()
         // Limit notices and dismissed items don't count (AppModel+Attention.swift).
         for a in inputs.attention where a.kind != .idle
             && Self.attentionShows(a, state: stateOf[a.sessionID], dismissed: inputs.dismissed) {
             t.needYou += 1
             if let p = projectOf[a.sessionID] { needYouByProject[p, default: 0] += 1 }
+            if a.failure != nil { failedIDs.insert(a.sessionID) }
         }
         for s in inputs.sessions {
             if s.state == .working || s.state == .starting { t.working += 1 }
@@ -117,12 +122,14 @@ extension AppModel {
         for gone in rowBoxes.keys where !ids.contains(gone) { rowBoxes[gone] = nil }
         for id in ids {
             let all = (grouped[id] ?? []).sorted { $0.startedAt < $1.startedAt }
-            let live = all.filter { $0.state != .exited }
+            let rows = Self.splitRows(all, failed: failedIDs)
+            let live = rows.live
             var row = ProjectAgents()
             row.all = all
             row.coordinator = live.first { $0.isCoordinator }
             row.workers = orderedTabs(live.filter { !$0.isCoordinator }, in: id)
-            row.ended = all.filter { $0.state == .exited }
+            row.ended = rows.ended
+            row.failed = failedIDs.intersection(all.map(\.id))
             row.needYou = needYouByProject[id] ?? 0
             row.working = live.filter { $0.state == .working || $0.state == .starting }.count
             let box: ProjectAgentsBox
@@ -130,5 +137,20 @@ extension AppModel {
             box.update(row)
         }
         return true
+    }
+
+    /// Live rows and History rows. An ended session with an open failure card stays with the live ones
+    /// (5.3.2), so the failure is seen where the agent was.
+    nonisolated static func splitRows(_ all: [Session], failed: Set<SessionID>) -> (live: [Session], ended: [Session]) {
+        var live: [Session] = [], ended: [Session] = []
+        for s in all {
+            if s.state != .exited || failed.contains(s.id) { live.append(s) } else { ended.append(s) }
+        }
+        return (live, ended)
+    }
+
+    /// The status mark of a session's sidebar row.
+    func statusMark(for s: Session) -> StatusMark {
+        StatusMark.of(s.state, failureCard: agents(in: s.projectID).failed.contains(s.id))
     }
 }

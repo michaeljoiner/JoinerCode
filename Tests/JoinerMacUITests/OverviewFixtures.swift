@@ -81,24 +81,22 @@ enum OverviewFixtures {
     }
 
     static func snapshot(projects: [Project]? = nil, sessions: [Session]? = nil, attention: [Attention]? = nil,
-                         proposals: [Proposal]? = nil, accounts: [Account]? = nil,
+                         proposals: [Proposal]? = nil,
                          waitingDismissed: [SessionID: String] = [:]) -> OverviewSnapshot {
         let list = sessions ?? Self.sessions
         return OverviewSnapshot.build(
             projects: projects ?? [bible, tennis, mow, walkie, jobs], sessions: list,
             attention: attention ?? Self.attention, proposals: proposals ?? Self.proposals,
-            accounts: accounts ?? Self.accounts, harnesses: [],
             title: { $0.title }, lastMessage: { $0.lastMessage },
             dismissable: { a, s in AppModel.attentionDismissable(a, session: s) },
-            waitingDismissed: waitingDismissed, now: now)
+            waitingDismissed: waitingDismissed)
     }
 
     static func live(_ sessions: [Session]) -> @MainActor (SessionID) -> OverviewLive {
         let byID = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         return { id in
             let s = byID[id]
-            return OverviewLive(activity: s?.activity, lastMessage: s?.lastMessage, updatedAt: s?.updatedAt ?? now,
-                                contextPercent: s?.metrics?.contextPercent)
+            return OverviewLive(updatedAt: s?.updatedAt ?? now)
         }
     }
 }

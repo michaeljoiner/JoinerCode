@@ -7,7 +7,9 @@ public struct AdbDevice: Sendable, Equatable, Hashable, Identifiable {
     public var product: String?
     public var transportID: String?
     public var id: String { serial }
-    public var isEmulator: Bool { serial.hasPrefix("emulator-") }
+    /// An emulator, or an app running under apksim (`apksim:<instance>`), which the emulator tools also drive.
+    public var isEmulator: Bool { serial.hasPrefix("emulator-") || isApkSim }
+    public var isApkSim: Bool { ApkSim.isApkSim(serial) }
 }
 
 public struct AndroidNode: Sendable, Equatable, Codable {
@@ -28,6 +30,13 @@ public struct Adb: Sendable {
 
     public init(runner: any CommandRunner = ProcessRunner()) { self.runner = runner }
 
+    /// `apksim:` serials are apps run by apksim, driven with droidsim's own commands (see ApkSim).
+    func apksim(_ serial: String) async -> ApkSim {
+        await ApkSimRuns.shared.touch(serial)
+        return ApkSim(runner: runner)
+    }
+    func sim(_ serial: String?) -> Bool { serial.map(ApkSim.isApkSim) ?? false }
+
     func spec(_ serial: String?, _ args: [String], timeout: TimeInterval? = 60) -> CommandSpec {
         CommandSpec("adb", (serial.map { ["-s", $0] } ?? []) + args, timeout: timeout)
     }
@@ -37,7 +46,7 @@ public struct Adb: Sendable {
     }
 
     public func devices() async throws -> [AdbDevice] {
-        Self.parseDevices(try await run(nil, ["devices", "-l"]).out)
+        Self.parseDevices(try await run(nil, ["devices", "-l"]).out) + ApkSim.devices()
     }
 
     public static func parseDevices(_ text: String) -> [AdbDevice] {
@@ -53,6 +62,7 @@ public struct Adb: Sendable {
     }
 
     public func install(_ serial: String, apkPath: String, replace: Bool = true, grantPermissions: Bool = false) async throws {
+        if sim(serial) { return try await apksim(serial).install(serial, apkPath: apkPath) }
         var a = ["install"]
         if replace { a.append("-r") }
         if grantPermissions { a.append("-g") }
@@ -68,6 +78,7 @@ public struct Adb: Sendable {
     }
     public func forceStop(_ serial: String, package: String) async throws {
         try SafeInput.require(SafeInput.isValidPackage(package), "package", package)
+        if sim(serial) { return try await apksim(serial).forceStop(serial, package: package) }
         try await run(serial, ["shell", "am", "force-stop", package])
     }
     public func grant(_ serial: String, package: String, permission: String) async throws {
@@ -81,6 +92,12 @@ public struct Adb: Sendable {
         // `adb shell` re-parses its arguments on the device, so only plain identifiers get through.
         try SafeInput.require(SafeInput.isValidPackage(package), "package", package)
         if let activity { try SafeInput.require(SafeInput.isValidActivity(activity), "activity", activity) }
+        if sim(serial) {
+            // apksim runs one app per instance; am start brings its activity (or another exported one) up.
+            let component = activity.map { "\(package)/\($0)" } ?? package
+            return try await apksim(serial).startActivity(serial, activity == nil ? ["-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", component]
+                                                                        : ["-n", component])
+        }
         if let activity {
             try await run(serial, ["shell", "am", "start", "-n", "\(package)/\(activity)"])
         } else if let component = try await launcherActivity(serial, package: package) {
@@ -106,6 +123,10 @@ public struct Adb: Sendable {
     }
 
     public func openDeepLink(_ serial: String, url: String, package: String? = nil) async throws {
+        if sim(serial) {
+            if let package { try SafeInput.require(SafeInput.isValidPackage(package), "package", package) }
+            return try await apksim(serial).startActivity(serial, ["-a", "android.intent.action.VIEW", "-d", url] + (package.map { [$0] } ?? []))
+        }
         var a = ["shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", Self.shellQuote(url)]
         if let package {
             try SafeInput.require(SafeInput.isValidPackage(package), "package", package)
@@ -116,15 +137,21 @@ public struct Adb: Sendable {
 
     // Input
 
-    public func tap(_ serial: String, x: Int, y: Int) async throws { try await run(serial, ["shell", "input", "tap", "\(x)", "\(y)"]) }
+    public func tap(_ serial: String, x: Int, y: Int) async throws {
+        if sim(serial) { return try await apksim(serial).tap(serial, x: x, y: y) }
+        try await run(serial, ["shell", "input", "tap", "\(x)", "\(y)"])
+    }
     public func text(_ serial: String, _ text: String) async throws {
+        if sim(serial) { return try await apksim(serial).text(serial, text) }
         try await run(serial, ["shell", "input", "text", Self.shellQuote(Self.escapeInputText(text))])
     }
     public func swipe(_ serial: String, fromX: Int, fromY: Int, toX: Int, toY: Int, durationMs: Int = 300) async throws {
+        if sim(serial) { return try await apksim(serial).swipe(serial, fromX: fromX, fromY: fromY, toX: toX, toY: toY, durationMs: durationMs) }
         try await run(serial, ["shell", "input", "swipe", "\(fromX)", "\(fromY)", "\(toX)", "\(toY)", "\(durationMs)"])
     }
     public func keyEvent(_ serial: String, _ key: String) async throws {
         try SafeInput.require(SafeInput.isValidKey(key), "key", key)
+        if sim(serial) { return try await apksim(serial).key(serial, key) }
         try await run(serial, ["shell", "input", "keyevent", key])
     }
 
@@ -135,6 +162,7 @@ public struct Adb: Sendable {
     // Capture
 
     public func screenshot(_ serial: String) async throws -> Data {
+        if sim(serial) { return try await apksim(serial).screenshot(serial) }
         let r = try await run(serial, ["exec-out", "screencap", "-p"], timeout: 30)
         guard r.stdout.starts(with: [0x89, 0x50, 0x4E, 0x47]) else { throw AppDevError.parse("screencap output is not a PNG") }
         return r.stdout
@@ -185,6 +213,7 @@ public struct Adb: Sendable {
     // Settings
 
     public func setDarkMode(_ serial: String, _ on: Bool) async throws {
+        if sim(serial) { return try await apksim(serial).setNight(serial, on) }
         try await run(serial, ["shell", "cmd", "uimode", "night", on ? "yes" : "no"])
     }
     public func setFontScale(_ serial: String, _ scale: Double) async throws {
@@ -272,6 +301,7 @@ public struct Adb: Sendable {
     // Accessibility tree
 
     public func dumpUI(_ serial: String) async throws -> [AndroidNode] {
+        if sim(serial) { return try await apksim(serial).dumpUI(serial) }
         let r = try await run(serial, ["exec-out", "uiautomator", "dump", "/dev/tty"], timeout: 30)
         return try UIAutomatorParser.parse(r.out)
     }

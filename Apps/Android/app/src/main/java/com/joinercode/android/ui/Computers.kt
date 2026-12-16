@@ -73,8 +73,8 @@ import com.joinercode.android.app.Route
 import com.joinercode.android.remote.PairingCode
 import com.joinercode.android.store.StoreState
 
-/** What waits on you on one computer: questions, permissions and open proposals. */
-val StoreState.inboxCount: Int get() = attention.count { it.asksOwner } + openProposals.size
+/** What waits on you on one computer: every open card (failures and idle prompts included) and open proposal. */
+val StoreState.inboxCount: Int get() = InboxContent.count(this)
 
 /** The badge: every computer's requests added up, so nothing waits unseen on a page you aren't on. */
 @Composable
@@ -120,7 +120,7 @@ fun ComputerLabel(link: MacLink, modifier: Modifier = Modifier) {
 @Composable
 fun LinkDot(link: MacLink, size: Dp = 8.dp) {
     val connected by link.transport.connected.collectAsState()
-    Dot(if (connected) JC.c.green else JC.c.red, size)
+    Dot(if (connected) JC.c.text2 else JC.c.red, size)
 }
 
 /** One dot per page, the current one filled. The last page (Add computer) shows as a small plus. */
@@ -244,7 +244,7 @@ private fun ComputerStatus(model: AppModel, link: MacLink, index: Int, count: In
         val what = listOfNotNull(host?.osVersion ?: computer.platform.label, host?.arch, host?.name?.takeIf { it.isNotBlank() && it != computer.name })
         Text(what.joinToString(" · "), Modifier.padding(horizontal = 20.dp), color = c.text2, fontSize = 13.sp)
         Text("Key ${PairingCode.fingerprint(link.mac.macKey)} · port ${link.mac.port}", Modifier.padding(horizontal = 20.dp), color = c.text2, fontSize = 13.sp)
-        if (readOnly) Text("This phone is watch only: the $kind lets it read but not act.", Modifier.padding(20.dp, 6.dp), color = c.amber, fontSize = 14.sp)
+        if (readOnly) Text("This phone is watch only: the $kind lets it read but not act.", Modifier.padding(20.dp, 6.dp), color = c.text2, fontSize = 14.sp)
         HorizontalDivider(color = c.line, modifier = Modifier.padding(top = 12.dp))
 
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
@@ -335,7 +335,7 @@ private fun ComputerRow(model: AppModel, link: MacLink, index: Int, count: Int) 
         Column(Modifier.weight(1f)) {
             Text(computer.name, color = c.text, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Dot(if (connected) c.green else c.red, 7.dp)
+                Dot(if (connected) c.text2 else c.red, 7.dp)
                 Text(
                     listOfNotNull(
                         when { connected -> "Connected" + (rtt?.let { ", $it ms" } ?: ""); notPaired -> "No longer knows this phone"; else -> "Unreachable" },

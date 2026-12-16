@@ -36,8 +36,10 @@ enum CodexWebSocket {
     static func text(_ s: String, maskKey: [UInt8]? = nil) -> [UInt8] { encode(opcode: 0x1, payload: Array(s.utf8), maskKey: maskKey) }
 
     /// Incremental decoder: feed bytes as they arrive, get whole messages (fragments joined).
+    /// Uses an advancing head cursor so draining bursts of frames stays O(n) with zero per-frame memmove.
     struct Decoder {
         private var buffer: [UInt8] = []
+        private var head = 0
         private var fragments: [UInt8] = []
         private var fragmentOpcode: UInt8?
         /// A frame past this size is a broken stream.
@@ -46,37 +48,54 @@ enum CodexWebSocket {
 
         mutating func feed(_ bytes: [UInt8]) -> [Frame] {
             guard !failed else { return [] }
-            buffer += bytes
+            if head == buffer.count {
+                buffer.removeAll(keepingCapacity: buffer.count <= 262_144)
+                head = 0
+            }
+            buffer.append(contentsOf: bytes)
             var frames: [Frame] = []
-            var pos = 0
-            parsing: while buffer.count - pos >= 2 {
+            var pos = head
+            let count = buffer.count
+            parsing: while count - pos >= 2 {
                 let b0 = buffer[pos], b1 = buffer[pos + 1]
                 let fin = b0 & 0x80 != 0, opcode = b0 & 0x0F, masked = b1 & 0x80 != 0
-                var len = Int(b1 & 0x7F), head = 2
+                var len = Int(b1 & 0x7F), hdr = 2
                 if len == 126 {
-                    guard buffer.count - pos >= 4 else { break parsing }
-                    len = Int(buffer[pos + 2]) << 8 | Int(buffer[pos + 3]); head = 4
+                    guard count - pos >= 4 else { break parsing }
+                    len = Int(buffer[pos + 2]) << 8 | Int(buffer[pos + 3]); hdr = 4
                 } else if len == 127 {
-                    guard buffer.count - pos >= 10 else { break parsing }
+                    guard count - pos >= 10 else { break parsing }
                     var v: UInt64 = 0
                     for i in 0..<8 { v = v << 8 | UInt64(buffer[pos + 2 + i]) }
                     guard v <= UInt64(Self.maxPayload) else { failed = true; break parsing }
-                    len = Int(v); head = 10
+                    len = Int(v); hdr = 10
                 }
                 let maskLen = masked ? 4 : 0
-                guard buffer.count - pos >= head + maskLen + len else { break parsing }
-                var payload = Array(buffer[(pos + head + maskLen)..<(pos + head + maskLen + len)])
+                guard count - pos >= hdr + maskLen + len else { break parsing }
+                let payloadStart = pos + hdr + maskLen
+                let payloadEnd = payloadStart + len
+                var payload = Array(buffer[payloadStart..<payloadEnd])
                 if masked {
-                    let k = Array(buffer[(pos + head)..<(pos + head + 4)])
-                    for i in payload.indices { payload[i] ^= k[i % 4] }
+                    let m0 = buffer[pos + hdr], m1 = buffer[pos + hdr + 1], m2 = buffer[pos + hdr + 2], m3 = buffer[pos + hdr + 3]
+                    let mask = (m0, m1, m2, m3)
+                    for i in payload.indices {
+                        let k: UInt8
+                        switch i & 3 {
+                        case 0: k = mask.0
+                        case 1: k = mask.1
+                        case 2: k = mask.2
+                        default: k = mask.3
+                        }
+                        payload[i] ^= k
+                    }
                 }
-                pos += head + maskLen + len
+                pos = payloadEnd
                 switch opcode {
                 case 0x0:   // continuation
-                    fragments += payload
+                    fragments.append(contentsOf: payload)
                     if fin, let op = fragmentOpcode {
                         if op == 0x1, let s = String(bytes: fragments, encoding: .utf8) { frames.append(.text(s)) }
-                        fragments = []; fragmentOpcode = nil
+                        fragments.removeAll(keepingCapacity: fragments.count <= 65_536); fragmentOpcode = nil
                     }
                 case 0x1, 0x2:
                     if fin {
@@ -88,7 +107,14 @@ enum CodexWebSocket {
                 default: break
                 }
             }
-            if pos > 0 { buffer.removeFirst(pos) }
+            head = pos
+            if head == buffer.count {
+                buffer.removeAll(keepingCapacity: buffer.count <= 262_144)
+                head = 0
+            } else if head >= buffer.count / 2 && head >= 4096 {
+                buffer.removeFirst(head)
+                head = 0
+            }
             return frames
         }
     }

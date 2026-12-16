@@ -145,4 +145,35 @@ import JoinerProtocol
 
         Self.note("clean:", try await compute.cleanMirrors(name: "pc"))
     }
+
+    /// The probe's java and android, and `gradlew` running gradlew.bat in both command forms. Leaves its small
+    /// mirror behind: cleaning would remove every project's mirror on a host that is in use.
+    @Test(.enabled(if: target != nil), .timeLimit(.minutes(5))) func gradlewRunsTheBatFile() async throws {
+        let parts = (Self.target ?? "").split(separator: "@", maxSplits: 1).map(String.init)
+        let (user, hostname) = parts.count == 2 ? (parts[0], parts[1]) : (nil, parts.first ?? "")
+        let key = ProcessInfo.processInfo.environment["JOINER_LIVE_BUILD_KEY"]
+            ?? FileManager.default.homeDirectoryForCurrentUser.appending(path: ".ssh/joinercode_buildhost").path
+        let support = try BuildHostsTests.tempDir("live-gradle-support"), project = try BuildHostsTests.tempDir("live-gradle-proj")
+        defer { for d in [support, project] { try? FileManager.default.removeItem(at: d) } }
+        _ = try await RemoteCommand.run(["/usr/bin/git", "init", "-q", project.path])
+        try "#!/bin/sh\necho unix\n".write(to: project.appending(path: "gradlew"), atomically: true, encoding: .utf8)
+        try "@echo off\r\necho bat %*\r\nexit /b 3\r\n".write(to: project.appending(path: "gradlew.bat"), atomically: true, encoding: .utf8)
+        try "sdk.dir=/Users/nobody/sdk\n".write(to: project.appending(path: "local.properties"), atomically: true, encoding: .utf8)
+        try BuildHostsFile(hosts: [BuildHost(name: "pc", hostname: hostname, user: user, keyPath: key)])
+            .write(to: BuildHostsFile.url(supportRoot: support))
+        let svc = BuildHostService(supportRoot: support, transport: SSHTransport(supportRoot: support))
+        let h = await svc.health(of: try #require(svc.hosts().first), maxAge: 0)
+        Self.note("tools:", h.tools ?? [:])
+        #expect(h.tools?["java"] != nil && h.tools?["android"] != nil)
+
+        for command in [RemoteRunRequest.Command.shell("Test-Path local.properties; ./gradlew :app:assembleDebug"),
+                        .argv(["./gradlew", ":app:assembleDebug"])] {
+            let log = BuildHostsLiveTests.Log()
+            let r = try await svc.run(RemoteRunRequest(host: "pc", projectRoot: project, command: command)) { d, _ in log.add(d) }
+            Self.note("run:", r.exitCode, log.value)
+            #expect(r.exitCode != 0, "gradlew.bat's failure must come through")
+            #expect(log.value.contains("bat :app:assembleDebug"), "\(log.value)")
+            #expect(!log.value.contains("True"), "local.properties was copied")
+        }
+    }
 }

@@ -120,7 +120,10 @@ public final class VoiceInput {
     /// text. Returns "" if nothing was heard or it wasn't listening.
     @discardableResult
     public func finish() async -> String {
-        guard phase == .listening || isPreparing else { cancel(); return "" }
+        // Still starting (asking for the mic, loading the model): nothing was heard yet. Cancelling
+        // bumps the generation, which is what stops `start()` partway. Ending here without that let
+        // the start run on and open the mic after the person had stopped, with nothing listening.
+        guard phase == .listening else { cancel(); return "" }
         let run = generation
         phase = .finishing
         level = 0
@@ -150,8 +153,6 @@ public final class VoiceInput {
 
     /// Clears a failure so the next start shows no stale message.
     public func reset() { if case .failed = phase { phase = .idle } }
-
-    private var isPreparing: Bool { if case .preparing = phase { true } else { false } }
 
     private func apply(_ text: String, final: Bool) {
         if final { settled = VoiceText.join(settled, text); volatile = "" } else { volatile = text }

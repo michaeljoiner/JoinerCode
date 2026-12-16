@@ -16,47 +16,51 @@ extension Color {
     }
 }
 
-/// Palette lifted from the E mockups.
+/// The app's original token names, kept so the views that use them restyle without edits. Every
+/// color here is an alias of a Quiet Inbox token (`Tokens.swift`), except the Claude brand colors and
+/// the terminal's own colors.
 enum JC {
-    static let amber = Color(hex: "#FFB340")
-    static let amberText = Color(hex: "#FFC46B")
-    static let amberCode = Color(hex: "#FFD38A")
-    static let amberInk = Color(hex: "#241500")
-    static let blue = Color(hex: "#64D2FF")
-    static let blueText = Color(hex: "#8FDCFF")
-    static let green = Color(hex: "#30D158")
-    static let greenText = Color(hex: "#6EE08A")
-    static let red = Color(hex: "#FF453A")
-    static let redText = Color(hex: "#FF8F8F")
+    static let amber = QI.attention
+    static let amberText = QI.attentionText
+    static let amberCode = QI.attentionText
+    static let amberInk = QI.onAttention
+    static let blue = QI.accent
+    static let blueText = QI.accent
+    static let green = QI.done
+    static let greenText = QI.done
+    static let red = QI.error
+    static let redText = QI.errorText
+    /// Brand colors, used at glyph size.
     static let claude = Color(hex: "#D97757")
     static let claudeText = Color(hex: "#F5B9A3")
-    static let idle = Color(white: 0.56)
+    static let idle = QI.textMuted
+    /// The terminal's own colors.
     static let termText = Color(hex: "#E5E5EA")
     static let termDim = Color(hex: "#8E8E93")
-    static let secondary = Color(red: 235 / 255, green: 235 / 255, blue: 245 / 255).opacity(0.62)
-    static let secondaryStrong = Color(red: 235 / 255, green: 235 / 255, blue: 245 / 255).opacity(0.75)
-    /// The white of a primary button and the near-black ink on it.
-    static let primaryFill = Color(hex: "#F2F2F7")
-    static let primaryInk = Color(hex: "#0b0b0f")
+    static let secondary = QI.textMuted
+    static let secondaryStrong = QI.textMuted
+    /// A primary button's fill and the ink on it.
+    static let primaryFill = QI.accent
+    static let primaryInk = QI.onAccent
     /// Ink on a blue fill.
-    static let blueInk = Color(hex: "#001a26")
+    static let blueInk = QI.onAccent
 
-    /// White washes over the dark window, by role. Pick one of these, not a new opacity.
+    /// Fills by role. Pick one of these, not a new opacity.
     enum Fill {
         /// A row or control under the pointer.
-        static let hover = Color.white.opacity(0.05)
+        static let hover = QI.hover
         /// The chosen row, tab or segment.
-        static let selected = Color.white.opacity(0.10)
+        static let selected = QI.selection
         /// A control's resting fill (a field, a quiet button).
-        static let control = Color.white.opacity(0.07)
+        static let control = QI.control
         /// A card or inset panel.
-        static let card = Color.white.opacity(0.04)
+        static let card = QI.panel
         /// Hairlines and borders.
-        static let hairline = Color.white.opacity(0.08)
+        static let hairline = QI.separator
         /// A well sunk into a card: a command to approve, code inside a notice.
-        static let inset = Color.black.opacity(0.28)
+        static let inset = QI.inset
         /// Skeleton placeholders while a list loads.
-        static let skeleton = Color.white.opacity(0.06)
+        static let skeleton = QI.hover
     }
 
     /// How wide content may grow. Nothing the person reads runs edge to edge in a wide window: text,
@@ -66,12 +70,10 @@ enum JC {
     enum Width {
         /// Every card or notice (attention cards, banners, settings rows) and read-only transcripts.
         @MainActor static var reading: CGFloat { JC.z(760, round: 1) }
-        /// A page with a side rail or a grid (Overview, Usage), centered past this.
+        /// A page with a side rail or a grid (Usage), centered past this.
         @MainActor static var page: CGFloat { JC.z(1060, round: 1) }
-        /// The most one card in a grid may take (Overview projects, proposals).
+        /// The most one card in a grid may take (proposals).
         @MainActor static var tile: CGFloat { JC.z(340, round: 1) }
-        /// The Overview and Usage side rail.
-        @MainActor static var rail: CGFloat { JC.z(260, round: 1) }
     }
 
     /// The spacing scale. Paddings and stack spacings pick one of these.
@@ -85,7 +87,7 @@ enum JC {
     }
 
     /// A solid backing for a notice drawn over the page (its tint is a wash).
-    static let surface = Color(white: 0.105)
+    static let surface = QI.bg
     /// Buttons inside cards, notices and rows.
     @MainActor static var controlHeight: CGFloat { z(28) }
 
@@ -125,7 +127,7 @@ enum JC {
         static let bodyLarge: CGFloat = 13.5
         static let large: CGFloat = 14
         /// Markdown body text (instruction files, transcripts, release notes).
-        static let reading: CGFloat = 14.5
+        static let reading: CGFloat = QI.Typo.Size.readerBody
         /// Panel headings (Board, Context) and the project name in the header.
         static let heading: CGFloat = 15
         static let subheading: CGFloat = 16
@@ -143,10 +145,10 @@ enum JC {
     /// Corner radii. Use the nearest step.
     enum Radius {
         @MainActor static var chip: CGFloat { JC.z(6) }
-        @MainActor static var row: CGFloat { JC.z(8) }
-        @MainActor static var card: CGFloat { JC.z(12) }
-        @MainActor static var composer: CGFloat { JC.z(16) }
-        @MainActor static var overlay: CGFloat { JC.z(20) }
+        @MainActor static var row: CGFloat { JC.z(QI.Metric.radiusRow) }
+        @MainActor static var card: CGFloat { JC.z(QI.Metric.radiusCard) }
+        @MainActor static var composer: CGFloat { JC.z(QI.Metric.radiusComposer) }
+        @MainActor static var overlay: CGFloat { JC.z(QI.Metric.radiusSheet) }
     }
 
     // Every UI font goes through these, so ⌘+ and ⌘− scale the whole app.
@@ -158,8 +160,19 @@ enum JC {
     }
 }
 
+extension JC {
+    /// Coordinator glyph, tab underline, idea cards. Identity, not status.
+    static let coordinatorTint = QI.coordinator
+    static let coordinatorText = QI.coordinator
+    /// Ink on a coordinator fill.
+    static let coordinatorInk = QI.onAccent
+    /// Agents waiting on the Mac's resources.
+    static let purple = QI.coordinator
+    static let orange = QI.attention
+}
+
 extension View {
-    /// A page's title (Overview, a Settings page, an instruction file, the store listing).
+    /// A page's title (Inbox, a Settings page, an instruction file, the store listing).
     @MainActor func pageTitle() -> some View {
         font(JC.ui(JC.Size.title, weight: .semibold)).tracking(-0.3)
     }
@@ -210,15 +223,12 @@ struct JCNotice<Actions: View>: View {
 extension SessionState {
     var color: Color {
         switch self {
-        case .needsInput: JC.amber
-        case .working: JC.blue
-        case .done: JC.green
-        case .error: JC.red
-        case .rateLimited: JC.orange
-        case .waitingForResources: JC.purple
-        case .starting: JC.blue.opacity(0.6)
-        case .ready: JC.green.opacity(0.7)
-        case .parked, .exited: JC.idle
+        // Color means "needs you" or "failed"; working and starting carry the accent (the spinner).
+        // Everything else is quiet.
+        case .needsInput: QI.attention
+        case .error: QI.error
+        case .working, .starting: QI.accent
+        case .done, .ready, .rateLimited, .waitingForResources, .parked, .exited: QI.textMuted
         }
     }
 

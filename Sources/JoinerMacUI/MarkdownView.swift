@@ -146,12 +146,12 @@ struct MarkdownView: View {
                 .background(RoundedRectangle(cornerRadius: JC.Radius.card, style: .continuous).fill(JC.Fill.card))
         case .quote(let text):
             HStack(spacing: 12) {
-                Capsule().fill(Color.white.opacity(0.22)).frame(width: 3)
+                Capsule().fill(QI.text.opacity(0.22)).frame(width: 3)
                 Text(Self.inline(text, size: 14.5)).lineSpacing(5).foregroundStyle(JC.secondaryStrong)
             }
             .fixedSize(horizontal: false, vertical: true)
         case .rule:
-            Capsule().fill(Color.white.opacity(0.1)).frame(height: 2).padding(.vertical, 6)
+            Capsule().fill(QI.text.opacity(0.1)).frame(height: 2).padding(.vertical, 6)
         }
     }
 
@@ -168,7 +168,7 @@ struct MarkdownView: View {
             if intent.contains(.code) {
                 out[range].font = JC.mono(size - 1.5)
                 out[range].foregroundColor = JC.amberCode
-                out[range].backgroundColor = Color.white.opacity(0.08)
+                out[range].backgroundColor = QI.text.opacity(0.08)
             } else {
                 var font = Font.system(size: size, weight: intent.contains(.stronglyEmphasized) ? .semibold : weight)
                 if intent.contains(.emphasized) { font = font.italic() }

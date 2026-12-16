@@ -1,17 +1,17 @@
 import SwiftUI
 import JoinerProtocol
 
-/// One row over the content: on the left the title ("bible › share-sheet ● Working"), on the right the
-/// side panels people open all day (Board, Devices, Browser), a More menu for the rest (Instructions,
-/// Past Conversations, Store Listing, Side by Side), the agent's chips and "+ Agent". A narrow or
-/// zoomed window moves the panels into More before the agent's name gives way. Every tool is also in
-/// the View menu with a shortcut (`HeaderTool`). The path and branch are in the title's tooltip.
+/// One row over the content, 44 high with a hairline under it.
+/// Shows the title ("project / agent"), the state chip when there is something to say, the status chip,
+/// the view switch, quick panel buttons (Devices, Images, Usage, Board), the agent "..." menu and "+ Agent". The
+/// rest of the project's panels and pages are in the "..." menu (View > Panels), the View menu and the
+/// palette, with their shortcuts. The path and branch are in the title's tooltip.
 struct ProjectHeader: View {
     @Environment(AppModel.self) private var model
     let project: Project
     let current: Session?
 
-    /// The least the title keeps before the panels fold into More.
+    /// The least the title keeps before the chips give way.
     @MainActor static var titleMin: CGFloat { JC.z(170) }
 
     var body: some View {
@@ -19,50 +19,61 @@ struct ProjectHeader: View {
         let agents = model.agents(in: project.id)
         let worktrees = ((agents.coordinator.map { [$0] } ?? []) + agents.workers).count { $0.worktree != nil }
         let branch = model.branch(for: project)
-        let shown = page == .agents ? current : nil
+        let panel = model.panels[project.id]
+        let full = panel == .board || (panel == .devices && model.expandedDevices)
+        let shown = page == .agents && !full ? current : nil
         HStack(spacing: JC.z(12)) {
             ProjectHeaderTitle(project: project, session: shown, page: page,
                                help: abbreviatedPath(project.rootPath) + (branch.isEmpty ? "" : " · \(branch)")
                                    + (worktrees > 0 ? " · \(worktrees) worktree\(worktrees == 1 ? "" : "s")" : ""))
-                // After the tools have picked their layout, the title takes all that's left.
                 .frame(minWidth: Self.titleMin, maxWidth: .infinity, alignment: .leading)
                 .layoutPriority(0.5)
-            ViewThatFits(in: .horizontal) {
-                tools(compact: false)
-                tools(compact: true)
+            if let s = shown {
+                // The chips give way before the title does; the switch, panel icons, "..." and "+ Agent" never do.
+                ViewThatFits(in: .horizontal) {
+                    SessionStrip(project: project, session: s).fixedSize()
+                    SessionStrip(project: project, session: s, chip: false).fixedSize()
+                }
+                .layoutPriority(1)
             }
-            .layoutPriority(1)
-            if let s = shown { SessionStrip(project: project, session: s, inline: true).fixedSize() }
+            // Devices, Images, Usage, Board, "...": one group, the same order whatever is open.
+            HStack(spacing: JC.z(2)) {
+                HeaderPanelButton(tool: .devices, on: model.isOn(.devices, in: project.id)) {
+                    model.toggle(.devices, in: project.id)
+                }
+                if let s = shown {
+                    HeaderPanelButton(tool: .images, on: model.isOn(.images, in: project.id)) {
+                        model.toggle(.images, in: project.id)
+                    }
+                    .overlay(alignment: .topTrailing) {
+                        if !model.isOn(.images, in: project.id) { ImagesBadge(sessionID: s.id) }
+                    }
+                    // Usage: context, cost and the account's 5 hour and weekly windows, what /status and
+                    // /usage print, one click away.
+                    HeaderPanelButton(symbol: "gauge.with.dots.needle.50percent", title: "Usage",
+                                      help: "Usage: context, cost and account limits", on: panel == .context) {
+                        model.pages[project.id] = nil
+                        model.togglePanel(.context, in: project.id)
+                    }
+                }
+                HeaderPanelButton(tool: .board, on: model.isOn(.board, in: project.id)) {
+                    model.toggle(.board, in: project.id)
+                }
+                // On a page too, where the menu still reaches the project's panels and the agent.
+                if let s = shown ?? (page != .agents ? current : nil) { AgentActionsButton(session: s) }
+            }
+            .fixedSize()
             NewAgentButton()
         }
         .padding(.leading, JC.z(26)).padding(.trailing, JC.z(20))
-        .frame(height: JC.z(44))
-    }
-
-    private func tools(compact: Bool) -> some View {
-        let canSplit = model.isAvailable(.sideBySide, in: project.id)
-        let more = HeaderTool.overflow(compact: compact, showsStore: HeaderTool.showsStore(project.kind), canSplit: canSplit)
-        return HStack(spacing: JC.z(2)) {
-            ForEach(HeaderTool.shown(compact: compact)) { t in
-                let on = model.isOn(t, in: project.id)
-                HeaderIconButton(symbol: t.symbol, on: on) { model.toggle(t, in: project.id) }
-                    .help("\(t.help) (\(t.shortcutText))")
-                    .accessibilityLabel(t.title)
-                    .accessibilityAddTraits(on ? .isSelected : [])
-                    .overlay(alignment: .topTrailing) {
-                        // New pictures since the Images panel was last open.
-                        if t == .images, !on, let s = current { ImagesBadge(sessionID: s.id) }
-                    }
-            }
-            HeaderMoreMenu(project: project.id, tools: more)
-        }
-        .fixedSize()
+        .frame(height: JC.z(QI.Metric.headerHeight))
+        .overlay(alignment: .bottom) { Rectangle().fill(QI.separator).frame(height: QI.Metric.hairline) }
     }
 }
 
-/// "bible › share-sheet ● Working": the project in the secondary color, a chevron, the agent (or the page)
-/// in primary, and its state as a dot and a quiet word, all on one baseline. The agent's name is what
-/// gives way (it truncates, never the project or the state); double-click it to rename.
+/// "tennis / Upload ASC localizations": the project in `textMuted`, the agent (or the page) in
+/// `rowStrong`, then the "+N" subagent count while any run. The agent's name is what gives way (it
+/// truncates in the middle, never the project); double-click it to rename. The state chip follows.
 struct ProjectHeaderTitle: View {
     @Environment(AppModel.self) private var model
     let project: Project
@@ -82,22 +93,19 @@ struct ProjectHeaderTitle: View {
     }
 
     var body: some View {
-        let font = JC.ui(JC.Size.large, weight: .medium)
         let second = session != nil || Self.pageTitle(page) != nil
-        HStack(alignment: .firstTextBaseline, spacing: JC.z(7)) {
-            Text(project.name).font(font)
-                .foregroundStyle(second ? JC.secondary : Color.primary)
+        HStack(alignment: .firstTextBaseline, spacing: JC.z(6)) {
+            Text(project.name).font(second ? QI.Typo.row : QI.Typo.rowStrong)
+                .foregroundStyle(second ? QI.textMuted : QI.text)
                 .lineLimit(1).fixedSize()
                 .help(help)
             if second {
-                Image(systemName: "chevron.right").font(JC.ui(JC.Size.micro, weight: .semibold))
-                    .foregroundStyle(JC.secondary.opacity(0.7))
-                    .accessibilityHidden(true)
+                Text("/").font(QI.Typo.row).foregroundStyle(QI.textMuted).accessibilityHidden(true)
             }
             if let s = session {
                 agent(s)
             } else if let title = Self.pageTitle(page) {
-                Text(title).font(JC.ui(JC.Size.large, weight: .semibold)).lineLimit(1).truncationMode(.tail)
+                Text(title).font(QI.Typo.rowStrong).foregroundStyle(QI.text).lineLimit(1).truncationMode(.middle)
             }
         }
     }
@@ -107,26 +115,29 @@ struct ProjectHeaderTitle: View {
         Group {
             if model.renamingSession == s.id {
                 TextField("Name", text: $draft)
-                    .textFieldStyle(.plain).font(JC.ui(JC.Size.large, weight: .semibold)).frame(width: JC.z(200))
+                    .textFieldStyle(.plain).font(QI.Typo.rowStrong).frame(width: JC.z(200))
                     .focused($focused)
                     .onSubmit { commit(s) }
                     .onExitCommand { model.renamingSession = nil }
                     .onChange(of: focused) { _, f in if !f { commit(s) } }
                     .onAppear { draft = model.displayTitle(s); focused = true }
             } else {
-                Text(s.isCoordinator ? "Coordinator" : model.displayTitle(s)).font(JC.ui(JC.Size.large, weight: .semibold))
-                    .foregroundStyle(Color.primary)
-                    .lineLimit(1).truncationMode(.tail)
-                    .onTapGesture(count: 2) { model.renamingSession = s.id }
+                Text(s.isCoordinator ? "Coordinator" : model.displayTitle(s)).font(QI.Typo.rowStrong)
+                    .foregroundStyle(QI.text)
+                    .lineLimit(1).truncationMode(.middle)
+                    .onTapGesture(count: 2) { if !s.isCoordinator { model.renamingSession = s.id } }
             }
         }
-        .contextMenu { AgentMenu(session: s, project: project) }
+        .contextMenu { AgentActionsMenu(session: s, placement: .header) }
         // The full name first: a narrow or zoomed header truncates it.
         .help(model.displayTitle(s) + "\n" + model.accountText(for: s) + (s.titleSource == .auto && !s.isCoordinator ? ". Named automatically" : "")
-              + ". Double-click the name to rename.")
-        HeaderStateLabel(session: s).fixedSize().layoutPriority(1)
+              + (s.isCoordinator ? "" : ". Double-click the name to rename."))
         let subs = model.store.live(s.id).subagents
-        if !subs.isEmpty { SubagentBadge(session: s, list: subs).fixedSize().layoutPriority(1) }
+        if subs.contains(where: \.isRunning) { SubagentBadge(session: s, list: subs).fixedSize().layoutPriority(1) }
+        let failed = model.statusMark(for: s) == .failed
+        if HeaderStateLabel.text(s, failed: failed) != nil {
+            HeaderStateLabel(session: s, failed: failed).fixedSize().layoutPriority(1)
+        }
     }
 
     private func commit(_ s: Session) {
@@ -138,102 +149,102 @@ struct ProjectHeaderTitle: View {
     }
 }
 
-/// The agent's state after its name: a small dot in the state's color and a quiet word ("Done"),
-/// amber or red only when it needs you or failed. One Text, so the dot sits on the name's baseline.
+/// The state chip after the agent's name, only when there is something to say: "Needs you", "Failed",
+/// "Rate limited" or "Waiting for memory". Working, done and ready show none; the sidebar mark says it.
 struct HeaderStateLabel: View {
     let session: Session
+    /// The session has an open failure card (an ended chat session that failed).
+    var failed = false
 
-    static func text(_ s: Session) -> String {
-        let label = s.stateLabelWithLimit
-        return label.prefix(1).uppercased() + label.dropFirst()
-    }
+    enum Tone: Equatable { case attention, error, muted }
 
-    static func tint(_ state: SessionState) -> Color {
-        switch state {
-        case .needsInput: JC.amberText
-        case .error: JC.redText
-        case .rateLimited: JC.orange
-        default: JC.secondary
+    /// The chip's word, or nil for no chip.
+    static func text(_ s: Session, failed: Bool = false) -> String? {
+        if failed { return "Failed" }
+        switch s.state {
+        case .needsInput: return "Needs you"
+        case .error: return "Failed"
+        case .rateLimited: return "Rate limited"
+        case .waitingForResources: return "Waiting for memory"
+        default: return nil
         }
     }
 
-    var body: some View {
-        let s = session
-        let dot = Text(Image(systemName: "circle.fill")).font(JC.ui(JC.Size.glyphSmall * 0.75)).foregroundStyle(s.state.color)
-            .baselineOffset(JC.z(2))
-        let word = Text(Self.text(s)).font(JC.ui(JC.Size.small)).foregroundStyle(Self.tint(s.state))
-        Text("\(dot)  \(word)")
-            .lineLimit(1)
-            .accessibilityLabel(Self.text(s))
+    static func tone(_ s: Session, failed: Bool = false) -> Tone {
+        if failed || s.state == .error { return .error }
+        return s.state == .needsInput ? .attention : .muted
     }
-}
-
-/// The header's More menu: the occasional tools, with a check on the open one. Lit while one of them
-/// is open, so a page opened from here shows where it came from.
-private struct HeaderMoreMenu: View {
-    @Environment(AppModel.self) private var model
-    let project: ProjectID
-    let tools: [HeaderTool]
-    @State private var hover = false
 
     var body: some View {
-        let on = tools.contains { model.isOn($0, in: project) }
-        Menu {
-            ForEach(tools) { t in HeaderToolMenuItem(tool: t, project: project) }
-        } label: {
-            HeaderIconLabel(symbol: "ellipsis.circle", on: on, hover: hover)
+        if let word = Self.text(session, failed: failed) {
+            let tone = Self.tone(session, failed: failed)
+            let (ink, border): (Color, Color) = switch tone {
+            case .attention: (QI.attentionText, QI.attention.opacity(0.4))
+            case .error: (QI.errorText, QI.error.opacity(0.4))
+            case .muted: (QI.textMuted, QI.separator)
+            }
+            Text(word).font(QI.Typo.chip).foregroundStyle(ink)
+                .lineLimit(1)
+                .padding(.horizontal, JC.z(8)).frame(height: JC.z(20))
+                .overlay(Capsule().strokeBorder(border, lineWidth: 1))
+                // The reason ("rate limited until 3 PM") in full.
+                .help(session.stateLabelWithLimit.prefix(1).uppercased() + session.stateLabelWithLimit.dropFirst())
+                .accessibilityLabel(word)
         }
-        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-        .onHover { hover = $0 }
-        .help("More: " + tools.map(\.title).joined(separator: ", "))
-        .accessibilityLabel("More")
     }
 }
 
-/// A bare header icon: dim at rest, brighter on hover, white while its panel or page is open.
-private struct HeaderIconButton: View {
+/// A quiet icon button in the project header for a frequently used side panel (Devices, Images).
+struct HeaderPanelButton: View {
     let symbol: String
+    let title: String
+    let help: String
     let on: Bool
     let action: () -> Void
     @State private var hover = false
 
+    init(tool: HeaderTool, on: Bool, action: @escaping () -> Void) {
+        self.init(symbol: tool.symbol, title: tool.title, help: "\(tool.help) (\(tool.shortcutText))", on: on, action: action)
+    }
+
+    init(symbol: String, title: String, help: String, on: Bool, action: @escaping () -> Void) {
+        self.symbol = symbol; self.title = title; self.help = help; self.on = on; self.action = action
+    }
+
     var body: some View {
-        Button(action: action) { HeaderIconLabel(symbol: symbol, on: on, hover: hover) }
-            .buttonStyle(.plain)
-            .onHover { hover = $0 }
+        Button(action: action) {
+            Image(systemName: symbol).font(JC.ui(JC.Size.large))
+                .foregroundStyle(on ? QI.accent : (hover ? QI.text : QI.textMuted))
+                .frame(width: JC.z(28), height: JC.z(26))
+                .background(RoundedRectangle(cornerRadius: QI.Metric.radiusButton, style: .continuous)
+                    .fill(on ? QI.selection : (hover ? QI.hover : Color.clear)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .help(help)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 
-private struct HeaderIconLabel: View {
-    let symbol: String
-    let on: Bool
-    let hover: Bool
-
-    var body: some View {
-        Image(systemName: symbol).font(JC.ui(JC.Size.large, weight: .regular))
-            .foregroundStyle(on ? Color.primary : Color.primary.opacity(hover ? 0.85 : 0.55))
-            .frame(width: JC.z(30), height: JC.z(28))
-            .background(RoundedRectangle(cornerRadius: JC.Radius.row, style: .continuous).fill(on ? JC.Fill.selected : Color.clear))
-            .contentShape(Rectangle())
-    }
-}
-
-/// "+ Agent": the header's one primary button, white like every primary action.
+/// "+ Agent": the header's one primary button, in the accent.
 struct NewAgentButton: View {
     @Environment(AppModel.self) private var model
     var body: some View {
         Button { model.openLauncher() } label: {
-            HStack(spacing: JC.z(7)) {
-                Image(systemName: "plus").font(JC.ui(JC.Size.caption, weight: .bold))
-                Text("Agent").font(JC.ui(JC.Size.bodySmall, weight: .semibold))
+            HStack(spacing: JC.z(5)) {
+                Image(systemName: "plus").font(JC.ui(QI.Typo.Size.button, weight: .bold))
+                Text("Agent").font(QI.Typo.button)
             }
-            .foregroundStyle(JC.primaryInk)
-            .padding(.horizontal, JC.z(14)).frame(height: JC.z(28))
-            .background(Capsule().fill(JC.primaryFill))
-            .contentShape(Capsule())
+            .foregroundStyle(QI.onAccent)
+            .padding(.horizontal, JC.z(12)).frame(height: JC.z(QI.Metric.buttonHeight))
+            .background(RoundedRectangle(cornerRadius: QI.Metric.radiusButton, style: .continuous).fill(QI.accent))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .fixedSize()   // zoomed in on a narrow window, the agent's name gives way, not this
         .help("New agent (⌘N)")
+        .accessibilityLabel("New agent")
     }
 }

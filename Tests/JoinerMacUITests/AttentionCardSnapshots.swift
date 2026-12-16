@@ -43,7 +43,6 @@ import JoinerProtocol
 
     @Test func question() async throws { try await shoot(Self.question, "question") }
     @Test func permission() async throws { try await shoot(Self.permission, "permission") }
-    @Test func focused() async throws { try await shoot(Self.question, "focused") { $0.cardFocus = Self.question.id } }
     @Test func folded() async throws { try await shoot(Self.question, "folded") { $0.collapsedAttention = [Self.question.id] } }
     @Test func terminalOnly() async throws { try await shoot(Self.terminal, "terminal") }
     @Test func narrow() async throws { try await shoot(Self.permission, "narrow", width: 380) }

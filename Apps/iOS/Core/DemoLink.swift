@@ -112,6 +112,11 @@ final class DemoTransport: DaemonTransport, Sendable {
             update(id) { $0.state = .working; $0.endReason = nil; $0.activity = "Resumed"; $0.runs = ($0.runs ?? 1) + 1 }
         case .renameSession(let id, let title):
             update(id) { $0.title = title }
+        case .listPages:
+            payload = (try? JoinerWire.encoder.encode(DemoData.pages())).map { String(decoding: $0, as: UTF8.self) }
+        case .readPage:
+            let page = FilePreview(path: "report.html", kind: .html, mediaType: "text/html", text: DemoData.pageHTML)
+            payload = (try? JoinerWire.encoder.encode(page)).map { String(decoding: $0, as: UTF8.self) }
         case .buildHosts:
             let hosts = box.withLock { $0.state.buildHosts ?? [] }
             payload = (try? JoinerWire.encoder.encode(hosts)).map { String(decoding: $0, as: UTF8.self) }

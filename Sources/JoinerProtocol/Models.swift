@@ -181,8 +181,8 @@ public struct Session: Codable, Sendable, Identifiable, Hashable {
     public var model: String?
     /// Effort chosen for this agent. Nil: the harness default.
     public var effort: String?
-    /// Chat mode (Claude only): the harness runs headless with stream-json input and output under the
-    /// daemon, and the Reader is its only UI. Its terminal shows protocol lines, not a TUI. Nil is off.
+    /// Chat mode: the harness runs headless under a chat driver (stream-json, app-server, ACP or RPC) and
+    /// the Reader is its main view. True: chat. False: terminal, by the user's choice. Nil: terminal.
     public var chatMode: Bool?
     /// The session's account is at its usage limit: JoinerCode holds its own messages to the agent
     /// (digests, other agents' messages) until then. Nil when not limited. Older clients ignore it.
@@ -192,11 +192,29 @@ public struct Session: Codable, Sendable, Identifiable, Hashable {
     public var titleSource: TitleSource?
     /// Names it had before, newest first (a few at most), so peers can still address it by an old name.
     public var formerTitles: [String]?
+    /// What the chat driver behind this session can do. Nil from older daemons and for terminal
+    /// sessions: clients then assume the old behaviour.
+    public var driverCapabilities: SessionDriverCapabilities?
+    /// Share of the last turn's input tokens served from the prompt cache, 0...1. Nil when unknown.
+    public var cacheHitRate: Double?
+    /// Messages the daemon holds for this session until its turn ends (or sends into it, for steers).
+    /// Nil from older daemons and when there are none.
+    public var queuedMessages: [QueuedUserMessage]?
+    /// The permission mode the agent runs in now (one of `driverCapabilities.permissionModes`). Nil when
+    /// the harness has none or an older daemon.
+    public var permissionMode: String?
+    /// Chat mode: background shell commands and subagents the agent started, running and recently
+    /// ended. Nil when there are none, from older daemons and for terminal sessions.
+    public var backgroundTasks: [SessionBackgroundTask]?
 
     /// Distinct per process run, for keying terminal surfaces.
     public var runKey: String { id + "#" + String(runs ?? 1) }
 
     public var isCoordinator: Bool { role == .coordinator }
+
+    /// The name to show. A coordinator is always "Coordinator", as the Mac shows it, whatever its stored
+    /// title says (an accidental rename once left one called "upda" on the phones only).
+    public var displayTitle: String { isCoordinator ? "Coordinator" : title }
 
     public init(id: SessionID = UUID().uuidString, projectID: ProjectID, harnessID: HarnessID,
                 accountID: AccountID? = nil, title: String, cwd: String, state: SessionState = .starting,
@@ -310,6 +328,16 @@ public struct Attention: Codable, Sendable, Identifiable, Hashable {
     /// Set on cards the harness's permission hook raised: what is being asked, in parts. Their answer
     /// goes back through the hook. Nil on every other card and from older daemons.
     public var request: AttentionRequest?
+    /// Whether a chat card can still be answered on the agent's live channel: "live", "message" (answer
+    /// goes as a chat message) or "notResumable". Read it with `responseMode`. Nil from older daemons
+    /// and on cards with no live channel.
+    public var responseCapability: String?
+    /// The plan an `ExitPlanMode` card asks to approve, as Markdown. Nil on every other card.
+    public var planMarkdown: String?
+    /// Set on the card the daemon raises when a chat session fails (kind `error`, the session `exited`).
+    /// Its options are `ChatFailure.retryOption`, `.terminalOption` and `.dismissOption`. Nil on every
+    /// other card and from older daemons.
+    public var failure: ChatFailure?
 
     public init(id: AttentionID = UUID().uuidString, sessionID: SessionID, kind: AttentionKind,
                 title: String, detail: String? = nil, options: [AttentionOption] = [],
@@ -318,6 +346,41 @@ public struct Attention: Codable, Sendable, Identifiable, Hashable {
         self.detail = detail; self.options = options; self.acceptsText = acceptsText
         self.createdAt = createdAt; self.version = version
     }
+}
+
+/// Why a chat session failed. Carried by its failure card (`Attention.failure`).
+public struct ChatFailure: Codable, Sendable, Hashable {
+    /// One of the `kind` constants below. A client that meets a kind it doesn't know shows a plain
+    /// failure card.
+    public var kind: String
+    /// The account a login failure belongs to. One card covers every session waiting on it.
+    public var accountID: AccountID?
+    /// More about it: the end of the agent's error output, or how many agents are waiting.
+    public var detail: String?
+
+    public init(kind: String, accountID: AccountID? = nil, detail: String? = nil) {
+        self.kind = kind; self.accountID = accountID; self.detail = detail
+    }
+
+    /// Not logged in. Clients offer their login flow.
+    public static let auth = "auth"
+    /// The model was refused. Clients offer the model picker.
+    public static let model = "model"
+    /// The agent did not start.
+    public static let startFailed = "startFailed"
+    /// The agent stopped mid-turn, twice in a short time.
+    public static let crashed = "crashed"
+    public static let kinds = [auth, model, startFailed, crashed]
+
+    /// Option ids on a failure card, sent with role `other` and answered with `Command.answer`.
+    public static let retryOption = "retry"
+    public static let terminalOption = "terminal"
+    public static let dismissOption = "dismiss"
+}
+
+public extension Attention {
+    /// A card that marks a failed chat session.
+    var isFailure: Bool { failure != nil }
 }
 
 // The one place that decides which option is Allow and which is Deny. The Mac app, the iPhone app,
@@ -370,6 +433,21 @@ public struct ModelChoice: Codable, Sendable, Hashable, Identifiable {
     public var label: String
     public init(id: String, label: String) { self.id = id; self.label = label }
 
+    /// The listed model a loose name means: the id or label itself (any case), else the one listed id
+    /// that holds every word of it ("astra-6.3" or "Astra 6.3" is "gpt-6.3-astra"). Nil when none or
+    /// several match.
+    public static func resolve(_ name: String, in models: [ModelChoice]) -> ModelChoice? {
+        let n = name.lowercased()
+        if let exact = models.first(where: { $0.id.lowercased() == n || $0.label.lowercased() == n }) { return exact }
+        func words(_ s: String) -> Set<String> {
+            Set(s.lowercased().split(whereSeparator: { " -_/:".contains($0) }).map(String.init))
+        }
+        let want = words(name)
+        guard !want.isEmpty else { return nil }
+        let hits = models.filter { want.isSubset(of: words($0.id)) }
+        return hits.count == 1 ? hits[0] : nil
+    }
+
     /// Model ids reach a command line, so only plain ids pass: no leading dash, no spaces.
     public static func isValidID(_ s: String) -> Bool {
         guard !s.isEmpty, s.count <= 120, s.first != "-" else { return false }
@@ -392,7 +470,7 @@ public struct HarnessInfo: Codable, Sendable, Identifiable, Hashable {
     public var models: [ModelChoice]?
     /// Effort levels, lowest first. Nil or empty: it has no effort option.
     public var effortLevels: [String]?
-    /// The daemon updates this harness on its own when a new version is out (Settings > Harnesses).
+    /// The daemon updates this harness on its own when a new version is out (Settings > Agents).
     /// Nil from older daemons and when off.
     public var autoUpdate: Bool?
     /// Where an update stands: queued behind working agents, running, or failed. Nil: nothing pending.
@@ -401,8 +479,14 @@ public struct HarnessInfo: Codable, Sendable, Identifiable, Hashable {
     public var updateNote: String?
     /// How this install updates ("npm", "brew", "self"). Nil when unknown.
     public var updateMethod: String?
-    /// Global model, effort and compaction defaults per role (Settings > Harnesses). Nil: none set.
+    /// Global model, effort and compaction defaults per role (Settings > Agents). Nil: none set.
     public var launchDefaults: HarnessLaunchDefaults?
+    /// The chat driver this harness runs under in chat mode: `claudePipe`, `codexStdio`, `acp` or `piRPC`.
+    /// Nil: terminal only, or an older daemon.
+    public var chatDriver: String?
+    /// New sessions of this harness start in chat, after the owner's `startIn` choices. Nil from older
+    /// daemons (see `DaemonFeature.chatFirst`).
+    public var startsInChat: Bool?
 
     public var updateAvailable: Bool {
         guard let installedVersion, let latestVersion else { return false }

@@ -6,7 +6,7 @@ import JoinerCore
 // Subagents the harness spawned inside a tab: a badge on the tab that drops down the list, and the
 // subagent's conversation, read only, in the terminal's place until "Back".
 
-/// "⑂ 3" on a tab: running subagents (or all of them, dimmed, when none run). Click drops down the list.
+/// "+2" after an agent's name in the header: running subagents (or all of them when none run). Click drops down the list.
 struct SubagentBadge: View {
     @Environment(AppModel.self) private var model
     let session: Session
@@ -16,15 +16,12 @@ struct SubagentBadge: View {
     var body: some View {
         let running = list.filter(\.isRunning).count
         Button { open.toggle() } label: {
-            HStack(spacing: 3) {
-                Image(systemName: "arrow.triangle.branch").font(JC.ui(JC.Size.micro, weight: .semibold))
-                Text("\(running > 0 ? running : list.count)").font(JC.ui(JC.Size.footnote, weight: .semibold)).monospacedDigit()
-                MenuIndicator()
-            }
-            .foregroundStyle(running > 0 ? JC.blueText : JC.secondary)
-            .padding(.horizontal, 6).frame(height: 18)
-            .background(Capsule().fill(open ? Color.white.opacity(0.14) : JC.Fill.control))
-            .contentShape(Capsule())
+            Text(Self.text(running: running, total: list.count))
+                .font(QI.Typo.secondary).monospacedDigit()
+                .foregroundStyle(QI.textMuted)
+                .padding(.horizontal, JC.z(4)).frame(height: JC.z(18))
+                .background(RoundedRectangle(cornerRadius: QI.Metric.radiusRow, style: .continuous).fill(open ? QI.hover : Color.clear))
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .popover(isPresented: $open, arrowEdge: .bottom) {
@@ -33,6 +30,9 @@ struct SubagentBadge: View {
         .help(running > 0 ? "\(running) subagent\(running == 1 ? "" : "s") running. Click to see them." : "Subagents. Click to see them.")
         .accessibilityLabel(running > 0 ? "\(running) subagents running" : "\(list.count) subagents")
     }
+
+    /// "+2": the running count, or every subagent when none runs.
+    static func text(running: Int, total: Int) -> String { "+\(running > 0 ? running : total)" }
 }
 
 /// A tab's subagents, running ones first: what each was asked to do, what it's doing now and for
@@ -183,7 +183,7 @@ struct SubagentTranscript: View {
                         }
                         .frame(maxWidth: 360)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(Color.black.opacity(0.18))
+                        .background(QI.inset)
                     }
                 }
         }
@@ -230,10 +230,10 @@ struct SubagentTranscript: View {
             Text(stateText).font(JC.ui(JC.Size.label)).foregroundStyle(JC.secondary).monospacedDigit()
             Text("Read only").font(JC.ui(JC.Size.footnote, weight: .medium)).foregroundStyle(JC.secondary)
                 .padding(.horizontal, 7).frame(height: 18)
-                .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 1))
+                .overlay(Capsule().strokeBorder(QI.separator, lineWidth: 1))
         }
         .padding(.horizontal, 14).frame(height: 44)
-        .background(Color.white.opacity(0.03))
+        .background(QI.panel)
     }
 
     private var stateText: String {

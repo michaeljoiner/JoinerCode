@@ -4,8 +4,9 @@ import Synchronization
 import JoinerProtocol
 
 // Owns the usage ledger on its own utility queue, so reading transcripts never blocks the daemon's
-// queue. Reads are driven by hooks (turn Stop, subagent stop, compaction, session end) and by the
-// process exiting; nothing polls. On start the saved file is loaded and every known transcript is
+// queue. Claude transcript reads are driven by hooks (turn Stop, subagent stop, compaction, session
+// end) and by the process exiting; Codex rollout reads by a Codex session leaving "working" and by its
+// process exiting; chat drivers of the other harnesses report their usage as it comes. Nothing polls. On start the saved file is loaded and every known transcript is
 // caught up from its saved offset in the background, at most `slice` bytes per work item, so a report
 // or a live read waits at most for one slice. Stop is prompt: reads end between 1 MB pieces at the last
 // complete line, the rest of the catch-up is dropped and nothing new is scheduled. Saves go through `StateFileWriter.durableReplace` to
@@ -48,7 +49,7 @@ final class UsageService: @unchecked Sendable {
             loadIfNeeded()
             prune(now: now)
             for (sid, k) in known { merge(sid, k.info, path: nil, locator: k.locator) }
-            for (sid, info) in ledger.sessions.sorted(by: { $0.key < $1.key }) {
+            for (sid, info) in ledger.sessions.sorted(by: { $0.key < $1.key }) where Self.readsFiles(info.harness) {
                 for f in info.files where !catchUp.contains(where: { $0.path == f }) { catchUp.append((f, sid, false)) }
             }
             log("usage: catching up \(catchUp.count) transcripts")
@@ -69,7 +70,7 @@ final class UsageService: @unchecked Sendable {
             if !r.more { catchUpStats?.files += 1 }
             if r.more {
                 if !isStopped { catchUp.insert(item, at: 0) }
-            } else if !item.subagent {
+            } else if !item.subagent, format(item.path, session: item.session) == .claude {
                 for f in UsageTranscript.subagentFiles(of: item.path) { catchUp.insert((f, item.session, true), at: 0) }
             }
             nextCatchUp()
@@ -83,8 +84,18 @@ final class UsageService: @unchecked Sendable {
         log("usage: catch-up \(isStopped ? "stopped" : "finished"): \(s.files) files read, \(s.requests) requests counted, \(secs) s")
     }
 
+    /// Harnesses whose own files the ledger reads.
+    static func readsFiles(_ harness: HarnessID) -> Bool { harness == "claude" || harness == "codex" }
+
+    /// How to read a session's file: a Codex session's files are rollouts, every other a Claude transcript.
+    private func format(_ path: String, session: SessionID) -> UsageTranscript.Format? {
+        guard ledger.sessions[session]?.harness == "codex" else { return .claude }
+        return UsageTranscript.codexThread(ofRollout: path).map { .codexRollout(thread: $0) }
+    }
+
     private func readSlice(_ path: String, session: SessionID, subagent: Bool, now: Date = Date()) -> UsageTranscript.ReadResult {
-        let r = UsageTranscript.read(path, session: session, subagent: subagent, into: &ledger, now: now,
+        guard let format = format(path, session: session) else { return UsageTranscript.ReadResult() }
+        let r = UsageTranscript.read(path, session: session, subagent: subagent, into: &ledger, format: format, now: now,
                                      maxBytes: Self.slice, shouldStop: { self.isStopped })
         if r.changed { scheduleSave() }
         return r
@@ -123,7 +134,7 @@ final class UsageService: @unchecked Sendable {
         var merged = info
         merged.files = ledger.sessions[sid]?.files ?? []
         var path = path
-        if path == nil, let loc = locator, !merged.files.contains(where: { $0.hasSuffix("/" + loc.conversationID + ".jsonl") }) {
+        if path == nil, let loc = locator, !merged.files.contains(where: { loc.matches($0) }) {
             path = loc.resolve()
         }
         if let path, !merged.files.contains(path) { merged.files.append(path) }
@@ -153,11 +164,24 @@ final class UsageService: @unchecked Sendable {
         guard let info = ledger.sessions[sid] else { return }
         for f in info.files {
             if readSlice(f, session: sid, subagent: false, now: now).more { continueLater(f, session: sid, subagent: false); continue }
+            guard format(f, session: sid) == .claude else { continue }
             for sub in UsageTranscript.subagentFiles(of: f) where readSlice(sub, session: sid, subagent: true, now: now).more {
                 continueLater(sub, session: sid, subagent: true)
             }
         }
         if now.timeIntervalSince(lastPrune) > 3600 { prune(now: now); scheduleSave() }
+    }
+
+    /// A chat driver of a non-Claude harness reported usage (`UsageLedger.addReported`).
+    func reported(_ amount: UsageReportedAmount, session sid: SessionID, info: UsageSessionInfo, thread: String?,
+                  model: String, context: Int?, at: Date = Date()) {
+        queue.async { [self] in
+            guard !isStopped else { return }
+            loadIfNeeded()
+            if ledger.addReported(amount, session: sid, info: info, thread: thread, model: model, context: context, at: at, now: at) {
+                scheduleSave()
+            }
+        }
     }
 
     func limitChanged(session sid: SessionID, info: UsageSessionInfo, limited: Bool, now: Date = Date()) {
@@ -232,16 +256,25 @@ final class UsageService: @unchecked Sendable {
     func snapshot() -> UsageLedger { queue.sync { ledger } }
 }
 
-/// Finds a Claude transcript by conversation id. Resolved on the usage queue.
+/// Finds a Claude transcript (or, with `codex`, a Codex rollout) by conversation id. Resolved on the usage queue.
 struct UsageLocator: Sendable, Equatable {
-    var configDir: String
+    /// Claude's config dir, or Codex's home (nil: `~/.codex`).
+    var configDir: String?
     var cwd: String
     var conversationID: String
+    var codex = false
 
     func resolve() -> String? {
+        if codex { return Daemon.codexRolloutPath(home: configDir, conversationID: conversationID) }
         guard let p = Daemon.claudeTranscriptPath(configDir: configDir, cwd: cwd, conversationID: conversationID),
               FileManager.default.fileExists(atPath: p) else { return nil }
         return p
+    }
+
+    /// `path` is this conversation's file.
+    func matches(_ path: String) -> Bool {
+        codex ? path.lowercased().hasSuffix("-" + conversationID.lowercased() + ".jsonl")
+              : path.hasSuffix("/" + conversationID + ".jsonl")
     }
 }
 
@@ -263,7 +296,7 @@ extension Daemon {
     func startUsage() {
         var known: [SessionID: (info: UsageSessionInfo, locator: UsageLocator?)] = [:]
         let cutoff = Date().addingTimeInterval(-UsageLedger.retention)
-        for s in sessions.values where s.harnessID == "claude" && s.updatedAt >= cutoff {
+        for s in sessions.values where UsageService.readsFiles(s.harnessID) && s.updatedAt >= cutoff {
             known[s.id] = (usageInfo(s), usageLocator(s))
         }
         usage.start(known: known)
@@ -278,8 +311,24 @@ extension Daemon {
 
     /// The process ended: read the last lines it wrote.
     func usageSessionEnded(_ s: Session) {
-        guard s.harnessID == "claude" else { return }
+        guard UsageService.readsFiles(s.harnessID) else { return }
         usage.note(session: s.id, info: usageInfo(s), path: nil, locator: usageLocator(s))
+    }
+
+    /// A session was committed. A Codex session that stops working has finished a turn: read its rollout.
+    /// Codex has no hooks, so this is what a terminal Codex session's usage waits for.
+    func usageSessionCommitted(old: Session?, new s: Session) {
+        guard s.harnessID == "codex", old?.state == .working, s.state != .working, s.state != .exited else { return }
+        guard let loc = usageLocator(s) else { return }
+        usage.note(session: s.id, info: usageInfo(s), path: nil, locator: loc)
+    }
+
+    /// Usage a chat driver reported. Claude's is never taken here: its transcript counts it.
+    func usageDriverReported(_ sid: SessionID, _ r: DriverLedgerUsage, model: String?, context: Int?) {
+        guard let s = sessions[sid], s.harnessID != "claude" else { return }
+        let m = [r.model, model, s.metrics?.model, s.model].compactMap { $0 }.first { !$0.isEmpty } ?? ""
+        usage.reported(r.amount, session: sid, info: usageInfo(s), thread: status.conversationIDs[sid], model: m,
+                       context: r.context ?? context)
     }
 
     func usageStateChanged(_ sid: SessionID, from old: SessionState, to new: SessionState) {
@@ -290,7 +339,12 @@ extension Daemon {
 
     /// How to find the session's current transcript from its conversation id (nil when none is known yet).
     func usageLocator(_ s: Session) -> UsageLocator? {
-        status.conversationIDs[s.id].map { UsageLocator(configDir: claudeConfigDir(s), cwd: s.cwd, conversationID: $0) }
+        guard let cid = status.conversationIDs[s.id] else { return nil }
+        if s.harnessID == "codex" {
+            let home = s.accountID.flatMap { accounts[$0]?.configDir } ?? readable.defaultCodexHome
+            return UsageLocator(configDir: home, cwd: s.cwd, conversationID: cid, codex: true)
+        }
+        return UsageLocator(configDir: claudeConfigDir(s), cwd: s.cwd, conversationID: cid)
     }
 
     /// `path` if it is a transcript under `<configDir>/projects/`, mapped from a subagent's to its parent's.

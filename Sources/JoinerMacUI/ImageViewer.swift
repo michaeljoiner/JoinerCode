@@ -69,7 +69,7 @@ private struct ImageViewer: View {
 
     var body: some View {
         ZStack {
-            Color.black.opacity(0.94)
+            QI.scrim.opacity(0.94)
                 .contentShape(Rectangle())
                 .onTapGesture { Self.close() }
                 .accessibilityHidden(true)
@@ -149,7 +149,7 @@ private struct ImageViewer: View {
         .lineLimit(1)
         .padding(.horizontal, JC.z(12))
         .padding(.vertical, JC.z(6))
-        .background(Capsule().fill(Color.white.opacity(0.07)))
+        .background(Capsule().fill(QI.text.opacity(0.07)))
     }
 
     @ViewBuilder
@@ -229,9 +229,9 @@ private struct ViewerButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(JC.ui(size > 30 ? JC.Size.heading : JC.Size.body, weight: .semibold))
-            .foregroundStyle(enabled ? Color.white.opacity(0.88) : Color.white.opacity(0.3))
+            .foregroundStyle(enabled ? QI.text.opacity(0.88) : QI.text.opacity(0.3))
             .frame(width: JC.z(size), height: JC.z(size))
-            .background(Circle().fill(Color.white.opacity(configuration.isPressed ? 0.2 : 0.1)))
+            .background(Circle().fill(QI.text.opacity(configuration.isPressed ? 0.2 : 0.1)))
             .contentShape(Circle())
     }
 }

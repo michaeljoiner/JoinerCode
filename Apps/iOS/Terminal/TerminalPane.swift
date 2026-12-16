@@ -26,7 +26,22 @@ struct TerminalPane: View {
     @ScaledMetric(relativeTo: .body) private var typeScale = 1.0
     @State private var pinchBase: Double?
     @State private var input = TerminalInput()
-    @State private var typing = false
+    @Binding var typing: Bool
+    @Binding var draft: String
+    var canSuggest: Bool
+
+    private var acceptsKeys: Bool {
+        link.store.connected && !link.isReadOnly && input.refusal == nil && SessionPresentation.isRunning(session)
+    }
+
+    private var commands: [String] {
+        guard !typing, canSuggest, session.state == .ready || session.state == .done else { return [] }
+        switch session.harnessID {
+        case "claude": return ["/usage", "/model", "/compact", "/resume"]
+        case "codex": return ["/status", "/model", "/compact", "/resume"]
+        default: return []
+        }
+    }
 
     private struct Edge: Equatable { var near: Bool; var height: CGFloat }
 
@@ -39,20 +54,24 @@ struct TerminalPane: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else if let why = input.refusal {
                 Text(why).font(.footnote).foregroundStyle(JC.text2).frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                TerminalKeyBar(input: input, typing: $typing, applicationCursor: mirror.applicationCursor,
+            } else if acceptsKeys {
+                TerminalKeyBar(input: input, typing: $typing, draft: $draft, commands: commands,
+                               working: session.state == .working, applicationCursor: mirror.applicationCursor,
                                bracketedPaste: mirror.bracketedPaste)
             }
         }
         .background {
             // Takes the system keyboard's keys while typing is on; draws nothing.
-            if !link.isReadOnly {
+            if acceptsKeys {
                 TerminalKeyCatcher(focused: $typing) { input.type($0) }.frame(width: 1, height: 1).opacity(0)
             }
         }
         .onAppear { input.target(store: link.store, sessionID: session.id) }
         .onChange(of: session.id) { _, id in input.target(store: link.store, sessionID: id) }
-        .onChange(of: input.refusal != nil || link.isReadOnly) { _, blocked in if blocked { typing = false } }
+        .onChange(of: acceptsKeys) { _, allowed in
+            if !allowed { typing = false; input.discardKeys() }
+        }
+        .onDisappear { typing = false; input.discardKeys() }
         // The Mac allowed this phone again: a refusal from while it was watch only no longer holds.
         .onChange(of: link.isReadOnly) { _, on in if !on { input.clearRefusal() } }
     }
@@ -188,6 +207,8 @@ struct TerminalSnapshot: Sendable {
 @Observable
 final class TerminalMirror {
     nonisolated static let foreground = SwiftUI.Color(red: 0.961, green: 0.961, blue: 0.969)
+    /// The terminal's own background, also behind the text size sample in Settings.
+    nonisolated static let background = SwiftUI.Color.black
 
     private(set) var lines: [TerminalRow] = []
     /// Bumps with each new set of lines, for following the end.
@@ -549,7 +570,7 @@ actor TerminalEngine {
 
 /// The bytes a key sends.
 enum TerminalKey: Hashable {
-    case escape, tab, enter, interrupt, backspace
+    case escape, tab, shiftTab, enter, interrupt, backspace
     case up, down, left, right
     case text(String)
 
@@ -559,6 +580,7 @@ enum TerminalKey: Hashable {
         switch self {
         case .escape: return "\u{1b}"
         case .tab: return "\t"
+        case .shiftTab: return "\u{1b}[Z"
         case .enter: return "\r"
         case .interrupt: return "\u{03}"
         case .backspace: return "\u{7f}"
@@ -605,16 +627,27 @@ final class TerminalInput {
     @ObservationIgnored private var sessionID: SessionID = ""
     @ObservationIgnored private var queued = ""
     @ObservationIgnored private var sending = false
+    @ObservationIgnored private var generation = 0
 
     func target(store: ClientStore, sessionID: SessionID) {
-        guard sessionID != self.sessionID else { return }
+        guard sessionID != self.sessionID || store !== self.store else { return }
         self.store = store
         self.sessionID = sessionID
         queued = ""
+        control = false
+        sending = false
         refusal = nil
+        generation &+= 1
     }
 
     /// Offers keys again after the Mac lifted a refusal (it made the phone read-only, then undid it).
+    func discardKeys() {
+        queued = ""
+        control = false
+        sending = false
+        generation &+= 1
+    }
+
     func clearRefusal() {
         refusal = nil
     }
@@ -634,54 +667,68 @@ final class TerminalInput {
     }
 
     func send(_ bytes: String) {
-        guard refusal == nil, !bytes.isEmpty else { return }
+        guard refusal == nil, store?.connected == true, !bytes.isEmpty else { return }
         queued += bytes
         drain()
     }
 
     private func drain() {
         guard !sending, !queued.isEmpty, let store else { return }
-        let text = queued, sid = sessionID
+        let text = queued, sid = sessionID, gen = generation
         queued = ""
         sending = true
         Task { [weak self] in
             do {
                 _ = try await store.request(.sendInput(sessionID: sid, text: text), timeout: .seconds(10))
             } catch let error as ClientStore.RequestError where !ReadableFeedMerge.deliveryUncertain(error) {
-                self?.queued = ""
+                guard let self, self.generation == gen else { return }
+                self.discardKeys()
                 Haptics.error()
                 // Only a phone the Mac won't take keys from stops offering them. Anything else (the agent
                 // restarting, input it dropped) loses these keys and the next ones try again.
                 let m = error.message.lowercased()
                 if m.contains("read-only") || m.contains("not allowed") {
-                    self?.refusal = "Your Mac doesn't take keys from this phone. \(error.message)"
+                    self.refusal = "Your Mac doesn't take keys from this phone. \(error.message)"
                 }
+                return
             } catch {
-                // Lost on the way; the next key tries again.
+                guard let self, self.generation == gen else { return }
+                // A later Enter must not submit a partial command after a disconnect.
+                self.discardKeys()
+                Haptics.warning()
+                return
             }
-            guard let self else { return }
+            guard let self, self.generation == gen else { return }
             self.sending = false
             self.drain()
         }
     }
 }
 
-/// The keys a phone keyboard doesn't have, above it: Esc, Tab, Ctrl, the arrows, Enter, Ctrl-C, 1 to 3
-/// for menus, paste, and the button that shows or hides the keyboard.
+/// Slash commands populate the draft. The remaining keys go directly to the terminal.
 struct TerminalKeyBar: View {
     var input: TerminalInput
     @Binding var typing: Bool
+    @Binding var draft: String
+    let commands: [String]
+    let working: Bool
     var applicationCursor: Bool
     var bracketedPaste: Bool
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
-                key(typing ? "keyboard.chevron.compact.down" : "keyboard", label: typing ? "Hide keyboard" : "Type") {
+                key(typing ? "Direct keys · Done" : "Direct keys", on: typing) {
                     Haptics.tap(); typing.toggle()
                 }
-                key("Esc") { input.press(.escape) }
+                .accessibilityHint("Sends each key to the terminal immediately")
+                key(working ? "Esc · Interrupt" : "Esc") { input.press(.escape) }
+                ForEach(commands, id: \.self) { command in
+                    key(command) { if draft.isEmpty { draft = command } }
+                        .accessibilityHint("Inserts into the draft for review")
+                }
                 key("Tab") { input.press(.tab) }
+                key("⇧ Tab") { input.press(.shiftTab) }.accessibilityLabel("Shift Tab")
                 key("Ctrl", on: input.control) { Haptics.tap(); input.control.toggle() }
                     .accessibilityAddTraits(input.control ? .isSelected : [])
                 key("arrow.up", label: "Up") { input.press(.up, applicationCursor: applicationCursor) }
@@ -691,9 +738,9 @@ struct TerminalKeyBar: View {
                 key("return", label: "Enter") { input.press(.enter) }
                 key("^C") { input.press(.interrupt) }
                     .accessibilityLabel("Control C")
-                key("1") { input.press(.text("1")) }
-                key("2") { input.press(.text("2")) }
-                key("3") { input.press(.text("3")) }
+                ForEach(1...9, id: \.self) { digit in
+                    key(String(digit)) { input.press(.text(String(digit))) }
+                }
                 key("doc.on.clipboard", label: "Paste") {
                     guard let text = UIPasteboard.general.string, !text.isEmpty else { return }
                     input.press(.text(TerminalKey.paste(text, bracketed: bracketedPaste)))
@@ -729,13 +776,13 @@ struct TerminalKeyCatcher: UIViewRepresentable {
     func makeUIView(context: Context) -> CatcherView {
         let v = CatcherView()
         v.onText = onText
-        v.onResign = { if focused { focused = false } }
+        v.onResign = { Task { @MainActor in if focused { focused = false } } }
         return v
     }
 
     func updateUIView(_ v: CatcherView, context: Context) {
         v.onText = onText
-        v.onResign = { if focused { focused = false } }
+        v.onResign = { Task { @MainActor in if focused { focused = false } } }
         if focused, !v.isFirstResponder { _ = v.becomeFirstResponder() }
         if !focused, v.isFirstResponder { _ = v.resignFirstResponder() }
     }

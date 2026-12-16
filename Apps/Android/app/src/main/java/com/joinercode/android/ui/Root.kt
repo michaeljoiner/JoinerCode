@@ -21,8 +21,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -54,7 +52,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -63,6 +62,7 @@ import com.joinercode.android.app.AppModel
 import com.joinercode.android.app.Route
 import com.joinercode.android.app.Sheet
 import com.joinercode.android.app.Tab
+import com.joinercode.android.R
 
 /** Beside the list, the open screen can take the whole window and give it back (a flat fold or a wide window). */
 class PaneWidth(val wide: Boolean, val toggle: () -> Unit)
@@ -95,6 +95,7 @@ private fun Paired(model: AppModel) {
     val panes = Panes.of(currentWindowShape())
     var wide by rememberSaveable { mutableStateOf(false) }
     SideEffect { model.twoPane = panes.twoPane }
+    OpenOnInbox(model)
     BackHandler(enabled = routes.isNotEmpty() || sheet != null) { model.back() }
 
     val saved = rememberSaveableStateHolder()
@@ -153,6 +154,7 @@ private fun RouteScreen(model: AppModel, route: Route) {
         is Route.Agent -> AgentScreen(model, link, route.sessionID)
         is Route.SubagentFeed -> SubagentScreen(model, link, route)
         is Route.AgentFiles -> AgentFilesScreen(model, link, route.sessionID)
+        is Route.Pages -> PagesScreen(model, link)
         is Route.NewAgent -> NewAgentScreen(model, link, route)
         is Route.AddProject -> AddProjectScreen(model, link)
         is Route.RemoteJobLog -> RemoteJobLogScreen(model, link, route.jobID)
@@ -178,14 +180,39 @@ private fun NothingOpen(tab: Tab) {
     }
 }
 
-private val navBackground @Composable get() = if (JC.c.dark) Color(0xFF121214) else Color.White
+private val navBackground @Composable get() = JC.qi.sidebar
+
+/**
+ * The app opens on the Inbox when something waits once the first computer has answered, else on the tab
+ * last used. Decided once per launch, and never while an agent is open.
+ */
+@Composable
+private fun OpenOnInbox(model: AppModel) {
+    val links by model.links.collectAsState()
+    var decided by rememberSaveable { mutableStateOf(false) }
+    if (decided) return
+    var ready = false
+    for (l in links) key(l.id) {
+        val state by l.store.state.collectAsState()
+        if (state.hasSnapshot) ready = true
+    }
+    val count = inboxTotal(links)
+    LaunchedEffect(ready, count) {
+        if (!ready || decided) return@LaunchedEffect
+        decided = true
+        if (count > 0 && model.routes.value.isEmpty()) model.tab.value = Tab.INBOX
+    }
+}
 
 @Composable
 private fun InboxIcon(count: Int) {
-    BadgedBox(badge = { if (count > 0) Badge(containerColor = JC.c.amber, contentColor = JC.c.amberInk) { Text("$count") } }) {
-        Icon(Icons.Filled.Notifications, null)
+    BadgedBox(badge = { if (count > 0) Badge(containerColor = JC.qi.attention, contentColor = JC.qi.onAttention) { Text("$count") } }) {
+        Icon(painterResource(R.drawable.ic_inbox), null)
     }
 }
+
+@Composable
+private fun AgentsIcon() = Icon(painterResource(R.drawable.ic_layers), null)
 
 /** The three tabs down the left edge, with New agent on top, for unfolded and wide windows. */
 @Composable
@@ -198,13 +225,13 @@ private fun Rail(model: AppModel, tab: Tab) {
         unselectedIconColor = c.text2, unselectedTextColor = c.text2,
     )
     NavigationRail(containerColor = navBackground, header = {
-        FloatingActionButton({ model.newAgent() }, containerColor = c.accent, contentColor = c.onAccent) {
+        if (tab == Tab.AGENTS) FloatingActionButton({ model.newAgent() }, containerColor = c.accent, contentColor = c.onAccent) {
             Icon(Icons.Filled.Add, "New agent")
         }
     }) {
         Spacer(Modifier.height(8.dp))
-        NavigationRailItem(tab == Tab.AGENTS, { model.tab.value = Tab.AGENTS }, { Icon(Icons.Filled.Home, null) }, label = { Text("Agents") }, colors = colors)
         NavigationRailItem(tab == Tab.INBOX, { model.tab.value = Tab.INBOX }, { InboxIcon(count) }, label = { Text("Inbox") }, colors = colors)
+        NavigationRailItem(tab == Tab.AGENTS, { model.tab.value = Tab.AGENTS }, { AgentsIcon() }, label = { Text("Agents") }, colors = colors)
         NavigationRailItem(tab == Tab.SETTINGS, { model.tab.value = Tab.SETTINGS }, { Icon(Icons.Filled.Settings, null) }, label = { Text("Settings") }, colors = colors)
     }
 }
@@ -233,8 +260,8 @@ private fun Tabs(model: AppModel, tab: Tab, body: @Composable () -> Unit) {
                     selectedIconColor = c.accent, selectedTextColor = c.accent, indicatorColor = c.accent.copy(alpha = 0.14f),
                     unselectedIconColor = c.text2, unselectedTextColor = c.text2,
                 )
-                NavigationBarItem(tab == Tab.AGENTS, { model.tab.value = Tab.AGENTS }, { Icon(Icons.Filled.Home, null) }, label = { Text("Agents") }, colors = colors)
                 NavigationBarItem(tab == Tab.INBOX, { model.tab.value = Tab.INBOX }, { InboxIcon(count) }, label = { Text("Inbox") }, colors = colors)
+                NavigationBarItem(tab == Tab.AGENTS, { model.tab.value = Tab.AGENTS }, { AgentsIcon() }, label = { Text("Agents") }, colors = colors)
                 NavigationBarItem(tab == Tab.SETTINGS, { model.tab.value = Tab.SETTINGS }, { Icon(Icons.Filled.Settings, null) }, label = { Text("Settings") }, colors = colors)
             }
         },
@@ -248,7 +275,7 @@ private fun Banner(model: AppModel, modifier: Modifier) {
     val text by model.banner.collectAsState()
     AnimatedVisibility(text != null, modifier.safeDrawingPadding().padding(top = 8.dp, start = 20.dp, end = 20.dp),
         enter = slideInVertically() + fadeIn(), exit = slideOutVertically() + fadeOut()) {
-        Text(text ?: "", Modifier.clip(RoundedCornerShape(50)).background(if (JC.c.dark) Color(0xFF2C2C2E) else Color(0xFFE5E5EA))
+        Text(text ?: "", Modifier.clip(RoundedCornerShape(QI.Metric.radiusPill)).background(JC.qi.panel)
             .padding(horizontal = 16.dp, vertical = 10.dp), color = JC.c.text, fontSize = 14.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
     }
 }

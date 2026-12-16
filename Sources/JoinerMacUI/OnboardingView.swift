@@ -82,7 +82,7 @@ struct OnboardingView: View {
 
     var body: some View {
         ZStack {
-            Color.black.opacity(0.45).ignoresSafeArea()
+            QI.scrim.opacity(0.45).ignoresSafeArea()
             VStack(alignment: .leading, spacing: 0) {
                 header
                 ScrollView {
@@ -95,7 +95,7 @@ struct OnboardingView: View {
             }
             .frame(width: 600)
             .glassSurface(.overlay, cornerRadius: JC.Radius.overlay)
-            .shadow(color: .black.opacity(0.5), radius: 35, y: 24)
+            .shadow(color: QI.scrim.opacity(0.5), radius: 35, y: 24)
         }
         .onExitCommand(perform: onFinish)
     }
@@ -106,7 +106,7 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 ForEach(Step.allCases, id: \.self) { s in
-                    Capsule().fill(s.rawValue <= step.rawValue ? JC.blue : Color.white.opacity(0.14))
+                    Capsule().fill(s.rawValue <= step.rawValue ? JC.blue : QI.text.opacity(0.14))
                         .frame(width: s == step ? 22 : 8, height: 6)
                 }
                 Spacer()
@@ -278,7 +278,7 @@ struct OnboardingView: View {
                 }
                 .padding(12).glassSurface(.card, cornerRadius: JC.Radius.card)
             }
-            Button(addedProject == nil ? "Choose Folder…" : "Choose Another Folder…") {
+            Button(addedProject == nil ? "Choose folder…" : "Choose another folder…") {
                 if let p = model.addProjectFromFolder() { addedProject = p }
             }
             .buttonStyle(RectButtonStyle(kind: addedProject == nil ? .primary : .plain))

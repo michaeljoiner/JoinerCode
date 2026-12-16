@@ -130,6 +130,10 @@ public final class SystemGovernor: ResourceGovernor {
             if !device.isEmpty { _ = await admission.prepareHookBoot(platform: .ios, id: device, session: sessionID) }
         }
         guard let kind = HeavyJobClassifier.classify(command, ignoringDeviceBoots: true) else { return .allow }
+        if let step = HeavyJobClassifier.bundledDeviceWork(command),
+           await admission.adviseSplitOnce(session: sessionID, command: command) {
+            return .deny(Self.splitReason(step))
+        }
         // With a build Mac set up: a job that would wait here is offered the build Mac instead (denied now,
         // with the command to run there). Not queued, so nothing is held for it; running the same command
         // again waits here as usual (`BuildHosts.offer` remembers the offer).
@@ -157,6 +161,12 @@ public final class SystemGovernor: ResourceGovernor {
             return .deny(Self.busyReason(place: await admission.hookPlace(session: sessionID)))
         }
         return .allow
+    }
+
+    static func splitReason(_ step: String) -> String {
+        "This command runs a build and device work (`\(step)`) together, so it would hold the build slot for all of it "
+            + "while other agents wait. Run the build on its own, then the device steps as a separate command. "
+            + "If they really must run together, run the same command again and it goes through."
     }
 
     /// The deny text, with the place in line and the wait estimate when the session is still queued.

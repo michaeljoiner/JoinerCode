@@ -43,6 +43,7 @@ final class RemoteKitLink: MacLink {
     @ObservationIgnored private let deviceID: DeviceID
     @ObservationIgnored private var stateTask: Task<Void, Never>?
     @ObservationIgnored private var readOnlyTask: Task<Void, Never>?
+    @ObservationIgnored private var featuresTask: Task<Void, Never>?
     @ObservationIgnored private var started = false
 
     init(mac: PairedMac, keys: DeviceKeyStore) {
@@ -77,6 +78,14 @@ final class RemoteKitLink: MacLink {
                 if self.isReadOnly != on { self.isReadOnly = on }
             }
         }
+        // The gateway relays the daemon's features in its own welcome; older gateways never send them,
+        // and the store keeps its evidence fallback.
+        featuresTask = Task { [weak self, transport] in
+            for await list in transport.featureLists() {
+                guard let self else { return }
+                self.store.setDaemonFeatures(list)
+            }
+        }
     }
 
     /// The keepalive's last round trip, read when a screen draws the connection line. Not observed:
@@ -108,6 +117,7 @@ final class RemoteKitLink: MacLink {
     func shutdown() {
         stateTask?.cancel(); stateTask = nil
         readOnlyTask?.cancel(); readOnlyTask = nil
+        featuresTask?.cancel(); featuresTask = nil
         transport.stop()
     }
 

@@ -30,6 +30,59 @@ public enum HeavyJobClassifier {
         return nil
     }
 
+    // MARK: Labels
+
+    /// Device work bundled into the same shell command as a heavy build: screen captures or recordings, UI
+    /// dumps, or a wait of 20 s or more. The whole command holds the build slot, so a build followed by a
+    /// capture loop keeps others waiting long after the build is done. Returns a short name for the first
+    /// such step ("adb screencap", "sleep 60"), nil when there is none or nothing heavy.
+    public static func bundledDeviceWork(_ command: String) -> String? {
+        let segs = segments(of: command).map(stripPrefixes).filter { !$0.isEmpty }
+        guard segs.contains(where: { classify(words: $0, depth: 0) != nil }) else { return nil }
+        for w in segs where classify(words: w, depth: 0) == nil {
+            let tool = basename(w[0])
+            if tool == "sleep", w.count > 1, let n = Double(w[1].trimmingCharacters(in: CharacterSet(charactersIn: "s"))), n >= 20 {
+                return "sleep \(w[1])"
+            }
+            if tool == "adb", let step = w.first(where: { ["screencap", "screenrecord", "uiautomator"].contains($0) }) {
+                return "adb \(step)"
+            }
+            if (tool == "xcrun" && w.dropFirst().first == "simctl") || tool == "simctl",
+               let step = w.first(where: { ["screenshot", "recordVideo"].contains($0) }) {
+                return "simctl io \(step)"
+            }
+        }
+        return nil
+    }
+
+    /// What to show for a gated command: the segment that made it heavy, with `VAR=...` prefixes, `cd`
+    /// steps and wrappers such as `scripts/heavy.sh` dropped and long paths cut to their last part. A
+    /// hook line like `S=/private/tmp/.../scratchpad; df -h /; ./gradlew -q :app:assembleDebug > $S/b.log`
+    /// shows as `./gradlew -q :app:assembleDebug`. Text that holds no heavy command (a heavy_job_begin
+    /// label) comes back as given, cut to `limit`.
+    public static func label(_ command: String, limit: Int = 60) -> String {
+        let text = stripHeredocs(command)
+        let wrappers: Set<String> = ["heavy.sh", "with-build-lock.sh"]
+        for segment in segments(of: text) {
+            var words = stripPrefixes(segment)
+            // A wrapper announces its own job, so the classifier doesn't call it heavy; what it runs is the label.
+            let wrapped = words.first.map { wrappers.contains(basename($0)) } ?? false
+            guard wrapped || classify(words: words, depth: 0) != nil else { continue }
+            while let first = words.first, wrappers.contains(basename(first)) { words.removeFirst() }
+            let shown = words.prefix { !$0.hasPrefix(">") && !$0.hasPrefix("2>") && $0 != "|" }.map(shortPath)
+            let line = shown.joined(separator: " ")
+            if !line.isEmpty { return line.count > limit ? String(line.prefix(limit - 1)) + "…" : line }
+        }
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.count > limit ? String(trimmed.prefix(limit - 1)) + "…" : trimmed
+    }
+
+    /// `/Users/me/Websites/app/scripts/build.sh` -> `build.sh`; short or relative words are kept.
+    static func shortPath(_ w: String) -> String {
+        guard w.count > 24, w.hasPrefix("/") || w.hasPrefix("~") else { return w }
+        return basename(w)
+    }
+
     // MARK: Device boots
 
     /// A simulator or emulator boot found in a command line. `id` is what the lease is keyed by: the

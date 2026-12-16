@@ -1,7 +1,8 @@
 import Foundation
 
-// Token usage of the agents the daemon launched, read from their transcripts (Claude Code today) and
-// kept by the daemon in hourly buckets for 35 days. The Mac app asks for a report with
+// Token usage of the agents the daemon launched, read from their transcripts (Claude Code, Codex) or
+// reported by their chat drivers (Codex, Antigravity, OpenCode, Pi), and kept by the daemon in hourly
+// buckets for 35 days. The Mac app asks for a report with
 // `Command.usageReport`; the reply payload is a `UsageReport`. Mac app only (the gateway refuses it).
 
 /// What `Command.usageReport` asks for: every request whose hour starts in `from..<to`.
@@ -57,9 +58,13 @@ public struct UsageRow: Codable, Sendable, Hashable, Identifiable {
     public var units: Double
     /// Some of these tokens were priced with the fallback (a model missing from the price table).
     public var estimated: Bool?
+    /// Some of these tokens came from a model with no list price here (another vendor's model): they are
+    /// counted in `tokens` but left out of `units`. Nil: every token is priced. Older daemons never set it.
+    public var unpriced: Bool?
 
-    public init(id: String, label: String, tokens: UsageTokens, units: Double, estimated: Bool? = nil) {
+    public init(id: String, label: String, tokens: UsageTokens, units: Double, estimated: Bool? = nil, unpriced: Bool? = nil) {
         self.id = id; self.label = label; self.tokens = tokens; self.units = units; self.estimated = estimated
+        self.unpriced = unpriced
     }
 }
 
@@ -133,11 +138,14 @@ public struct UsageSessionRow: Codable, Sendable, Hashable, Identifiable {
     public var units: Double
     /// Largest context of a single request.
     public var peakContext: Int
+    /// The agent that ran it (display name, "Codex"). Nil from older daemons.
+    public var agent: String?
 
     public init(id: SessionID, name: String, projectID: ProjectID?, projectName: String?, role: String, model: String,
-                tokens: UsageTokens, units: Double, peakContext: Int) {
+                tokens: UsageTokens, units: Double, peakContext: Int, agent: String? = nil) {
         self.id = id; self.name = name; self.projectID = projectID; self.projectName = projectName; self.role = role
         self.model = model; self.tokens = tokens; self.units = units; self.peakContext = peakContext
+        self.agent = agent
     }
 }
 
@@ -163,6 +171,8 @@ public struct UsageReport: Codable, Sendable, Hashable {
     /// Every day of the range, oldest first, including empty ones.
     public var days: [UsageDay]
     public var models: [UsageRow]
+    /// Per agent (harness id as `id`, display name as `label`), most tokens first. Nil from older daemons.
+    public var agents: [UsageRow]?
     public var roles: [UsageRow]
     public var projects: [UsageRow]
     /// Always the four `UsageBand.bounds`, in order.
@@ -177,12 +187,16 @@ public struct UsageReport: Codable, Sendable, Hashable {
 
     public init(from: Date, to: Date, generatedAt: Date, totals: UsageRow, days: [UsageDay], models: [UsageRow],
                 roles: [UsageRow], projects: [UsageRow], bands: [UsageBand], topSessions: [UsageSessionRow],
-                limitStops: [UsageLimitStop], compactions: Int, coverage: String? = nil, note: String? = nil) {
+                limitStops: [UsageLimitStop], compactions: Int, coverage: String? = nil, note: String? = nil,
+                agents: [UsageRow]? = nil) {
         self.from = from; self.to = to; self.generatedAt = generatedAt; self.totals = totals; self.days = days
         self.models = models; self.roles = roles; self.projects = projects; self.bands = bands
         self.topSessions = topSessions; self.limitStops = limitStops; self.compactions = compactions; self.coverage = coverage
-        self.note = note
+        self.note = note; self.agents = agents
     }
+
+    /// Some tokens in the range have no list price (`UsageRow.unpriced`), so units don't cover them.
+    public var hasUnpriced: Bool { totals.unpriced == true }
 
     /// Share of all units spent on requests above 300k context, 0...1.
     public var unitsAbove300kShare: Double? {
@@ -197,7 +211,9 @@ public struct UsageReport: Codable, Sendable, Hashable {
 /// subscriptions are not billed per token.
 ///
 /// Prices as of 2026-11-11 (USD per million tokens). A 5 minute cache write costs 1.25x input, a
-/// 1 hour write 2x input. Models not in the table are priced as Opus and marked estimated.
+/// 1 hour write 2x input. Claude models not in the table are priced as Opus and marked estimated.
+/// Other vendors' models (Codex, Antigravity, OpenCode and Pi run them) have no price here: their tokens
+/// are counted but carry no units (`isPriced`).
 public enum UsagePricing {
     public struct Price: Sendable, Hashable {
         public var input: Double
@@ -233,11 +249,35 @@ public enum UsagePricing {
         return (fallback, false)
     }
 
+    /// Whether tokens of `model`, run by harness `harness`, get units. Claude Code's requests always do (a
+    /// Claude model missing from the table is priced as Opus, estimated). Other harnesses' requests do only
+    /// when the table knows the model (a Claude model run through OpenCode or Pi): pricing GPT or Gemini
+    /// tokens as Opus would be made up.
+    public static func isPriced(model: String, harness: String) -> Bool {
+        harness == "claude" || price(for: model).known
+    }
+
     public static func units(_ t: UsageTokens, model: String) -> Double {
         let p = price(for: model).price
         let sum = Double(t.input) * p.input + Double(t.cacheWrite5m) * p.cacheWrite5m + Double(t.cacheWrite1h) * p.cacheWrite1h
             + Double(t.cacheRead) * p.cacheRead + Double(t.output) * p.output
         return sum / 1_000_000
+    }
+
+    /// Display name of an agent (harness id) in usage reports. Unknown ids show as they are.
+    public static func agentName(_ harness: String) -> String {
+        switch harness {
+        case "claude": "Claude Code"
+        case "codex": "Codex"
+        case "agy": "Antigravity"
+        case "opencode": "OpenCode"
+        case "opencode2": "OpenCode 2"
+        case "pi": "Pi"
+        case "gemini": "Gemini CLI"
+        case "generic": "Shell"
+        case "": "Unknown agent"
+        default: harness
+        }
     }
 
     /// "Opus 5.5" for "claude-opus-5-5"; other ids lose their "claude-" prefix.

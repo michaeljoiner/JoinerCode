@@ -278,8 +278,10 @@ private final class FakeNamer: @unchecked Sendable {
         #expect(waitSession(c, s0.id) { $0.titleSource == .owner } != nil)
     }
 
-    @Test func junkAnswersLeaveTheNameAndRetryLater() throws {
-        let fake = FakeNamer(["I'm sorry, I can't help with that."])
+    /// A refusal, and a CLI that failed (the runner's failure report, which must never become a name).
+    @Test(arguments: ["I'm sorry, I can't help with that.", AutoTitle.failureMarker + "exit 1: Not logged in"])
+    func junkAnswersLeaveTheNameAndRetryLater(_ answer: String) throws {
+        let fake = FakeNamer([answer])
         let (d, path) = try makeNamingDaemon(fake)
         defer { d.stop() }
         let c = try TestClient(path: path)

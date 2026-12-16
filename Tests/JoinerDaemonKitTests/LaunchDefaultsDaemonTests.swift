@@ -66,6 +66,19 @@ import JoinerCore
         for (m, e) in [("--dangerously-skip-permissions", "high"), ("a b", "low"), ("opus", "ultra"), ("opus", "none")] {
             if case .success = check(m, e) { Issue.record("accepted \(m) \(e)") }
         }
+        // A loose name for a listed model becomes its id (the coordinator asked Codex for "astra-6.3").
+        var codex = HarnessInfo(id: "codex", displayName: "Codex", glyph: "C", colorHex: "#fff", installed: true,
+                                statusStrategy: .hooks, supportsAccounts: true)
+        codex.models = [ModelChoice(id: "gpt-6.3-astra", label: "GPT-6.3-Astra"), ModelChoice(id: "gpt-6.2-astra", label: "GPT-6.2-Astra"),
+                        ModelChoice(id: "gpt-6-luna", label: "GPT-6-Luna")]
+        codex.effortLevels = ["minimal", "low", "medium", "high", "xhigh"]
+        d.queue.sync { d.harnessInfos = [Self.claude, codex] }
+        for name in ["astra-6.3", "Astra 6.3", "GPT-6.3-Astra", "gpt-6.3-astra"] {
+            if case .success(let r) = check(name, "medium", harness: "codex") { #expect(r.model == "gpt-6.3-astra", "\(name)") }
+            else { Issue.record("\(name) refused") }
+        }
+        // "astra" alone is two models: left as given.
+        if case .success(let r) = check("astra", nil, harness: "codex") { #expect(r.model == "astra") }
         // A harness with no effort setting refuses one.
         if case .success = check(nil, "high", harness: "generic") { Issue.record("generic took an effort") }
     }

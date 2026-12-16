@@ -144,6 +144,9 @@ enum AutoTitle {
     // MARK: Output
 
     /// The `result` of `claude -p --output-format json`, else the text as is.
+    /// Starts a runner's answer that is a failure report, not model output (never a name).
+    static let failureMarker = "\u{1}joiner-autoname-failed: "
+
     static func answerText(provider: HarnessID, output: String) -> String {
         if provider == "claude", let obj = try? JSONSerialization.jsonObject(with: Data(output.utf8)) as? [String: Any] {
             if obj["is_error"] as? Bool == true { return "" }
@@ -365,10 +368,12 @@ extension Daemon {
         guard var s = sessions[sid] else { autoTitle.states[sid] = nil; return }
         var st = autoTitleState(sid)
         let now = Date()
-        guard let raw, let name = AutoTitle.sanitize(AutoTitle.answerText(provider: provider, output: raw)) else {
+        let failed = raw.flatMap { $0.hasPrefix(AutoTitle.failureMarker) ? String($0.dropFirst(AutoTitle.failureMarker.count)) : nil }
+        guard failed == nil, let raw, let name = AutoTitle.sanitize(AutoTitle.answerText(provider: provider, output: raw)) else {
             st.failures += 1; st.lastFailureAt = now
             autoTitle.states[sid] = st
-            log("auto name for \(sid.prefix(8)) failed (\(st.failures))" + (raw.map { ": " + AutoTitle.clip($0, 120) } ?? ""))
+            let why = failed ?? raw.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "empty answer" : AutoTitle.clip($0, 120) }
+            log("auto name for \(sid.prefix(8)) failed (\(st.failures)) with \(provider)" + (why.map { ": " + AutoTitle.clip($0, 160) } ?? ""))
             return
         }
         st.named = true; st.lastNamedAt = now; st.namedTaskID = taskAtStart
@@ -447,7 +452,13 @@ extension Daemon {
         let r = await ChildProcess.run(ChildProcessSpec(
             executable: exe, arguments: args, environment: env, currentDirectory: dir.path, stdin: stdin,
             timeout: .seconds(AutoTitle.timeout), outputLimit: 256 << 10))
-        guard r.launchError == nil, !r.timedOut else { return nil }
+        if let e = r.launchError { return AutoTitle.failureMarker + "could not start: " + e }
+        if r.timedOut { return AutoTitle.failureMarker + "timed out after \(Int(AutoTitle.timeout)) s" }
+        // A failing CLI often prints nothing on stdout; its exit code and stderr say why.
+        if r.exitCode != 0, String(decoding: r.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let err = String(decoding: r.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            return AutoTitle.failureMarker + "exit \(r.exitCode)" + (err.isEmpty ? ", no output" : ": " + err)
+        }
         if job.provider == "codex" {
             return (try? String(contentsOfFile: outFile, encoding: .utf8)) ?? String(decoding: r.stdout, as: UTF8.self)
         }

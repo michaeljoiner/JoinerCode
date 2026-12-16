@@ -28,6 +28,8 @@ data class PendingMessage(
     val delivery: Delivery = Delivery.SENDING,
     val deliveryID: String? = null,
     val reason: String? = null,
+    val requestID: String = UUID.randomUUID().toString().uppercase(),
+    val canRetrySameRequest: Boolean = false,
 ) {
     val tracked: Boolean get() = deliveryID != null
     val failed: Boolean get() = delivery == Delivery.NOT_DELIVERED
@@ -40,39 +42,46 @@ object DeliveryMachine {
         data class Replied(val receipt: MessageReceipt) : Event
         /** No answer, or a refusal. An unanswered send may still have arrived. */
         data class Failed(val uncertain: Boolean, val why: String) : Event
+        /** The gateway recognized the request ID after a restart and refused to resend it. */
+        data class AmbiguousReceipt(val why: String) : Event
         /** A `messageDelivery` event (or the snapshot's copy) for this message's delivery id. */
         data class Update(val delivery: MessageDelivery) : Event
         /** The transcript fallback's verdict for an untracked message. */
         data class Followed(val arrival: FeedMerge.Arrival) : Event
-        /** Sent again from the same bubble. */
-        data class Resent(val at: Instant) : Event
+        /** Retrying the exact same request ID after a lost reply. */
+        data object RetrySameRequest : Event
+        /** Deliberately sent again from the same bubble with a fresh request ID. */
+        data class Resent(val at: Instant, val requestID: String = UUID.randomUUID().toString().uppercase()) : Event
     }
 
     fun reduce(p: PendingMessage, e: Event): PendingMessage = when (e) {
         is Event.Replied -> {
             val id = e.receipt.deliveryID
             when {
-                id != null -> p.copy(deliveryID = id, delivery = if (e.receipt.queued) Delivery.QUEUED else Delivery.SENDING, reason = null)
-                e.receipt.queued -> p.copy(delivery = Delivery.QUEUED)
-                else -> p.copy(delivery = Delivery.SENT)
+                id != null -> p.copy(deliveryID = id, delivery = if (e.receipt.queued) Delivery.QUEUED else Delivery.SENDING, reason = null, canRetrySameRequest = false)
+                e.receipt.queued -> p.copy(delivery = Delivery.QUEUED, canRetrySameRequest = false)
+                else -> p.copy(delivery = Delivery.SENT, canRetrySameRequest = false)
             }
         }
-        is Event.Failed -> if (e.uncertain) p.copy(delivery = Delivery.CHECKING) else p.copy(delivery = Delivery.NOT_DELIVERED, reason = e.why)
+        is Event.Failed -> if (e.uncertain) p.copy(delivery = Delivery.CHECKING, canRetrySameRequest = true, reason = null)
+            else p.copy(delivery = Delivery.NOT_DELIVERED, canRetrySameRequest = false, reason = e.why)
+        is Event.AmbiguousReceipt -> p.copy(delivery = Delivery.CHECKING, canRetrySameRequest = false, reason = e.why)
         is Event.Update -> when {
             e.delivery.id != p.deliveryID -> p
             // Settled is final for a delivery id; a late "sending" doesn't move it back.
             p.delivery == Delivery.DELIVERED || p.delivery == Delivery.NOT_DELIVERED -> p
             else -> when (e.delivery.deliveryState) {
-                DeliveryState.DELIVERED -> p.copy(delivery = Delivery.DELIVERED, reason = null)
-                DeliveryState.NOT_DELIVERED -> p.copy(delivery = Delivery.NOT_DELIVERED, reason = e.delivery.reason)
+                DeliveryState.DELIVERED -> p.copy(delivery = Delivery.DELIVERED, reason = null, canRetrySameRequest = false)
+                DeliveryState.NOT_DELIVERED -> p.copy(delivery = Delivery.NOT_DELIVERED, reason = e.delivery.reason, canRetrySameRequest = false)
                 DeliveryState.SENDING -> if (p.delivery == Delivery.QUEUED) p else p.copy(delivery = Delivery.SENDING)
             }
         }
         is Event.Followed -> if (p.tracked) p else when (val a = e.arrival) {
-            FeedMerge.Arrival.Arrived -> p.copy(delivery = Delivery.DELIVERED)
-            is FeedMerge.Arrival.Refused -> p.copy(delivery = Delivery.NOT_DELIVERED, reason = a.why)
+            FeedMerge.Arrival.Arrived -> p.copy(delivery = Delivery.DELIVERED, canRetrySameRequest = false)
+            is FeedMerge.Arrival.Refused -> p.copy(delivery = Delivery.NOT_DELIVERED, reason = a.why, canRetrySameRequest = false)
             FeedMerge.Arrival.Unconfirmed -> if (p.delivery == Delivery.QUEUED) p else p.copy(delivery = Delivery.CHECKING)
         }
-        is Event.Resent -> p.copy(at = e.at, delivery = Delivery.SENDING, deliveryID = null, reason = null)
+        is Event.RetrySameRequest -> p.copy(delivery = Delivery.SENDING, reason = null)
+        is Event.Resent -> p.copy(at = e.at, delivery = Delivery.SENDING, deliveryID = null, reason = null, requestID = e.requestID, canRetrySameRequest = false)
     }
 }

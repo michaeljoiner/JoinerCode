@@ -77,9 +77,21 @@ extension Daemon {
         }
         if !ids.isEmpty { markDirty(); log("retention: removed \(ids.count) old transcript(s)") }
         let traces = config.stateURL.deletingLastPathComponent().appending(path: "traces")
+        let projectRoots = Array(Set(projects.values.map(\.rootPath)))
+        let ws = workspace
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let r = Retention.sweepTraces(traces)
             if r.removed > 0 { self?.log("retention: removed \(r.removed) old trace(s), \(r.bytes >> 20) MB") }
+        }
+        DispatchQueue.global(qos: .utility).async {
+            Retention.sweepTelemetry(OTLPReceiver.defaultDirectory())
+        }
+        if !projectRoots.isEmpty {
+            Task.detached(priority: .utility) {
+                for root in projectRoots {
+                    await ws.pruneTurnCheckpoints(cwd: root)
+                }
+            }
         }
     }
 }

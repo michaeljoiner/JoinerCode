@@ -200,7 +200,7 @@ private func send(_ server: MCPServer, _ data: Data) async -> JSONValue? {
     @Test func expectedToolsExist() {
         for n in ["system_status", "wait_for_resources", "heavy_job_begin", "heavy_job_end", "sim_screenshot", "sim_status_bar",
                   "app_logs", "device_appearance", "ui_tap", "ui_tree", "xcode_build", "browser_snapshot", "browser_wait_for", "asc_listing_update", "listing_preview",
-                  "notify_user", "ask_user"] {
+                  "notify_user", "ask_user", "page_save"] {
             #expect(ToolCatalog.tool(named: n) != nil, "\(n)")
         }
         #expect(ToolCatalog.tool(named: "asc_listing_update")?.annotations.destructive == true)

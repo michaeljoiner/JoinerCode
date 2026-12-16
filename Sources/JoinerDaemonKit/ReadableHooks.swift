@@ -10,6 +10,9 @@ struct ReadableLiveSteps {
         var turn: ReadableTurn
         var started: Date
         var finished: Date?
+        /// Came from the chat stream (text or thinking being written), not from a hook. Such a step
+        /// waits `finishedTextAge` for the transcript once it stops streaming, whatever its kind.
+        var streamed = false
     }
 
     /// Steps not seen in the transcript after this long are dropped (a subagent's call, a crash).
@@ -23,7 +26,7 @@ struct ReadableLiveSteps {
 
     mutating func start(_ turn: ReadableTurn, now: Date = Date()) {
         guard !steps.contains(where: { $0.turn.id == turn.id }) else { return }
-        steps.append(Step(turn: turn, started: now))
+        steps.append(Step(turn: turn, started: now, streamed: turn.streaming == true))
         if steps.count > Self.maxSteps { steps.removeFirst(steps.count - Self.maxSteps) }
     }
 
@@ -31,16 +34,21 @@ struct ReadableLiveSteps {
     /// the CLI never writes).
     static let finishedTextAge: TimeInterval = 15
 
-    /// Takes the chat stream's text blocks (`ChatStreamParser`). A block that stopped streaming stays
-    /// until the transcript holds its id (the same id), so it never disappears and comes back.
+    /// Takes the chat stream's text and thinking blocks (`ChatStreamParser`). A block that stopped
+    /// streaming stays until the transcript holds its id (the same id), so it never disappears and
+    /// comes back. It stops showing as streaming at once: a thinking block that has ended must not
+    /// keep a spinner (and must not linger past the answer) while the transcript catches up.
     mutating func replaceStreaming(_ turns: [ReadableTurn], now: Date = Date()) {
         let current = Set(turns.map(\.id))
-        steps.removeAll { $0.turn.kind == .agent && $0.finished.map { now.timeIntervalSince($0) > Self.finishedTextAge } == true }
-        for i in steps.indices where steps[i].turn.kind == .agent && steps[i].finished == nil && !current.contains(steps[i].turn.id) {
+        steps.removeAll { $0.streamed && $0.finished.map { now.timeIntervalSince($0) > Self.finishedTextAge } == true }
+        for i in steps.indices where steps[i].streamed && steps[i].finished == nil && !current.contains(steps[i].turn.id) {
             steps[i].finished = now
+            steps[i].turn.streaming = nil
         }
         for t in turns {
-            if let i = steps.firstIndex(where: { $0.turn.id == t.id }) { steps[i].turn = t; steps[i].finished = nil }
+            if let i = steps.firstIndex(where: { $0.turn.id == t.id }) {
+                steps[i].turn = t; steps[i].finished = nil; steps[i].streamed = steps[i].streamed || t.streaming == true
+            }
             else { start(t, now: now) }
         }
     }
@@ -64,6 +72,40 @@ struct ReadableLiveSteps {
         steps[i].turn = t
     }
 
+    /// The owner's message as sent, shown until the transcript writes it: Claude writes a message only
+    /// once it takes it in, which for one sent mid-turn can be minutes later. Marked streaming, so a
+    /// client drops it as soon as a page no longer lists it.
+    mutating func echo(ownerText text: String, now: Date = Date()) {
+        var t = ReadableTurn(id: Self.echoPrefix + UUID().uuidString, kind: .owner, text: text, at: now)
+        t.streaming = true
+        // Not a stream step: `replaceStreaming` would mark it finished (and not streaming) on the next
+        // push, and a client then keeps it for good as an ordinary message, below the replies.
+        steps.append(Step(turn: t, started: now, streamed: false))
+        if steps.count > Self.maxSteps { steps.removeFirst(steps.count - Self.maxSteps) }
+    }
+
+    static let echoPrefix = "owner-echo-"
+    static func isEcho(_ t: ReadableTurn) -> Bool { t.kind == .owner && t.id.hasPrefix(echoPrefix) }
+
+    /// Whether `written` (an owner turn the transcript has) is the message an echo stands for.
+    static func sameMessage(_ echo: String, _ written: String) -> Bool {
+        let e = echo.trimmingCharacters(in: .whitespacesAndNewlines), w = written.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !e.isEmpty, !w.isEmpty else { return false }
+        return e == w || w.contains(e.prefix(120))
+    }
+
+    /// Echoes the transcript has now written (an owner turn in `turns` with the same text) go.
+    mutating func dropEchoes(writtenIn turns: [ReadableTurn]) {
+        let owners = turns.filter { $0.kind == .owner && !Self.isEcho($0) }.map(\.text)
+        guard !owners.isEmpty else { return }
+        steps.removeAll { s in Self.isEcho(s.turn) && owners.contains { Self.sameMessage(s.turn.text, $0) } }
+    }
+
+    /// The turn ended: by now the transcript has the message, so an echo it never matched goes soon.
+    mutating func finishEchoes(now: Date = Date()) {
+        for i in steps.indices where Self.isEcho(steps[i].turn) && steps[i].finished == nil { steps[i].finished = now }
+    }
+
     /// Drops steps the transcript has written and stale ones.
     mutating func prune(known: (String) -> Bool, now: Date = Date()) {
         steps.removeAll { s in known(s.turn.id) || Self.stale(s, now: now) }
@@ -76,7 +118,7 @@ struct ReadableLiveSteps {
     private static func stale(_ s: Step, now: Date) -> Bool {
         if now.timeIntervalSince(s.started) > maxAge { return true }
         guard let f = s.finished else { return false }
-        return now.timeIntervalSince(f) > (s.turn.kind == .agent ? finishedTextAge : finishedAge)
+        return now.timeIntervalSince(f) > (s.streamed || s.turn.kind != .tool ? finishedTextAge : finishedAge)
     }
 
     /// The step a Claude `PreToolUse` payload describes, built like the transcript parser builds it.

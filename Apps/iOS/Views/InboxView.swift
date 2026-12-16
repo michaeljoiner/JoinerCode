@@ -1,14 +1,21 @@
 import SwiftUI
 import JoinerProtocol
+import JoinerCore
 
-/// Everything waiting on the owner, across every computer. Grouped by computer when there are two
-/// or more, so nothing waits unseen on a computer whose page isn't showing.
+/// Needs you: everything waiting on the owner, across every computer, in the shared order
+/// (`NeedsYouOrder`): questions and permission requests, then proposals, then failures, then idle
+/// prompts, oldest first in each. Grouped by computer when there are two or more, so nothing waits
+/// unseen on a computer whose page isn't showing.
 struct InboxView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         NavigationStack {
             List {
+                Text(summary)
+                    .font(QI.Typo.secondary).foregroundStyle(QI.textMuted)
+                    .listRowBackground(Color.clear).listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 4, trailing: 20))
                 let grouped = model.computers.count > 1
                 ForEach(model.computers) { c in
                     if grouped {
@@ -27,16 +34,18 @@ struct InboxView: View {
                     }
                 }
                 if model.inboxTotal == 0 {
-                    ContentUnavailableView("Nothing needs you", systemImage: "checkmark.circle",
-                                           description: Text("Agents that need an answer show up here."))
+                    ContentUnavailableView("Nothing needs you", systemImage: "tray",
+                                           description: Text("Questions, approvals and failures show up here."))
                         .listRowBackground(Color.clear).listRowSeparator(.hidden)
                 }
             }
             .hairlineList()
+            // The tab bar floats over the list: keep the last card clear of it.
+            .contentMargins(.bottom, QI.Metric.buttonHeight + QI.Metric.space5, for: .scrollContent)
             // A request answered on the computer or another phone slides out instead of vanishing.
             .animation(.snappy, value: model.computers.flatMap { c in c.store.attention.map { c.id + $0.id } })
             .animation(.snappy, value: model.computers.flatMap { c in c.openProposals.map { c.id + $0.id } })
-            .screenTitle("Inbox")
+            .screenTitle("Needs you")
             .refreshable {
                 await withTaskGroup(of: Void.self) { group in
                     for c in model.computers { group.addTask { await c.reconnect() } }
@@ -44,23 +53,33 @@ struct InboxView: View {
             }
         }
     }
+
+    /// "2 waiting, 3 working".
+    private var summary: String {
+        let waiting = model.inboxTotal
+        let working = model.computers.reduce(0) { n, c in
+            n + c.store.sessions.filter { $0.state == .working || $0.state == .starting }.count
+        }
+        return "\(waiting) waiting, \(working) working"
+    }
 }
 
-/// One computer's proposals and requests, with that computer in the environment for the cards.
+/// One computer's cards and proposals as one list in `NeedsYouOrder`, with that computer in the
+/// environment for the cards.
 private struct InboxItems: View {
     var computer: Computer
 
     var body: some View {
         let store = computer.store
-        let items = store.attention.sorted { $0.createdAt > $1.createdAt }
-        // Proposals first: nothing they ask for starts until someone answers.
-        ForEach(computer.openProposals) { p in
-            ProposalCard(proposal: p).hairlineRow().environment(computer)
-        }
-        ForEach(items) { a in
-            RequestCard(attention: a, session: store.session(a.sessionID), place: .inbox)
-                .hairlineRow()
-                .environment(computer)
+        ForEach(NeedsYouOrder.merged(attention: store.attention, proposals: computer.openProposals)) { item in
+            switch item {
+            case .attention(let a):
+                RequestCard(attention: a, session: store.session(a.sessionID), place: .inbox)
+                    .hairlineRow()
+                    .environment(computer)
+            case .proposal(let p):
+                ProposalCard(proposal: p).hairlineRow().environment(computer)
+            }
         }
     }
 }
@@ -79,59 +98,72 @@ struct ProposalCard: View {
     var body: some View {
         let store = computer?.store
         let asker = proposal.sessionID.flatMap { store?.session($0) }
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: QI.Metric.space3) {
+            HStack(spacing: QI.Metric.space2) {
                 if let asker {
-                    HarnessLogo(harnessID: asker.harnessID, glyph: store?.harness(asker.harnessID)?.glyph ?? "terminal", size: 22)
+                    HarnessLogo(harnessID: asker.harnessID, glyph: store?.harness(asker.harnessID)?.glyph ?? "terminal", size: QI.Metric.glyph)
                 }
-                Text(header(asker)).font(.subheadline.weight(.semibold)).foregroundStyle(JC.text).lineLimit(1)
-                Spacer(minLength: 4)
-                Text(relative(proposal.createdAt)).font(.footnote).foregroundStyle(JC.text2)
+                Text(header(asker)).font(QI.Typo.secondary).foregroundStyle(QI.textMuted).lineLimit(1)
+                Spacer(minLength: QI.Metric.space1)
+                Text(relative(proposal.createdAt)).font(QI.Typo.secondary).foregroundStyle(QI.textMuted)
             }
-            Text(proposal.title).font(.body).foregroundStyle(JC.text)
-            ForEach(Array(proposal.spawn.enumerated()), id: \.offset) { _, spawn in
-                HStack(spacing: 8) {
-                    HarnessLogo(harnessID: spawn.harnessID, glyph: store?.harness(spawn.harnessID)?.glyph ?? "terminal", size: 18)
-                    Text(spawnLine(spawn)).font(.subheadline).foregroundStyle(JC.text2).lineLimit(1)
+            Text(proposal.title).font(QI.Typo.rowStrong).foregroundStyle(QI.text).lineLimit(compact ? 2 : nil)
+            ForEach(Array(proposal.spawn.prefix(compact ? 3 : proposal.spawn.count).enumerated()), id: \.offset) { _, spawn in
+                HStack(spacing: QI.Metric.space2) {
+                    HarnessLogo(harnessID: spawn.harnessID, glyph: store?.harness(spawn.harnessID)?.glyph ?? "terminal", size: QI.Metric.glyph)
+                    Text(spawnLine(spawn)).font(QI.Typo.secondary).foregroundStyle(QI.textMuted).lineLimit(1)
                 }
                 .accessibilityElement(children: .combine)
             }
+            if compact, proposal.spawn.count > 3 {
+                Text("and \(proposal.spawn.count - 3) more").font(QI.Typo.secondary).foregroundStyle(QI.textMuted)
+            }
             if !proposal.tasks.isEmpty {
                 Text(proposal.tasks.count == 1 ? "Task: \(proposal.tasks[0])" : "\(proposal.tasks.count) tasks: \(proposal.tasks.joined(separator: ", "))")
-                    .font(.subheadline).foregroundStyle(JC.text2).lineLimit(compact ? 2 : nil)
+                    .font(QI.Typo.secondary).foregroundStyle(QI.textMuted).lineLimit(compact ? 2 : nil)
             }
             if let diff = proposal.diff, !diff.isEmpty {
-                Text(diff).font(.system(.footnote, design: .monospaced)).foregroundStyle(JC.text)
-                    .lineLimit(compact ? 8 : nil)
-                    .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(JC.codeFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                Text(diff).font(QI.Typo.code).foregroundStyle(QI.text)
+                    .lineLimit(compact ? 4 : nil)
+                    .padding(QI.Metric.space3).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(QI.inset, in: RoundedRectangle(cornerRadius: QI.Metric.radiusCard, style: .continuous))
             }
             if !proposal.body.isEmpty {
-                Text(proposal.body).font(.subheadline).foregroundStyle(JC.text2).lineLimit(compact ? 3 : nil)
+                Text(proposal.body).font(QI.Typo.secondary).foregroundStyle(QI.textMuted).lineLimit(compact ? 2 : nil)
             }
             controls
-            if compact {
-                Button("Details") { model.openProposal(proposal.id, on: computer?.id) }
-                    .font(.subheadline).foregroundStyle(JC.accent)
-            }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, QI.Metric.space1)
+        .contentShape(Rectangle())
+        .onTapGesture { if compact { model.openProposal(proposal.id, on: computer?.id) } }
         .disabled(busy)
     }
 
     @ViewBuilder private var controls: some View {
         let oneTap = AppModel.approvesWithOneTap(proposal)
-        HStack(spacing: 10) {
-            Button("Dismiss") { submit(approve: false) }.buttonStyle(NeutralButtonStyle())
-            // A notice only reports something: Dismiss is its whole answer.
+        HStack(spacing: QI.Metric.space2) {
+            // A notice only reports something: Dismiss is its whole answer. Approving answers a waiting
+            // agent, so it carries the attention color.
             if proposal.kind != .notice {
                 Button(approveLabel) { submit(approve: true) }
-                    .buttonStyle(PrimaryButtonStyle(tint: JC.amber, foreground: JC.amberInk))
+                    .buttonStyle(PrimaryButtonStyle(tint: QI.attention, foreground: QI.onAttention))
+            }
+            Button("Dismiss") { submit(approve: false) }.buttonStyle(NeutralButtonStyle())
+            if compact || proposal.sessionID != nil {
+                Menu {
+                    if compact {
+                        Button { model.openProposal(proposal.id, on: computer?.id) } label: { Label("Details", systemImage: "doc.text") }
+                    }
+                    if let sid = proposal.sessionID {
+                        Button { model.openAgent(sid, on: computer?.id) } label: { Label("Open agent", systemImage: "arrow.up.forward") }
+                    }
+                } label: { MoreButtonLabel() }
+                .accessibilityLabel("More")
             }
         }
         if !oneTap {
             Label("Face ID required to approve.", systemImage: "faceid")
-                .font(.footnote).foregroundStyle(JC.text2)
+                .font(QI.Typo.secondary).foregroundStyle(QI.textMuted)
         }
     }
 
@@ -148,7 +180,7 @@ struct ProposalCard: View {
 
     private func header(_ asker: Session?) -> String {
         let project = computer?.store.project(proposal.projectID)?.name ?? ""
-        return [project, asker?.title ?? "Proposal"].filter { !$0.isEmpty }.joined(separator: " · ")
+        return [project, asker?.displayTitle ?? "Proposal"].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     private func spawnLine(_ s: SpawnRequest) -> String {

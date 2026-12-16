@@ -144,6 +144,8 @@ public final class JoinerToolRouter: ToolRouter {
     let simslim: SimSlimService
     /// Minutes with no tool use and no viewer before a device an agent booted is shut down.
     let idleShutdownAfter: Duration
+    /// apksim apps agents started. The daemon has one; tests give each router its own.
+    let apkSims: ApkSimRuns
 
     public convenience init(admission: AdmissionController, monitor: ResourceMonitor) {
         self.init(admission: admission, runner: ProcessRunner(), credentials: KeychainASCCredentialStore(),
@@ -155,7 +157,8 @@ public final class JoinerToolRouter: ToolRouter {
          sdkPath: String? = nil, idleShutdownAfter: Duration = .seconds(15 * 60),
          projectRoot: @escaping @Sendable (SessionID?) -> String? = { _ in nil },
          messages: @escaping @Sendable (SessionID, String) -> Void = { SessionMessages.send($0, $1) },
-         simslim: SimSlim? = nil) {
+         simslim: SimSlim? = nil, apkSims: ApkSimRuns = .shared) {
+        self.apkSims = apkSims
         self.idleShutdownAfter = idleShutdownAfter
         self.simslim = SimSlimService(cli: simslim)
         self.admission = admission; self.runner = runner; self.credentials = credentials; self.http = http; self.playCredentials = playCredentials
@@ -202,6 +205,7 @@ public final class JoinerToolRouter: ToolRouter {
         for lease in await admission.leases(heldBy: sessionID) where !lease.id.hasPrefix("wait-probe-") {
             await shutDownIdle(lease)
         }
+        await shutDownApkSims(ownedBy: sessionID)
         await armIdleSweep()
         await BrowserEngine.shared.endSession(String(sessionID))
         await CUEngine.shared.sessionEnded(String(sessionID))
@@ -298,6 +302,7 @@ public final class JoinerToolRouter: ToolRouter {
 
         case "emu_list": return try await emuList()
         case "emu_boot": return try await emuBoot(a, session)
+        case "emu_run_apk": return try await emuRunApk(a, session)
         case "emu_shutdown": return try await emuShutdown(a, session)
         case "emu_install": return try await emuInstall(a)
         case "emu_launch": return try await emuLaunch(a)
@@ -321,8 +326,8 @@ public final class JoinerToolRouter: ToolRouter {
         case "screenshot_plan": return try screenshotPlan(a)
         case "device_viewing": return try await deviceViewing(a)   // sent by the Mac app, see IdleShutdown.swift
 
-        case "notify_user", "ask_user":
-            return .fail("\(name) is not available yet: it needs the daemon's attention system, which the tool router cannot reach.")
+        case "notify_user", "ask_user", "page_save":
+            return .fail("\(name) is not available yet: only the daemon can answer it, and this call did not go through it.")
         default:
             // v2 groups live in their own files so parallel work never edits this switch.
             if let out = try await dispatchStore(name: name, args: a, session: session) { return out }

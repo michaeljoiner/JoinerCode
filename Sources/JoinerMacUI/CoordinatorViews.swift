@@ -1,17 +1,6 @@
 import SwiftUI
 import JoinerProtocol
 
-extension JC {
-    /// Coordinator accent (compass glyph, tab underline, idea cards).
-    static let coordinatorTint = Color(hex: "#BF8CFF")
-    static let coordinatorText = Color(hex: "#D7B8FF")
-    /// Ink on a coordinator fill.
-    static let coordinatorInk = Color(hex: "#1a0b2e")
-    /// Purple for agents waiting on the Mac's resources.
-    static let purple = Color(hex: "#BF5AF2")
-    static let orange = Color(hex: "#FF9F0A")
-}
-
 /// Small rounded label used in the session strip, board cards and changes view.
 struct InfoChip<Content: View>: View {
     var tint: Color? = nil

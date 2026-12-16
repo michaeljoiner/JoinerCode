@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 import JoinerProtocol
 
-/// "Check Finished Work" for a project: whether a verifier checks a coordinator's finished tasks, which
+/// "Check finished work" for a project: whether a verifier checks a coordinator's finished tasks, which
 /// one, and the test command JoinerCode runs first (`ProjectVerificationSettings`).
 struct ProjectVerificationMenu: View {
     @Environment(AppModel.self) private var model
@@ -12,7 +12,7 @@ struct ProjectVerificationMenu: View {
         let v = project.verification
         let on = v?.enabled != false
         let choice = v?.verifier?.lowercased() ?? "auto"
-        Menu("Check Finished Work") {
+        Menu("Check finished work") {
             item("On", on) { save { $0.enabled = nil } }
             item("Off (finished tasks go to review)", !on) { save { $0.enabled = false } }
             Divider()
@@ -23,7 +23,7 @@ struct ProjectVerificationMenu: View {
             }
             .disabled(!on)
             Divider()
-            Button(v?.verifyCommand.map { "Test Command: \($0)" } ?? "Set Test Command...") { editCommand() }
+            Button(v?.verifyCommand.map { "Test command: \($0)" } ?? "Set test command…") { editCommand() }
                 .disabled(!on)
         }
         .help("When on, a task a Coordinator's agent finishes is checked before it counts as done: JoinerCode runs the test command in the agent's checkout, then a model that didn't write the code reads the change.")

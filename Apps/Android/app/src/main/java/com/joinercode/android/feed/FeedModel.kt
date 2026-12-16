@@ -4,6 +4,7 @@ import com.joinercode.android.protocol.Command
 import com.joinercode.android.protocol.JoinerWire
 import com.joinercode.android.protocol.MessageDelivery
 import com.joinercode.android.protocol.MessageReceipt
+import com.joinercode.android.protocol.MessageWithModeReply
 import com.joinercode.android.protocol.ReadableCursor
 import com.joinercode.android.protocol.ReadableTurn
 import com.joinercode.android.protocol.ReadableTurnsPage
@@ -29,6 +30,8 @@ data class FeedState(
     val loadingEarlier: Boolean = false,
     val pending: List<PendingMessage> = emptyList(),
     val loadError: String? = null,
+    /** The first page is taking a while: the screen says so and offers Try again instead of a bare spinner. */
+    val slowFirstPage: Boolean = false,
     /** The owner's attached pictures by path, as the image a step got when the agent read one. */
     val ownerPictures: Map<String, com.joinercode.android.protocol.ReadableImage> = emptyMap(),
 )
@@ -46,15 +49,18 @@ class FeedModel(
     private val isConnected: () -> Boolean = { true },
     private val isWorking: () -> Boolean = { false },
     private val scope: CoroutineScope,
-    detailed: Boolean = false,
+    visibility: ReaderVisibility = ReaderVisibility.DEFAULT,
     /** The Mac's latest word on a delivery id, for an event that came in before the send's reply. */
     private val deliveryOf: (String) -> MessageDelivery? = { null },
     private val decodeContext: kotlin.coroutines.CoroutineContext = Dispatchers.Default,
+    /** Optional sender that preserves an explicit gateway request ID for safe same-request retries. */
+    private val requestWithID: (suspend (Command, Long, String) -> String?)? = null,
 ) {
     private val _state = MutableStateFlow(FeedState())
     val state: StateFlow<FeedState> = _state
 
-    var detailed: Boolean = detailed
+    /** How much of the work log shows. Changing it rebuilds the rows from the turns held. */
+    var visibility: ReaderVisibility = visibility
         set(value) { if (field != value) { field = value; rebuild(_state.value.turns) } }
 
     private var cap = MAX_TURNS
@@ -64,12 +70,15 @@ class FeedModel(
     private var deltas: Boolean? = null
     private var revision: String? = null
     private var generation = 0
+    /** Pushed pages applied whose `turnsChanged` hasn't come yet (the daemon sends that after every push for older clients). */
+    private var pushCovered = 0
+    private val modes = HashMap<UUID, String>()
     private val asksForDeltas get() = subagentID == null && deltas != false
 
     private fun update(f: (FeedState) -> FeedState) { _state.value = f(_state.value) }
 
     private fun rebuild(turns: List<ReadableTurn>) {
-        val items = FeedItem.build(turns, subagentID != null, detailed)
+        val items = FeedItem.build(turns, subagentID != null, visibility)
         val (runs, stamps) = PeerRun.layout(items)
         val owned = ReadableAttachments.ownerImages(turns)
         val pictures = if (owned.isEmpty()) emptyMap() else ReadableAttachments.readImages(turns, owned)
@@ -88,11 +97,49 @@ class FeedModel(
      * Fetches what is new since the newest turn held. Overlapping calls collapse into one follow-up;
      * `restart` starts over instead (after a reconnect the one in flight went out on the old link).
      */
+    /**
+     * Applies a page the daemon pushed (`readerDelta`). False when it doesn't fit what is held or a pull
+     * is in flight: the caller pulls as before.
+     */
+    fun applyPush(page: ReadableTurnsPage): Boolean {
+        if (subagentID != null || fetching || !page.available) return false
+        val held = _state.value.turns
+        if (_state.value.available != true && held.isEmpty()) return false
+        val whole = page.expanded(held) ?: return false
+        page.revision?.let { revision = it }
+        apply(whole)
+        pushCovered += 1
+        return true
+    }
+
+    /** Spends pushes that already covered `bumps` change events. False: a pull is needed. */
+    fun spendPush(bumps: Int): Boolean {
+        if (pushCovered <= 0) return false
+        val covered = pushCovered >= bumps
+        pushCovered = if (covered) pushCovered - bumps else 0
+        return covered
+    }
+
     suspend fun refresh(restart: Boolean = false) {
+        pushCovered = 0
         if (fetching && !restart) { again = true; return }
         generation += 1
         val gen = generation
         fetching = true
+        // The loop runs in the feed's own scope: callers are LaunchedEffects that Compose cancels (one
+        // restarts on every turns change of a busy agent), and a cancelled caller ended the fetch in
+        // flight with no error and no retry, leaving the spinner up for good.
+        scope.launch { fetchLoop(gen) }.join()
+    }
+
+    private suspend fun fetchLoop(gen: Int) {
+        if (_state.value.turns.isEmpty() && !_state.value.slowFirstPage) {
+            scope.launch {
+                delay(SLOW_AFTER_MS)
+                val s = _state.value
+                if (gen == generation && fetching && s.turns.isEmpty() && s.available == null) update { it.copy(slowFirstPage = true) }
+            }
+        }
         try {
             var failures = 0
             do {
@@ -100,11 +147,16 @@ class FeedModel(
                 val turns = _state.value.turns
                 val after = if (turns.isEmpty()) null else (cursor ?: turns.last().id)
                 val delta = asksForDeltas
-                val asked = if (delta) ReadableCursor.delta(if (turns.isEmpty()) null else revision, after) else after
+                // A first page asks for the newest PHONE_FIRST_PAGE turns only; Show earlier brings the rest.
+                val asked = if (delta) ReadableCursor.delta(if (turns.isEmpty()) null else revision, after, ReadableCursor.PHONE_FIRST_PAGE) else after
                 try {
-                    var page = decode(request(command(asked), 15_000))
-                    if (gen != generation) return
-                    update { it.copy(loadError = null) }
+                    // A first page gets longer: it is the one that ends in an error screen when it times out.
+                    var page = decode(request(command(asked), if (after == null) 30_000 else 15_000))
+                    // A first page that comes after a newer fetch started (Try again, a reconnect) is still
+                    // what the screen is waiting for: kept while nothing else has arrived.
+                    val late = gen != generation
+                    if (late && !(after == null && _state.value.turns.isEmpty())) return
+                    update { it.copy(loadError = null, slowFirstPage = false) }
                     if (delta && page.available) {
                         deltas = page.revision != null
                         revision = page.revision
@@ -113,19 +165,23 @@ class FeedModel(
                         page = whole
                     }
                     apply(page, first = after == null)
+                    if (late) return
                 } catch (e: Exception) {
                     if (e is kotlinx.coroutines.CancellationException) throw e
                     if (gen != generation) return
                     failures += 1
-                    if (!isConnected()) { update { it.copy(loadError = "Waiting for the computer.") }; return }
-                    if (failures >= 3) { update { it.copy(loadError = "Couldn't load the conversation. ${e.message ?: ""}".trim()) }; return }
+                    if (!isConnected()) { update { it.copy(loadError = "Waiting for the computer.", slowFirstPage = false) }; return }
+                    if (failures >= 3) {
+                        update { it.copy(loadError = "Couldn't load the conversation. ${e.message ?: ""}".trim(), slowFirstPage = false) }
+                        return
+                    }
                     delay(1_000L * failures)
                     if (gen != generation) return
                     again = true
                 }
             } while (again)
         } finally {
-            if (gen == generation) fetching = false
+            if (gen == generation) { fetching = false; if (_state.value.slowFirstPage) update { it.copy(slowFirstPage = false) } }
         }
     }
 
@@ -214,15 +270,27 @@ class FeedModel(
     }
 
     /** Sends a message and follows it until it is delivered or not. Never throws. */
-    suspend fun deliver(text: String, now: Instant = Instant.now()) {
+    suspend fun deliver(text: String, now: Instant = Instant.now(), mode: String? = null) {
         val p = PendingMessage(UUID.randomUUID(), text, now)
+        mode?.let { modes[p.id] = it }
         update { it.copy(pending = it.pending + p) }
-        send(p.id, text)
+        send(p.id, text, p.requestID)
     }
 
     /**
-     * Sends again in the same bubble. A message the Mac tracked and called not delivered goes again at once;
-     * otherwise this first checks that it didn't arrive late.
+     * Retries the same logical send using its original request ID after a lost reply or reconnect.
+     * Safe against duplication: the gateway deduplicates by device + request ID.
+     */
+    suspend fun retrySameRequest(id: UUID) {
+        val p = pending(id) ?: return
+        if (p.delivery != Delivery.CHECKING || !p.canRetrySameRequest) return
+        reduce(id, DeliveryMachine.Event.RetrySameRequest)
+        send(id, p.text, p.requestID)
+    }
+
+    /**
+     * Deliberate resend in the same bubble with a fresh request ID. A message the Mac tracked and called
+     * not delivered goes again at once; otherwise this first checks that it didn't arrive late.
      */
     suspend fun resend(id: UUID) {
         val p = pending(id) ?: return
@@ -232,20 +300,34 @@ class FeedModel(
             if (!isPending(id)) return
             if (FeedMerge.arrived(p.text, p.at, _state.value.turns)) { dropPending(id); return }
         }
-        reduce(id, DeliveryMachine.Event.Resent(Instant.now()))
-        send(id, p.text)
+        val freshRequestID = UUID.randomUUID().toString().uppercase()
+        reduce(id, DeliveryMachine.Event.Resent(Instant.now(), freshRequestID))
+        send(id, p.text, freshRequestID)
     }
 
-    private suspend fun send(id: UUID, text: String) {
+    private suspend fun send(id: UUID, text: String, requestID: String) {
+        val mode = modes[id]
+        val command = if (mode == null) Command.Message(sessionID, text) else Command.MessageWithMode(sessionID, text, mode)
         val result = try {
-            val receipt = MessageReceipt.parse(request(Command.Message(sessionID, text), 15_000))
+            val reply = requestWithID?.invoke(command, 15_000, requestID) ?: request(command, 15_000)
+            // The daemon holds a queued message itself (Session.queuedMessages shows it as a chip).
+            if (mode != null && reply != null) {
+                val held = runCatching { JoinerWire.json.decodeFromString(MessageWithModeReply.serializer(), reply) }.getOrNull()
+                if (held?.queuedMessageID != null) { dropPending(id); return }
+            }
+            val receipt = MessageReceipt.parse(reply)
             reduce(id, DeliveryMachine.Event.Replied(receipt))
             if (receipt.queued) FeedMerge.SendResult.Queued else FeedMerge.SendResult.Sent
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
-            val r = FeedMerge.sendResult(e)
-            reduce(id, DeliveryMachine.Event.Failed(r == FeedMerge.SendResult.Uncertain, (r as? FeedMerge.SendResult.Refused)?.why ?: ""))
-            r
+            if (FeedMerge.deliveryReceiptUncertain(e)) {
+                reduce(id, DeliveryMachine.Event.AmbiguousReceipt(e.message ?: "This message may already have arrived. Check the terminal before sending again."))
+                FeedMerge.SendResult.Uncertain
+            } else {
+                val r = FeedMerge.sendResult(e)
+                reduce(id, DeliveryMachine.Event.Failed(r == FeedMerge.SendResult.Uncertain, (r as? FeedMerge.SendResult.Refused)?.why ?: ""))
+                r
+            }
         }
         val p = pending(id) ?: return
         val tracked = p.deliveryID
@@ -274,5 +356,7 @@ class FeedModel(
 
     companion object {
         const val MAX_TURNS = 500
+        /** How long a first page may take before the screen says it is still loading. */
+        const val SLOW_AFTER_MS = 6_000L
     }
 }

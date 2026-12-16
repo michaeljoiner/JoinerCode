@@ -167,7 +167,9 @@ public enum LinuxScripts {
     echo "@@tools"
     bash -lc 'tv() { command -v "$1" >/dev/null 2>&1 || return 0; local v; v=$("$@" 2>&1 </dev/null | head -n 1); echo "${1##*/}=${v:-found}"; }
       tv cargo --version; tv node --version; tv go version; tv docker --version; tv dotnet --version; tv swift --version
-      command -v gradle >/dev/null 2>&1 && echo gradle=found' 2>/dev/null
+      command -v gradle >/dev/null 2>&1 && echo gradle=found
+      command -v java >/dev/null 2>&1 && echo java=found
+      for d in "$ANDROID_HOME" "$ANDROID_SDK_ROOT"; do [[ -n $d && -d $d/platforms ]] && { echo android=found; break; }; done' 2>/dev/null
     if [[ ${2:-0} == 1 ]]; then echo "@@mirror"; du -sk "$root" 2>/dev/null | cut -f1; fi
     echo "@@end"
     """#

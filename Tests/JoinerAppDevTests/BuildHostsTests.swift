@@ -460,7 +460,7 @@ import JoinerProtocol
         #expect(BuildHostRouting.staysLocalReason("xcodebuild -allowProvisioningUpdates build") != nil)
         #expect(BuildHostRouting.staysLocalReason("xcrun simctl boot X") != nil)
         #expect(BuildHostRouting.staysLocalReason("xcrun notarytool submit a.zip") != nil)
-        #expect(BuildHostRouting.staysLocalReason("./gradlew assembleDebug") != nil)
+        #expect(BuildHostRouting.staysLocalReason("./gradlew installDebug") != nil)
         #expect(BuildHostRouting.staysLocalReason("adb install app.apk") != nil)
     }
 
@@ -486,6 +486,52 @@ import JoinerProtocol
         #expect(BuildHostRouting.choose([(a, Self.healthy("a", busy: "x"))])?.host.name == "a")   // waits for its lock
         var down = Self.healthy("b"); down.reachable = false
         #expect(BuildHostRouting.choose([(b, down)]) == nil)
+    }
+
+    /// Two Macs with the same memory, where the second has more cores and more disk. Being first in the
+    /// list must not win the job, not even when both are busy.
+    @Test func theStrongerMacWinsFreeOrBusy() {
+        let gb: UInt64 = 1_073_741_824
+        let mini = BuildHost(name: "mini", hostname: "mini.local"), air = BuildHost(name: "15", hostname: "air.local")
+        func health(_ name: String, cores: Int, memory: UInt64 = 8, free: Int, disk: UInt64, busy: String? = nil, thermal: String = "nominal") -> BuildHostHealth {
+            BuildHostHealth(name: name, reachable: true, xcodeVersion: "27.2", freeDiskBytes: disk * gb, memoryFreePercent: free,
+                            memoryTotalBytes: memory * gb, onACPower: true, thermal: thermal, busyWith: busy, cpuCount: cores)
+        }
+        let small = health("mini", cores: 6, free: 80, disk: 9)
+        #expect(BuildHostRouting.pick([(mini, small), (air, health("15", cores: 8, free: 60, disk: 11))])?.host.name == "15")
+        #expect(BuildHostRouting.choose([(mini, health("mini", cores: 6, free: 80, disk: 9, busy: "x")),
+                                         (air, health("15", cores: 8, free: 60, disk: 11, busy: "y"))])?.host.name == "15")
+        // A free one still beats a stronger busy one, and so does one with memory to work in or at full speed.
+        #expect(BuildHostRouting.choose([(mini, small), (air, health("15", cores: 8, free: 60, disk: 11, busy: "y"))])?.host.name == "mini")
+        #expect(BuildHostRouting.pick([(mini, small), (air, health("15", cores: 8, free: 15, disk: 11))])?.host.name == "mini")
+        #expect(BuildHostRouting.pick([(mini, small), (air, health("15", cores: 8, free: 60, disk: 11, thermal: "throttled"))])?.host.name == "mini")
+    }
+
+    /// Two computers, both busy. The job waits for one, the other finishes first, and the job runs there.
+    @Test func aWaitingJobMovesToTheComputerThatFreesUpFirst() async throws {
+        let (project, first, service) = try await Self.makeProject()
+        let second = try Self.tempDir("remote2")
+        defer { for d in [project, first, second] { try? FileManager.default.removeItem(at: d) } }
+        let a = BuildHost(name: "a", hostname: "localhost", remoteRoot: first.path), b = BuildHost(name: "b", hostname: "localhost", remoteRoot: second.path)
+        try BuildHostsFile(hosts: [a, b]).write(to: service.fileURL)
+        await service.setMoveCheck(.milliseconds(200))
+        var locks: [String: RemoteCommand] = [:]
+        for h in [a, b] { locks[h.name] = try await service.acquireLock(h, os: .mac, root: h.resolvedRemoteRoot, label: "other job", say: { _ in }) }
+        defer { for l in locks.values { l.cancel(grace: .seconds(1)) } }
+
+        let out = OutputBox()
+        let job = Task { try await service.run(RemoteRunRequest(projectRoot: project, command: .shell("cat src.txt"))) { d, _ in out.append(String(decoding: d, as: UTF8.self)) } }
+        for _ in 0..<200 where !out.value.contains("is busy with") { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(out.value.contains("is busy with"))
+        let waitingFor = try #require(service.jobs.jobs().first { $0.phase == .queued }?.host)
+        let other = waitingFor == "a" ? "b" : "a"
+        locks[other]?.closeInput()
+
+        let r = try await job.value
+        #expect(r.host == other, "\(out.value)")
+        #expect(r.exitCode == 0)
+        #expect(out.value.contains("\(other) is free now"))
+        #expect(await service.health(of: waitingFor == "a" ? a : b, maxAge: 0).busyWith == "other job")   // its lock is untouched
     }
 
     // MARK: SSH config

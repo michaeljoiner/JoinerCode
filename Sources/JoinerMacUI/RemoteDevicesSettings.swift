@@ -287,7 +287,7 @@ private struct PairingSheet: View {
         }
         .padding(24)
         .frame(width: 400)
-        .background(Color(hex: "#15161c"))
+        .background(QI.sidebar)
         .task(id: generation) { await makeOffer() }
     }
 
@@ -323,8 +323,8 @@ private struct PairingSheet: View {
                             Image(nsImage: image).interpolation(.none).resizable().scaledToFit().padding(14)
                         }
                         if left <= 0 {
-                            RoundedRectangle(cornerRadius: JC.Radius.card, style: .continuous).fill(.black.opacity(0.82))
-                            Text("Expired").font(.headline).foregroundStyle(.white)
+                            RoundedRectangle(cornerRadius: JC.Radius.card, style: .continuous).fill(QI.scrim.opacity(0.82))
+                            Text("Expired").font(QI.Typo.title).foregroundStyle(QI.text)
                         }
                     }
                     .frame(width: 260, height: 260)
@@ -362,7 +362,7 @@ private struct PairingSheet: View {
             Text(Self.grouped(r.code))
                 .font(.system(size: 44, weight: .semibold, design: .monospaced))
                 .padding(.horizontal, 20).padding(.vertical, 10)
-                .background(RoundedRectangle(cornerRadius: JC.Radius.card, style: .continuous).fill(Color.white.opacity(0.08)))
+                .background(RoundedRectangle(cornerRadius: JC.Radius.card, style: .continuous).fill(QI.text.opacity(0.08)))
                 .textSelection(.disabled)
             Text("Check that your phone shows the same code.").foregroundStyle(.secondary)
             HStack {

@@ -60,12 +60,28 @@ struct ChangesView: View {
     @State private var lines: [DiffLine] = []
     @State private var loaded = false
     @State private var failure: String?
+    @State private var source: ChangesSource = .vsBase
+    @State private var checkpoints: [TurnCheckpointSummary] = []
+    @State private var pickedCheckpoint: String?
+    @State private var sectionText: [String: String] = [:]
+    @State private var diffNote: String?
+    @State private var visibleLimit = ChangesView.pageSize
+    @State private var comments: [ReviewComment] = []
+    @State private var composing: Int?
+    @State private var draftText = ""
+    @State private var confirmRewind: TurnCheckpointSummary?
+    @State private var rewindStatus: String?
 
-    private struct ListKey: Hashable { var id: SessionID; var changes: ChangeSummary? }
+    /// Lines drawn at first and per "Show more", so a 5,000 line diff never builds thousands of rows at once.
+    static let pageSize = 400
+
+    private struct ListKey: Hashable {
+        var id: SessionID; var changes: ChangeSummary?; var source: ChangesSource; var checkpoint: String?
+    }
     private struct DiffKey: Hashable { var list: ListKey; var path: String? }
     private struct DiffReply: Decodable { var diff: String }
 
-    private var listKey: ListKey { ListKey(id: session.id, changes: session.changes) }
+    private var listKey: ListKey { ListKey(id: session.id, changes: session.changes, source: source, checkpoint: pickedCheckpoint) }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -80,6 +96,8 @@ struct ChangesView: View {
 
     private var fileList: some View {
         VStack(alignment: .leading, spacing: 2) {
+            sourcePicker
+            if source == .checkpoints { timeline }
             SectionLabel(files.isEmpty ? "No changes" : "\(files.count) file\(files.count == 1 ? "" : "s") changed")
                 .padding(EdgeInsets(top: 4, leading: 10, bottom: 8, trailing: 10))
             ScrollView {
@@ -101,7 +119,7 @@ struct ChangesView: View {
                 Text(letter).font(JC.ui(JC.Size.bodySmall, weight: .bold)).foregroundStyle(color).frame(width: 12)
                 Text((f.path as NSString).lastPathComponent).font(JC.ui(JC.Size.bodySmall)).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 4)
-                Text(Self.counts(f)).font(JC.mono(JC.Size.caption)).foregroundStyle(Color.white.opacity(0.55))
+                Text(Self.counts(f)).font(JC.mono(JC.Size.caption)).foregroundStyle(QI.textMuted)
             }
             .padding(.horizontal, 10).frame(height: 30)
             .background(RoundedRectangle(cornerRadius: JC.Radius.row, style: .continuous).fill(on ? JC.Fill.selected : .clear))
@@ -147,7 +165,7 @@ struct ChangesView: View {
     private func cardButton(_ title: String, prominent: Bool = false, tint: Color = JC.blue, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title).font(JC.ui(JC.Size.label, weight: prominent ? .semibold : .regular))
-                .foregroundStyle(prominent ? Color(hex: "#06222c") : Color.primary.opacity(0.9))
+                .foregroundStyle(prominent ? QI.onAccent : QI.text)
                 .padding(.horizontal, 10).frame(height: 26)
                 .background(RoundedRectangle(cornerRadius: JC.Radius.row, style: .continuous).fill(prominent ? tint : JC.Fill.control))
         }
@@ -171,7 +189,7 @@ struct ChangesView: View {
                 if pr.state != .merged && pr.state != .closed { automation }
             }
             .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: JC.Radius.card, style: .continuous).fill((pr.failing.isEmpty ? Color.white : JC.red).opacity(pr.failing.isEmpty ? 0.05 : 0.08)))
+            .background(RoundedRectangle(cornerRadius: JC.Radius.card, style: .continuous).fill((pr.failing.isEmpty ? QI.text : JC.red).opacity(pr.failing.isEmpty ? 0.05 : 0.08)))
             .overlay(RoundedRectangle(cornerRadius: JC.Radius.card, style: .continuous)
                 .strokeBorder(pr.failing.isEmpty ? JC.Fill.hairline : JC.red.opacity(0.25), lineWidth: 1))
         } else if session.worktree != nil, !files.isEmpty || session.changes != nil {
@@ -216,7 +234,7 @@ struct ChangesView: View {
             if p.state == .merged {
                 cardButton("Archive session", prominent: true) { pr(.archive) }
             } else if p.state == .open {
-                if !p.failing.isEmpty { cardButton("Fix with agent", prominent: true, tint: Color(hex: "#FF6B61")) { pr(.fixChecks) } }
+                if !p.failing.isEmpty { cardButton("Fix with agent", prominent: true, tint: QI.error) { pr(.fixChecks) } }
                 if canMerge { cardButton("Merge", prominent: p.failing.isEmpty && p.isGreen) { pr(.merge) } }
                 if (p.reviewCount ?? 0) > 0 || p.reviewDecision == "CHANGES_REQUESTED" {
                     cardButton("Send review comments") { pr(.sendReviewComments) }
@@ -268,13 +286,28 @@ struct ChangesView: View {
                 GeometryReader { geo in
                     ScrollView([.vertical, .horizontal]) {
                         LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(lines) { l in row(l) }
+                            ForEach(lines.prefix(visibleLimit)) { l in
+                                row(l)
+                                if composing == l.id { commentEditor(for: l) }
+                            }
+                            if lines.count > visibleLimit {
+                                Button("Show \(min(Self.pageSize, lines.count - visibleLimit)) more of \(lines.count - visibleLimit) lines") {
+                                    visibleLimit += Self.pageSize
+                                }
+                                .buttonStyle(.plain).font(JC.ui(JC.Size.label)).foregroundStyle(JC.blueText)
+                                .padding(.horizontal, 54).padding(.vertical, 8)
+                            }
+                            if let diffNote {
+                                Text(diffNote).font(JC.ui(JC.Size.label)).foregroundStyle(JC.secondary)
+                                    .padding(.horizontal, 54).padding(.vertical, 8)
+                            }
                         }
                         .padding(.vertical, 8)
                         .frame(minWidth: max(600, geo.size.width), minHeight: geo.size.height, alignment: .topLeading)
                     }
                 }
             }
+            if !comments.isEmpty { reviewBar }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -285,7 +318,8 @@ struct ChangesView: View {
 
     private func row(_ l: DiffLine) -> some View {
         HStack(alignment: .top, spacing: 0) {
-            Text(l.number).foregroundStyle(Color.white.opacity(0.38))
+            gutter(l)
+            Text(l.number).foregroundStyle(QI.textMuted)
                 .frame(width: 44, alignment: .trailing).padding(.trailing, 10)
             Text(l.text.isEmpty ? " " : l.text).fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(Self.color(l.kind))
@@ -299,8 +333,8 @@ struct ChangesView: View {
 
     private static func color(_ k: DiffLine.Kind) -> Color {
         switch k {
-        case .add: Color(hex: "#B8F0C6")
-        case .del: Color(hex: "#FFB3AD")
+        case .add: QI.text
+        case .del: QI.text
         case .hunk: JC.blueText.opacity(0.8)
         case .note: JC.secondary
         case .context: JC.termText
@@ -309,8 +343,8 @@ struct ChangesView: View {
 
     private static func tint(_ k: DiffLine.Kind) -> Color {
         switch k {
-        case .add: JC.green.opacity(0.12)
-        case .del: JC.red.opacity(0.12)
+        case .add: QI.diffAddBg
+        case .del: QI.diffRemoveBg
         case .hunk: JC.blue.opacity(0.06)
         default: .clear
         }
@@ -346,12 +380,18 @@ struct ChangesView: View {
 
     private func loadFiles() async {
         do {
-            let list = try await model.store.request(.listChanges(sessionID: session.id), as: [FileChange].self)
-            // A newer load (another session, a finished turn) replaced this one while it waited.
-            if Task.isCancelled { return }
-            files = list
+            switch source {
+            case .vsBase:
+                let list = try await model.store.request(.listChanges(sessionID: session.id), as: [FileChange].self)
+                // A newer load (another session, a finished turn) replaced this one while it waited.
+                if Task.isCancelled { return }
+                files = list; sectionText = [:]; diffNote = nil
+            case .thisTurn, .uncommitted, .checkpoints:
+                try await loadSections()
+                if Task.isCancelled { return }
+            }
             failure = nil
-            if selected == nil || !list.contains(where: { $0.path == selected }) { selected = list.first?.path }
+            if selected == nil || !files.contains(where: { $0.path == selected }) { selected = files.first?.path }
         } catch {
             if Task.isCancelled { return }
             files = []; selected = nil; failure = "Could not load changes: \(error.localizedDescription)"
@@ -359,16 +399,219 @@ struct ChangesView: View {
         loaded = true
     }
 
+    /// One diff request for the whole source, split into files off the main thread.
+    private func loadSections() async throws {
+        let list = try await model.store.request(.listCheckpoints(sessionID: session.id), as: [TurnCheckpointSummary].self)
+        if Task.isCancelled { return }
+        checkpoints = list
+        let from: String, to: String?
+        switch source {
+        case .uncommitted:
+            (from, to) = ("HEAD", nil)
+        case .thisTurn:
+            guard let last = list.last else { files = []; sectionText = [:]; diffNote = "No agent turn has finished yet."; return }
+            (from, to) = (list.dropLast().last?.refName ?? "HEAD", last.refName)
+        default:
+            guard let cp = list.first(where: { $0.refName == pickedCheckpoint }) ?? list.last else {
+                files = []; sectionText = [:]; diffNote = "No checkpoints yet. One is saved each time the agent finishes a turn."; return
+            }
+            if pickedCheckpoint != cp.refName { pickedCheckpoint = cp.refName }
+            let idx = list.firstIndex(of: cp) ?? 0
+            (from, to) = (idx > 0 ? list[idx - 1].refName : "HEAD", cp.refName)
+        }
+        let r = try await model.store.request(.checkpointDiff(sessionID: session.id, fromRef: from, toRef: to), as: CheckpointDiffReply.self)
+        if Task.isCancelled { return }
+        let text = r.diff
+        let sections = await Task.detached(priority: .userInitiated) { DiffSplitter.split(text) }.value
+        if Task.isCancelled { return }
+        files = sections.map(\.change)
+        sectionText = Dictionary(sections.map { ($0.change.path, $0.text) }, uniquingKeysWith: { a, _ in a })
+        diffNote = r.truncated == true ? "This diff is very large and was cut. Open the files to see the rest." : nil
+    }
+
     private func loadDiff() async {
         guard let path = selected else { lines = []; return }
+        visibleLimit = Self.pageSize; composing = nil
         do {
-            let r = try await model.store.request(.fileDiff(sessionID: session.id, path: path), as: DiffReply.self)
+            let text: String
+            if source == .vsBase {
+                text = try await model.store.request(.fileDiff(sessionID: session.id, path: path), as: DiffReply.self).diff
+            } else {
+                text = sectionText[path] ?? ""
+            }
             if Task.isCancelled { return }
-            lines = DiffLine.parse(r.diff)
+            lines = await Task.detached(priority: .userInitiated) { DiffLine.parse(text) }.value
             failure = nil
         } catch {
             if !Task.isCancelled { lines = []; failure = "Could not load the diff: \(error.localizedDescription)" }
         }
+    }
+
+    // MARK: Sources and rewind
+
+    private var sourcePicker: some View {
+        Picker("Source", selection: $source) {
+            ForEach(ChangesSource.allCases) { Text($0.title).tag($0) }
+        }
+        .pickerStyle(.segmented).labelsHidden()
+        .padding(EdgeInsets(top: 0, leading: 0, bottom: 8, trailing: 0))
+        .onChange(of: source) { _, _ in selected = nil; lines = []; rewindStatus = nil }
+    }
+
+    private var timeline: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ScrollView {
+                LazyVStack(spacing: 2) {
+                    ForEach(checkpoints.reversed()) { cp in checkpointRow(cp) }
+                }
+            }
+            .frame(maxHeight: 170).scrollIndicators(.never)
+            if let cp = checkpoints.first(where: { $0.refName == pickedCheckpoint }) { rewindControls(cp) }
+        }
+        .padding(.bottom, 8)
+    }
+
+    private func checkpointRow(_ cp: TurnCheckpointSummary) -> some View {
+        let on = cp.refName == pickedCheckpoint
+        return Button { pickedCheckpoint = cp.refName; selected = nil } label: {
+            VStack(alignment: .leading, spacing: 1) {
+                HStack {
+                    Text("Turn \(cp.turn)").font(JC.ui(JC.Size.bodySmall, weight: .semibold))
+                    Spacer(minLength: 4)
+                    Text(cp.createdAt, style: .time).font(JC.mono(JC.Size.caption)).foregroundStyle(JC.secondary)
+                }
+                if !cp.statLine.isEmpty {
+                    Text(cp.statLine).font(JC.mono(JC.Size.caption)).foregroundStyle(JC.secondary)
+                }
+            }
+            .padding(.horizontal, 10).padding(.vertical, 5).frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: JC.Radius.row, style: .continuous).fill(on ? JC.Fill.selected : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func rewindControls(_ cp: TurnCheckpointSummary) -> some View {
+        let reason = rewindDisabledReason(for: session)
+        VStack(alignment: .leading, spacing: 4) {
+            Button { confirmRewind = cp } label: {
+                Text("Rewind to turn \(cp.turn)").font(JC.ui(JC.Size.label, weight: .semibold))
+                    .padding(.horizontal, 10).frame(height: 26)
+                    .background(RoundedRectangle(cornerRadius: JC.Radius.row, style: .continuous).fill(JC.Fill.control))
+            }
+            .buttonStyle(.plain).disabled(reason != nil).opacity(reason == nil ? 1 : 0.45)
+            if model.has(DaemonFeature.checkpointFork) {
+                Button { fork(from: cp) } label: {
+                    Text("Fork from this turn").font(JC.ui(JC.Size.label, weight: .semibold))
+                        .padding(.horizontal, 10).frame(height: 26)
+                        .background(RoundedRectangle(cornerRadius: JC.Radius.row, style: .continuous).fill(JC.Fill.control))
+                }
+                .buttonStyle(.plain)
+                .help("Starts a new agent whose files begin at this turn. This agent keeps going unchanged.")
+            }
+            if let reason {
+                Text(reason).font(JC.ui(JC.Size.caption)).foregroundStyle(JC.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if let rewindStatus {
+                Text(rewindStatus).font(JC.ui(JC.Size.caption)).foregroundStyle(JC.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .confirmationDialog("Rewind files to turn \(confirmRewind?.turn ?? cp.turn)?", isPresented: Binding(
+            get: { confirmRewind != nil }, set: { if !$0 { confirmRewind = nil } })) {
+            Button("Rewind files", role: .destructive) { if let c = confirmRewind { rewind(to: c) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Edits after this turn are removed, and files the agent created since then are deleted. The agent is told. What is replaced is saved, so it can be recovered with git.")
+        }
+    }
+
+    private func fork(from cp: TurnCheckpointSummary) {
+        rewindStatus = "Forking from turn \(cp.turn)"
+        Task {
+            do {
+                let r = try await model.store.request(.forkFromCheckpoint(sessionID: session.id, refName: cp.refName),
+                                                      as: ForkResult.self, timeout: .seconds(60))
+                rewindStatus = "Forked into a new agent."
+                model.selectedSession[session.projectID] = r.sessionID
+                model.select(.project(session.projectID))
+            } catch {
+                rewindStatus = "No fork was made. \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func rewind(to cp: TurnCheckpointSummary) {
+        confirmRewind = nil
+        rewindStatus = "Rewinding"
+        Task {
+            do {
+                let r = try await model.store.request(.restoreCheckpoint(sessionID: session.id, refName: cp.refName),
+                                                      as: CheckpointRestoreResult.self)
+                rewindStatus = r.note ?? "Files are back at turn \(cp.turn)."
+                await loadFiles()
+            } catch {
+                rewindStatus = "Nothing was changed. \(error.localizedDescription)"
+            }
+        }
+    }
+
+    // MARK: Line comments
+
+    @ViewBuilder
+    private func gutter(_ l: DiffLine) -> some View {
+        let commentable = (l.kind == .add || l.kind == .del || l.kind == .context) && Int(l.number) != nil
+        let has = comments.contains { $0.path == selected && $0.line == Int(l.number) && $0.onOldSide == (l.kind == .del) }
+        if commentable {
+            Button { composing = composing == l.id ? nil : l.id; draftText = "" } label: {
+                Image(systemName: has ? "text.bubble.fill" : "plus.circle.fill")
+                    .font(.system(size: 11)).foregroundStyle(has ? JC.blueText : JC.blueText.opacity(0.55))
+                    .frame(width: 22, height: 22)
+            }
+            .buttonStyle(.plain).help("Comment on this line")
+        } else {
+            Color.clear.frame(width: 22, height: 22)
+        }
+    }
+
+    private func commentEditor(for l: DiffLine) -> some View {
+        HStack(spacing: 8) {
+            TextField("Comment for the agent", text: $draftText, axis: .vertical)
+                .textFieldStyle(.plain).font(JC.ui(JC.Size.bodySmall)).lineLimit(1...5)
+                .padding(8).frame(maxWidth: 520)
+                .background(RoundedRectangle(cornerRadius: JC.Radius.row, style: .continuous).fill(JC.Fill.control))
+                .onSubmit { addComment(on: l) }
+            cardButton("Add", prominent: true) { addComment(on: l) }
+            cardButton("Cancel") { composing = nil }
+        }
+        .padding(.leading, 76).padding(.vertical, 6)
+    }
+
+    private func addComment(on l: DiffLine) {
+        let text = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, let path = selected, let n = Int(l.number) else { return }
+        comments.append(ReviewComment(path: path, line: n, onOldSide: l.kind == .del, text: text))
+        composing = nil; draftText = ""
+    }
+
+    private var reviewBar: some View {
+        HStack(alignment: .top, spacing: 8) {
+            ChipFlowLayout {
+                ForEach(comments) { c in
+                    Button { comments.removeAll { $0.id == c.id } } label: {
+                        InfoChip(height: 24) { Text("\(ReviewDraft.chipLabel(c))  \u{2715}") }
+                    }
+                    .buttonStyle(.plain).help("\(c.text)\n\nClick to remove")
+                }
+            }
+            Spacer(minLength: 0)
+            cardButton("Send \(comments.count) review comment\(comments.count == 1 ? "" : "s")", prominent: true) {
+                model.send(.sendReview(sessionID: session.id, comments: comments, note: nil))
+                comments = []
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 8)
+        .background(JC.Fill.card)
     }
 }
 

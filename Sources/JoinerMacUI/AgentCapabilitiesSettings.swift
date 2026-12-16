@@ -3,20 +3,33 @@ import AppKit
 import JoinerProtocol
 
 /// The owner's capability switches, saved to `<supportRoot>/agent-capabilities.json`, which
-/// `JoinerHarness.CapabilitySettings` reads at each launch. Only what is switched off is stored, so a
-/// capability added later starts on. JoinerMacUI doesn't link JoinerHarness, so this mirrors the file
-/// format and the ids in `HarnessCapabilities`; `AgentCapabilitiesFileTests` pins both.
+/// `JoinerHarness.CapabilitySettings` reads at each launch. Only overrides from each capability's
+/// default are stored (`off` for default-on, `on` for default-off). JoinerMacUI doesn't link
+/// JoinerHarness, so this mirrors the file format and the ids in `HarnessCapabilities`;
+/// `AgentCapabilitiesFileTests` pins both.
 struct AgentCapabilitiesFile: Codable, Hashable, Sendable {
     var off: [HarnessID: [String]] = [:]
+    var on: [HarnessID: [String]]?
     /// `CapabilitySettings.foregroundFallback`: off unless set.
     var foregroundFallback: Bool?
 
-    func isOn(_ c: AgentCapability) -> Bool { !(off[c.harnessID] ?? []).contains(c.id) }
+    func isOn(_ c: AgentCapability) -> Bool {
+        if c.defaultOn { return !(off[c.harnessID] ?? []).contains(c.id) }
+        return (on?[c.harnessID] ?? []).contains(c.id)
+    }
 
-    mutating func set(_ c: AgentCapability, on: Bool) {
-        var ids = Set(off[c.harnessID] ?? [])
-        if on { ids.remove(c.id) } else { ids.insert(c.id) }
-        off[c.harnessID] = ids.isEmpty ? nil : ids.sorted()
+    mutating func set(_ c: AgentCapability, on enabled: Bool) {
+        if c.defaultOn {
+            var ids = Set(off[c.harnessID] ?? [])
+            if enabled { ids.remove(c.id) } else { ids.insert(c.id) }
+            off[c.harnessID] = ids.isEmpty ? nil : ids.sorted()
+        } else {
+            var map = on ?? [:]
+            var ids = Set(map[c.harnessID] ?? [])
+            if enabled { ids.insert(c.id) } else { ids.remove(c.id) }
+            map[c.harnessID] = ids.isEmpty ? nil : ids.sorted()
+            on = map.isEmpty ? nil : map
+        }
     }
 
     /// `HarnessPaths.capabilitiesURL`.
@@ -39,18 +52,22 @@ struct AgentCapabilitiesFile: Codable, Hashable, Sendable {
     }
 }
 
-/// One switch in Settings > Harnesses. `id` and `harnessID` match `HarnessCapabilities`.
+/// One switch in Settings > Agents. `id` and `harnessID` match `HarnessCapabilities`.
 struct AgentCapability: Identifiable, Hashable, Sendable {
     var harnessID: HarnessID
     var id: String
     var title: String
     var subtitle: String
+    var defaultOn: Bool = true
 
     var key: String { "\(harnessID)/\(id)" }
 
     static let all: [AgentCapability] = [
         AgentCapability(harnessID: "joiner", id: "joinerComputerUse", title: "Computer use (JoinerCode)",
                         subtitle: "Every agent can use Mac apps you approve, in the background: your cursor and the app in front stay yours. One agent per app. Coordinators don't get it."),
+        AgentCapability(harnessID: "joiner", id: "nanoMCP", title: "Compact MCP tool list (nano)",
+                        subtitle: "Lists only 3 tools (joiner_help, joiner_call, joiner_batch) to cut tool-schema tokens by up to 97% and keep prompt caches warm. All 155 tools stay callable.",
+                        defaultOn: false),
         AgentCapability(harnessID: "claude", id: "computerUse", title: "Computer use",
                         subtitle: "Claude's own screen control, which hides your other apps while it works. Pro, Max or Ultra plans only, and only while Computer use (JoinerCode) is off."),
         AgentCapability(harnessID: "claude", id: "chrome", title: "Claude in Chrome",
@@ -62,7 +79,8 @@ struct AgentCapability: Identifiable, Hashable, Sendable {
         AgentCapability(harnessID: "codex", id: "memories", title: "Memories",
                         subtitle: "Codex keeps notes across sessions."),
         AgentCapability(harnessID: "codex", id: "subagents", title: "Subagents",
-                        subtitle: "Codex can start helper agents for parts of a task."),
+                        subtitle: "Codex can start helper agents for parts of a task. Off by default because subagents increase token use on solo tasks.",
+                        defaultOn: false),
         AgentCapability(harnessID: "pi", id: "codeModeAndSearch", title: "Code mode and tool search",
                         subtitle: "Pi can call tools from scripts and look up tools it doesn't list up front."),
     ]
@@ -82,7 +100,7 @@ enum ComputerUseAccess {
     }
 }
 
-/// Settings > Harnesses: a switch per capability, on unless turned off.
+/// Settings > Agents: a switch per capability, on unless turned off.
 struct AgentCapabilitiesCard: View {
     @Environment(AppModel.self) private var model
     /// Where the switches are saved; tests pass a temporary file.

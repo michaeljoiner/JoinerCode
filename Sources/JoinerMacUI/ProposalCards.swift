@@ -41,41 +41,16 @@ struct ProposalStrip: View {
 }
 
 extension Proposal.Kind {
-    var accent: Color {
-        switch self {
-        case .idea: JC.coordinatorTint
-        case .ship: JC.green
-        case .instructionEdit: JC.blue
-        case .notice: JC.amber
-        }
-    }
-    var labelColor: Color {
-        switch self {
-        case .idea: JC.coordinatorText
-        case .ship: JC.greenText
-        case .instructionEdit: JC.blueText
-        case .notice: JC.amberText
-        }
-    }
-    var approveLabel: String {
-        switch self {
-        case .idea: "Approve"
-        case .ship: "Open PR"
-        case .instructionEdit: "Apply"
-        case .notice: "Got it"
-        }
-    }
-    var dismissLabel: String { self == .ship ? "Later" : "Dismiss" }
-    var approveInk: Color {
-        switch self {
-        case .idea: JC.coordinatorInk
-        case .ship: Color(hex: "#04210d")
-        case .instructionEdit: Color(hex: "#031a24")
-        case .notice: JC.amberInk
-        }
-    }
+    /// The fill of a proposal's approve button: every card's one filled button is `attention`.
+    var accent: Color { QI.attention }
+    var labelColor: Color { QI.textMuted }
+    var approveLabel: String { verb }
+    var dismissLabel: String { "Dismiss" }
+    var approveInk: Color { QI.onAttention }
 }
 
+/// An open proposal above the coordinator's transcript, as the shared card. Approve and Dismiss send
+/// `resolveProposal` and wait for the daemon, so a rejection (a failed PR, a stale proposal) shows here.
 struct ProposalCard: View {
     @Environment(AppModel.self) private var model
     let proposal: Proposal
@@ -101,50 +76,42 @@ struct ProposalCard: View {
         if !proposal.tasks.isEmpty { parts.append("\(proposal.tasks.count) task\(proposal.tasks.count == 1 ? "" : "s")") }
         if !proposal.spawn.isEmpty { parts.append("\(proposal.spawn.count) agent\(proposal.spawn.count == 1 ? "" : "s")") }
         if let p = proposal.path { parts.append(p) }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: " \u{00B7} ")
+    }
+
+    /// The card's buttons: the shared proposal card, with Edit in "..." where the proposal can change.
+    private var spec: NeedCardSpec {
+        var spec = NeedCardSpec.proposal(proposal, hasAsker: false)
+        if proposal.kind != .notice { spec.overflow.append(NeedCardButton("Edit", .edit)) }
+        return spec
     }
 
     var body: some View {
-        let kind = proposal.kind
-        VStack(alignment: .leading, spacing: 6) {
-            Text(heading).font(JC.ui(JC.Size.label, weight: .semibold)).foregroundStyle(kind.labelColor)
-            Text(proposal.title).font(JC.ui(JC.Size.body, weight: proposal.body.isEmpty ? .regular : .semibold))
-                .lineSpacing(2).fixedSize(horizontal: false, vertical: true)
-            if !proposal.body.isEmpty {
-                Text(proposal.body).font(JC.ui(JC.Size.bodySmall)).foregroundStyle(JC.secondaryStrong)
-                    .lineLimit(3).fixedSize(horizontal: false, vertical: true)
+        NeedCard(spec: spec, context: heading, placement: .reader, enabled: !resolving, perform: { action in
+            switch action {
+            case .resolve(let approve): resolve(approve: approve)
+            case .details: onReview()
+            case .edit: onEdit()
+            default: break
             }
-            if !summary.isEmpty {
-                Text(summary).font(JC.mono(JC.Size.caption)).foregroundStyle(JC.secondary).lineLimit(1).truncationMode(.middle)
-            }
-            HStack(spacing: 6) {
-                Button(kind.approveLabel) { resolve(approve: true) }
-                    .buttonStyle(RectButtonStyle(kind: .filled(kind.accent, kind.approveInk), height: 28))
-                    .disabled(resolving)
-                if kind != .notice {
-                    Button("Review", action: onReview)
-                        .buttonStyle(RectButtonStyle(kind: .outline, height: 28))
-                        .help("Open the full proposal")
-                    Button("Edit", action: onEdit)
-                        .buttonStyle(RectButtonStyle(kind: .outline, height: 28))
-                        .help("Change the proposal before approving it")
+        }) {
+            VStack(alignment: .leading, spacing: JC.z(6)) {
+                if !proposal.body.isEmpty {
+                    Text(proposal.body).font(QI.Typo.row).foregroundStyle(QI.textMuted)
+                        .lineLimit(3).fixedSize(horizontal: false, vertical: true)
                 }
-                Button(kind.dismissLabel) { resolve(approve: false) }
-                    .buttonStyle(RectButtonStyle(kind: .quiet, height: 28))
-                    .disabled(resolving)
-            }
-            .padding(.top, 2)
-            if let failure {
-                Text(failure).font(JC.ui(JC.Size.label)).foregroundStyle(JC.redText).lineLimit(3)
-                    .fixedSize(horizontal: false, vertical: true)
+                if !summary.isEmpty {
+                    Text(summary).font(QI.Typo.code).foregroundStyle(QI.textMuted).lineLimit(1).truncationMode(.middle)
+                }
+                if let failure {
+                    Text(failure).font(QI.Typo.secondary).foregroundStyle(QI.errorText).lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(JC.cardPadding)
-        .jcCard(kind == .idea ? kind.accent : nil)
     }
 
-    /// Approve or dismiss, waiting for the daemon so a rejection (a failed PR, a stale proposal) shows here.
+    /// Approve or dismiss, waiting for the daemon so a rejection shows here.
     private func resolve(approve: Bool) {
         guard !resolving else { return }
         resolving = true; failure = nil
@@ -169,7 +136,7 @@ struct ProposalDetail: View {
             Text(proposal.title).font(JC.ui(JC.Size.sheetTitle, weight: .semibold))
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    if !proposal.body.isEmpty { Text(proposal.body).font(JC.ui(JC.Size.body)).foregroundStyle(JC.secondaryStrong) }
+                    if !proposal.body.isEmpty { Text(proposal.body).font(QI.Typo.row).foregroundStyle(QI.textMuted) }
                     if !proposal.tasks.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
                             SectionLabel("Tasks to create")
@@ -204,7 +171,7 @@ struct ProposalDetail: View {
                     if let diff = proposal.diff, !diff.isEmpty {
                         Text(diff).font(JC.mono(JC.Size.label)).textSelection(.enabled)
                             .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                            .background(RoundedRectangle(cornerRadius: JC.Radius.row).fill(Color.white.opacity(0.05)))
+                            .background(RoundedRectangle(cornerRadius: QI.Metric.radiusRow).fill(QI.inset))
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -215,10 +182,10 @@ struct ProposalDetail: View {
                 }
                 Spacer()
                 Button("Dismiss proposal") { resolve(approve: false) }
-                    .buttonStyle(RectButtonStyle(kind: .outline))
+                    .buttonStyle(NeedCardButtonStyle(filled: false))
                     .disabled(resolving)
-                Button(proposal.kind.approveLabel) { resolve(approve: true) }
-                    .buttonStyle(RectButtonStyle(kind: .filled(proposal.kind.accent, proposal.kind.approveInk)))
+                Button(proposal.kind.verb) { resolve(approve: true) }
+                    .buttonStyle(NeedCardButtonStyle(filled: true))
                     .disabled(resolving)
                 Button("Close") { dismiss() }.buttonStyle(RectButtonStyle(kind: .plain))
             }

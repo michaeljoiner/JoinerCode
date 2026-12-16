@@ -37,7 +37,7 @@ struct RemoteJobLogPanel: View {
             }
             .background(JC.Fill.inset)
         }
-        .background(Color(white: 0.085))
+        .background(QI.inset)
         .overlay(alignment: .leading) { Rectangle().fill(JC.Fill.hairline).frame(width: 1) }
         .background {
             // Keyboard: ⌘F searches, Escape closes search, then the log.
@@ -87,7 +87,7 @@ struct RemoteJobLogPanel: View {
                 .buttonStyle(RectButtonStyle(kind: .outline, height: 24)).fixedSize().disabled(log.text.isEmpty)
                 .help("Copy the whole log")
                 if let job, job.phase.isFinished {
-                    Button("Run Again", action: rerun).buttonStyle(RectButtonStyle(kind: .outline, height: 24)).fixedSize()
+                    Button("Run again", action: rerun).buttonStyle(RectButtonStyle(kind: .outline, height: 24)).fixedSize()
                         .help("Run \(job.command) on \(job.host) again")
                 } else if job != nil {
                     Button("Cancel", action: cancel).buttonStyle(RectButtonStyle(kind: .outline, height: 24)).fixedSize()

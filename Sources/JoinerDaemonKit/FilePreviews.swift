@@ -21,29 +21,45 @@ extension Daemon {
     func handleReadFile(_ c: Connection, _ rid: String, _ sid: SessionID, path raw: String) {
         guard let s = sessions[sid] else { reply(c, rid, false, "no such session"); return }
         let base = s.worktree?.path ?? s.cwd
-        // Plus the attachments folder, so a phone can open a file it (or the Mac) attached.
-        // Plus each file the agent's own tools wrote, wherever it is (a report saved to the Desktop).
-        let roots = Self.previewRoots([s.cwd, s.worktree?.path, projects[s.projectID]?.rootPath, AttachmentFolder.url.path])
-            + writtenFiles(sid).map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
+        let roots = previewRoots(for: s)
+        let library = pageLibrary, projectID = s.projectID
         Self.previewQueue.async { [self] in
             let result = Self.buildPreview(raw, base: base, roots: roots)
+            // The file is gone (a cleared temporary folder, a removed worktree) but the agent saved it as a page.
+            let saved: String? = if case .failure = result {
+                library.content(savedFrom: Self.previewURL(raw, base: base).path, projectID: projectID)
+            } else { nil }
             queue.async {
                 switch result {
                 case .success(let out): self.reply(c, rid, true, payload: Self.json(out))
-                case .failure(let e): self.reply(c, rid, false, e.message)
+                case .failure(let e):
+                    if let saved { self.reply(c, rid, true, payload: saved) } else { self.reply(c, rid, false, e.message) }
                 }
             }
         }
+    }
+
+    /// Where a session's files may be read from: its folders, the attachments folder (so a phone can open a
+    /// file it, or the Mac, attached), and each file the agent's own tools wrote, wherever it is (a report
+    /// saved to the Desktop).
+    func previewRoots(for s: Session) -> [String] {
+        Self.previewRoots([s.cwd, s.worktree?.path, projects[s.projectID]?.rootPath, AttachmentFolder.url.path])
+            + writtenFiles(s.id).map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
+    }
+
+    /// The file a path names: `~`, `file://` and paths relative to `base` resolved, symlinks too.
+    static func previewURL(_ raw: String, base: String) -> URL {
+        var path = (raw as NSString).expandingTildeInPath
+        if path.hasPrefix("file://") { path = URL(string: path)?.path ?? path }
+        if !path.hasPrefix("/") { path = (base as NSString).appendingPathComponent(path) }
+        return URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
     }
 
     struct PreviewError: Error { var message: String }
 
     /// Reads and encodes one preview. Runs off the daemon queue.
     static func buildPreview(_ raw: String, base: String, roots: [String]) -> Result<FilePreview, PreviewError> {
-        var path = (raw as NSString).expandingTildeInPath
-        if path.hasPrefix("file://") { path = URL(string: path)?.path ?? path }
-        if !path.hasPrefix("/") { path = (base as NSString).appendingPathComponent(path) }
-        let url = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
+        let url = previewURL(raw, base: base)
         guard previewAllowed(url, roots: roots) else { return .failure(PreviewError(message: "That file can't be previewed from here.")) }
         // No known extension: text when the start reads as UTF-8 with no NUL bytes, else the bytes as a file.
         guard let (kind, media) = FilePreview.kind(forExtension: url.pathExtension) ?? sniffKind(url, roots: roots) else {

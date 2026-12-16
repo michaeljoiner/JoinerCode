@@ -2,9 +2,9 @@ import Foundation
 import JoinerAppDev
 import JoinerProtocol
 
-// Shuts down simulators and emulators agents booted and then forgot. A device is idle after
+// Shuts down simulators, emulators and apksim apps agents started and then forgot. A device is idle after
 // `idleShutdownAfter` with no tool call from its holder and no viewer attached; its lease is then released.
-// One task sleeps until the earliest deadline, so nothing runs while no agent-booted device exists.
+// One task sleeps until the earliest deadline, so nothing runs while no agent-booted device or apksim app exists.
 extension JoinerToolRouter {
     func armIdleSweep() async {
         await state.armIdle { [weak self] in
@@ -18,14 +18,17 @@ extension JoinerToolRouter {
             for em in await state.allEmulators() { for r in await em.allRunning() { owned.insert("avd:" + r.avd) } }
             // Leases restored after a daemon restart and booted devices nobody holds.
             owned.formUnion(await admission.sweepCandidates)
-            guard !owned.isEmpty else { break }
+            let hasApkSims = !(await apkSims.isEmpty)
+            guard !owned.isEmpty || hasApkSims else { break }
             let (expired, next) = await admission.idleDevices(among: owned, idleFor: idleShutdownAfter)
             for lease in expired { await shutDownIdle(lease) }
-            if !expired.isEmpty { continue }
+            let (expiredSims, apkSimNext) = await apkSims.idle(for: idleShutdownAfter)
+            for serial in expiredSims { await shutDownApkSim(serial) }
+            if !expired.isEmpty || !expiredSims.isEmpty { continue }
             // A viewed device is skipped until its view closes or runs out: wake for that too. Devices with a
             // tool call in flight give no deadline; the call re-arms the sweep when it ends.
             let viewerNext = await admission.nextViewerExpiry()
-            guard let wait = [next, viewerNext].compactMap({ $0 }).min() else { break }
+            guard let wait = [next, viewerNext, apkSimNext].compactMap({ $0 }).min() else { break }
             try? await Task.sleep(for: wait + .seconds(1))
         }
         await state.idleSweepEnded()
@@ -67,6 +70,26 @@ extension JoinerToolRouter {
             try? await Simctl(runner: runner, gate: deviceGate(lease.holderSessionID)).shutdown(lease.id)
             await state.noteShutdown(sim: lease.id)
             await admission.releaseDevice(id: lease.id)
+        }
+    }
+
+    /// Stops an apksim instance cleanly with `ctl quit`, falling back to terminating its process.
+    @discardableResult
+    func stopApkSim(_ serial: String, process: (any RunningCommand)?) async -> Bool {
+        let quit = (try? await ApkSim(runner: runner).quit(serial)) != nil
+        if !quit { process?.terminate() }
+        return quit || process != nil
+    }
+
+    @discardableResult
+    func shutDownApkSim(_ serial: String) async -> Bool {
+        let process = await apkSims.remove(serial)
+        return await stopApkSim(serial, process: process)
+    }
+
+    func shutDownApkSims(ownedBy sessionID: SessionID) async {
+        for (serial, process) in await apkSims.takeOwned(by: sessionID) {
+            await stopApkSim(serial, process: process)
         }
     }
 }

@@ -10,10 +10,10 @@ import JoinerProtocol
 
 enum PeerColor {
     static func of(_ name: String) -> Color {
-        if name.lowercased() == "coordinator" { return Color(red: 0.75, green: 0.55, blue: 1.0) }
-        if name == "subagent" { return Color(red: 0.37, green: 0.62, blue: 1.0) }
-        let palette: [Color] = [JC.accent, JC.green, JC.amber, Color(red: 1, green: 0.54, blue: 0.40),
-                                Color(red: 0.94, green: 0.38, blue: 0.57), Color(red: 0.30, green: 0.82, blue: 0.88)]
+        // Identity colors, at avatar size only. Not the attention or error colors, which mean status.
+        if name.lowercased() == "coordinator" { return QI.coordinator }
+        if name == "subagent" { return QI.accent }
+        let palette: [Color] = [QI.accent, QI.coordinator, .teal, .pink, .indigo, .mint]
         let n = name.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0xFFFF }
         return palette[n % palette.count]
     }
@@ -45,7 +45,8 @@ extension PeerRun {
 
     private static func span(_ item: ReadableItem) -> (Date, Date)? {
         switch item {
-        case .brief(let t), .owner(let t), .agent(let t), .plan(let t), .question(let t), .proposal(let t), .event(let t), .peer(let t):
+        case .brief(let t), .owner(let t), .agent(let t), .plan(let t), .question(let t), .proposal(let t), .event(let t), .peer(let t),
+             .thinking(let t):
             (t.at, t.at)
         case .tools(let ts): ts.first.flatMap { f in ts.last.map { (f.at, $0.at) } }
         }
@@ -136,21 +137,18 @@ enum ChatStyle {
     static let avatarGap: CGFloat = 6
     static let failMark: CGFloat = 20
 
-    static let outgoingDark = Color(red: 0.039, green: 0.518, blue: 1.0)      // #0A84FF
-    static let outgoingLight = Color(red: 0.0, green: 0.478, blue: 1.0)       // #007AFF
-    static let incomingDark = Color(red: 0.227, green: 0.227, blue: 0.235)    // #3A3A3C
-    static let incomingLight = Color(red: 0.914, green: 0.914, blue: 0.922)   // #E9E9EB
-    /// Fenced code inside a bubble: one dark panel in both modes.
-    static let codePanel = Color(red: 0.11, green: 0.11, blue: 0.118)
+    /// Fenced code inside a bubble.
+    static let codePanel = QI.inset
+    /// Text on an outgoing bubble.
+    static let outgoingInk = QI.onAccent
 
-    static func fill(outgoing: Bool, _ scheme: ColorScheme) -> Color {
-        outgoing ? (scheme == .dark ? outgoingDark : outgoingLight) : (scheme == .dark ? incomingDark : incomingLight)
-    }
+    /// Outgoing bubbles in the accent, incoming ones on the panel. The tokens follow light and dark.
+    static func fill(outgoing: Bool, _ scheme: ColorScheme) -> Color { outgoing ? QI.accent : QI.panel }
 
-    static func failed(_ scheme: ColorScheme) -> Color { scheme == .dark ? JC.red : Color(red: 1, green: 0.231, blue: 0.188) }
+    static func failed(_ scheme: ColorScheme) -> Color { QI.error }
 
-    /// Links and buttons outside a blue bubble.
-    static func link(_ scheme: ColorScheme) -> Color { scheme == .dark ? JC.accent : Color(red: 0, green: 0.376, blue: 0.8) }
+    /// Links and buttons outside an accent bubble.
+    static func link(_ scheme: ColorScheme) -> Color { QI.accent }
 }
 
 /// A Messages bubble: a rounded rectangle with, when `tail`, the curl at its bottom corner on the
@@ -199,7 +197,7 @@ struct ChatBubbleStyle: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .foregroundStyle(outgoing ? Color.white : Color.primary)
+            .foregroundStyle(outgoing ? ChatStyle.outgoingInk : QI.text)
             .padding(.vertical, ChatStyle.padV)
             .padding(.leading, ChatStyle.padH + (outgoing ? 0 : ChatStyle.tail))
             .padding(.trailing, ChatStyle.padH + (outgoing ? ChatStyle.tail : 0))
@@ -249,7 +247,7 @@ struct ChatDeliveryLine: View {
     var body: some View {
         VStack(alignment: .trailing, spacing: 2) {
             line
-            if delivery == .failed, let reason, !reason.isEmpty {
+            if (delivery == .failed || delivery == .checking), let reason, !reason.isEmpty {
                 Text(reason).font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
             }
         }
@@ -330,7 +328,7 @@ struct ChatText: View {
                     Text(a).font(.body).lineSpacing(1).fixedSize(horizontal: false, vertical: true)
                 case .code(let code):
                     Text(code)
-                        .font(.system(.footnote, design: .monospaced)).foregroundStyle(Color(white: 0.9))
+                        .font(QI.Typo.code).foregroundStyle(QI.text)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 9).padding(.vertical, 7)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -371,8 +369,8 @@ struct ChatText: View {
 
     static func inline(_ s: String, outgoing: Bool, dark: Bool) -> AttributedString {
         var a = (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s)
-        let link: Color = outgoing ? .white : dark ? JC.accent : Color(red: 0, green: 0.376, blue: 0.8)
-        let codeFill: Color = outgoing ? Color.black.opacity(0.18) : dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06)
+        let link: Color = outgoing ? ChatStyle.outgoingInk : QI.accent
+        let codeFill: Color = outgoing ? ChatStyle.outgoingInk.opacity(0.14) : QI.control
         for run in a.runs {
             if run.inlinePresentationIntent?.contains(.code) == true {
                 a[run.range].font = .system(.callout, design: .monospaced)
@@ -436,7 +434,7 @@ struct ReadablePeerCard: View {
                     }
                     .font(.footnote.weight(.semibold))
                 }
-                .foregroundStyle(outgoing ? Color.white : ChatStyle.link(scheme))
+                .foregroundStyle(outgoing ? ChatStyle.outgoingInk : ChatStyle.link(scheme))
                 .buttonStyle(.plain)
             }
         }
@@ -465,7 +463,7 @@ struct ReadablePeerCard: View {
         }
         .frame(maxWidth: .infinity, alignment: outgoing ? .trailing : .leading)
         .contextMenu {
-            Button("Copy Message", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
+            Button("Copy message", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
             if failed, let why = turn.call?.output, !why.isEmpty { Text(why) }
         }
         .accessibilityElement(children: .combine)
@@ -511,8 +509,8 @@ struct ReadablePeerCard: View {
         }
         .padding(.horizontal, 12).padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .contextMenu { Button("Copy Message", systemImage: "doc.on.doc") { UIPasteboard.general.string = text } }
+        .background(QI.panel, in: RoundedRectangle(cornerRadius: QI.Metric.radiusCard, style: .continuous))
+        .contextMenu { Button("Copy message", systemImage: "doc.on.doc") { UIPasteboard.general.string = text } }
         .accessibilityElement(children: .combine)
         .accessibilityLabel((outgoing ? "Message to every agent: " : "Note from JoinerCode: ") + text)
     }
@@ -562,7 +560,7 @@ struct ReadableDigestRow: View {
                     }
                     if !open, lines.count > 1 {
                         Text("+\(lines.count - 1)").font(.caption2.weight(.semibold)).foregroundStyle(JC.text2)
-                            .padding(.horizontal, 5).background(Capsule().fill(Color.white.opacity(0.08)))
+                            .padding(.horizontal, 5).background(Capsule().fill(QI.control))
                     }
                     Spacer(minLength: 0)
                     Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(JC.text2)

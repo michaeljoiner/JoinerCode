@@ -292,3 +292,21 @@ extension DemoData {
         "Test Suite 'AtlasTests' passed",
     ]
 }
+
+// MARK: Pages
+
+extension DemoData {
+    static func pages(now: Date = .now) -> [SavedPage] {
+        [SavedPage(id: "demo-page-1", title: "Launch readiness report", path: "/Users/o/Code/app/report.html", kind: .html, size: 18_432,
+                   createdAt: now.addingTimeInterval(-900), updatedAt: now.addingTimeInterval(-900), projectName: "Trail Notes", agentTitle: "Release"),
+         SavedPage(id: "demo-page-2", title: "Paywall options, side by side", path: "/Users/o/Code/app/paywall.html", kind: .html, size: 48_120,
+                   createdAt: now.addingTimeInterval(-90_000), updatedAt: now.addingTimeInterval(-90_000), projectName: "Trail Notes", agentTitle: "Design")]
+    }
+
+    static let pageHTML = """
+    <!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Launch readiness report</title>
+    <style>body{font:17px -apple-system;margin:20px;background:#fff;color:#111}h1{font-size:26px}li{margin:8px 0}</style></head>
+    <body><h1>Launch readiness</h1><p>Two checks are left before 1.2 ships.</p><ul><li>Timer keeps running in the background</li>
+    <li>Paywall copy in Spanish</li></ul></body></html>
+    """
+}

@@ -91,6 +91,28 @@ public struct ClientHello: Codable, Sendable {
 public enum DaemonFeature {
     /// `.setVisibility` and `ClientHello.live`.
     public static let visibility = "visibility"
+    /// `ServerEvent.readerDelta`: the daemon pushes coalesced Reader pages, so a client applies them
+    /// instead of asking again after `.turnsChanged` (which still follows for older clients).
+    public static let readerDeltaPush = "readerDeltaPush"
+    /// Chat drivers v2: `Session.driverCapabilities`, `.interruptSession`, `.messageWithMode`,
+    /// `.editQueuedMessage`, `.handoffSession`, the checkpoint commands and `.startTournament`.
+    public static let chatDriversV2 = "chatDriversV2"
+    /// `.telemetryReport`.
+    public static let telemetryReport = "telemetryReport"
+    /// `.listTournaments`, `.mergeTournamentWinner` and `ServerEvent.tournamentUpdated`.
+    public static let tournamentsV2 = "tournamentsV2"
+    /// `.setPermissionMode`, `Session.permissionMode` and `SessionDriverCapabilities.permissionModes`.
+    public static let permissionModes = "permissionModes"
+    /// `.forkFromCheckpoint`.
+    public static let checkpointFork = "checkpointFork"
+    /// Chat first: the daemon decides chat or terminal for a request without `chatMode`, fills
+    /// `HarnessInfo.chatDriver` and `.startsInChat`, raises failure cards (`Attention.failure`) and
+    /// reports `SessionDriverCapabilities.compact` honestly.
+    public static let chatFirst = "chatFirst"
+    /// `Session.backgroundTasks` and `.backgroundTaskOutput`.
+    public static let backgroundTasks = "backgroundTasks"
+    /// `.listPages`, `.readPage` and `.removePage`.
+    public static let pages = "pages"
 }
 
 public struct NewSessionRequest: Codable, Sendable {
@@ -112,7 +134,8 @@ public struct NewSessionRequest: Codable, Sendable {
     public var model: String?
     /// One of `HarnessInfo.effortLevels`. Nil and empty work as for `model`.
     public var effort: String?
-    /// Start it in chat mode (`Session.chatMode`). Claude only; nil or false is the usual terminal.
+    /// True starts it in chat (`Session.chatMode`), false in a terminal. Nil lets the daemon decide from
+    /// the harness and the owner's `HarnessLaunchDefaults.startIn`.
     public var chatMode: Bool?
 
     public init(projectID: ProjectID, harnessID: HarnessID, accountID: AccountID? = nil, title: String? = nil,
@@ -304,6 +327,52 @@ public enum Command: Codable, Sendable {
     case setBuildRouting(projectID: ProjectID, routing: BuildRouting?)
     /// Deletes the project mirrors on one host. Mac app only.
     case cleanBuildHostMirrors(name: String)
+
+    // Reader v2 (ReaderV2.swift). Send these only to daemons whose welcome lists
+    // `DaemonFeature.chatDriversV2`: an older one answers "malformed command" without the request id,
+    // so callers use a timeout (as for every command added after wire version 1).
+    /// Stops the current turn and keeps the session and its process. No reply payload.
+    case interruptSession(id: SessionID)
+    /// Like `.message`, with how to deliver it to a busy agent. Reply payload: `MessageWithModeReply`.
+    case messageWithMode(sessionID: SessionID, text: String, mode: MessageMode)
+    /// Changes the text of a held message (`QueuedUserMessage.id`); nil text cancels it. No reply payload.
+    case editQueuedMessage(sessionID: SessionID, messageID: String, text: String?)
+    /// Moves a session between chat (`toChatMode` true) and a terminal, one writer at a time.
+    /// Reply payload: `HandoffResult`.
+    case handoffSession(id: SessionID, toChatMode: Bool)
+    /// Reply payload: `[TurnCheckpointSummary]`, oldest first.
+    case listCheckpoints(sessionID: SessionID)
+    /// Diff between two checkpoints; a nil `toRef` means the working tree. Reply payload: `CheckpointDiffReply`.
+    case checkpointDiff(sessionID: SessionID, fromRef: String, toRef: String?)
+    /// Puts the files back as they were at a checkpoint. Replies with an error when it can't (the
+    /// harness cannot roll its conversation back). Reply payload: `CheckpointRestoreResult`.
+    case restoreCheckpoint(sessionID: SessionID, refName: String)
+    /// Runs a Best-of-N tournament; the reply comes when it ends. Reply payload: `TournamentRunSummary`.
+    case startTournament(TournamentRequest)
+    /// Token, cache and cost figures from the agents' telemetry, for one session or all (nil). Needs
+    /// `DaemonFeature.telemetryReport`. Reply payload: `TelemetryReport`.
+    case telemetryReport(sessionID: SessionID?)
+    /// Recent tournament runs, newest first. Needs `DaemonFeature.tournamentsV2`. Reply payload: `[TournamentRunSummary]`.
+    case listTournaments
+    /// Merges one candidate's branch into the project. Needs `DaemonFeature.tournamentsV2`. Reply payload: `TournamentMergeResult`.
+    case mergeTournamentWinner(runID: String, candidateID: String)
+    /// Switches the agent's permission mode. Needs `DaemonFeature.permissionModes`. No reply payload.
+    case setPermissionMode(sessionID: SessionID, mode: String)
+    /// A new session whose worktree starts from a checkpoint. Needs `DaemonFeature.checkpointFork`.
+    /// Reply payload: `ForkResult`.
+    case forkFromCheckpoint(sessionID: SessionID, refName: String)
+    /// The end of a background task's output (`Session.backgroundTasks`, by `SessionBackgroundTask.id` or
+    /// `taskID`), at most `maxBytes` (capped at `BackgroundTaskOutput.maxBytes`). Only files the daemon
+    /// recorded for that session's tasks are read. Needs `DaemonFeature.backgroundTasks`.
+    /// Reply payload: `BackgroundTaskOutput`.
+    case backgroundTaskOutput(sessionID: SessionID, taskID: String, maxBytes: Int?)
+    // Pages (SavedPages.swift): what agents saved for the owner with `page_save`. Need `DaemonFeature.pages`.
+    /// Reply payload: `[SavedPage]`, newest first.
+    case listPages
+    /// Reply payload: `FilePreview`, the saved copy with its pictures and styles inlined.
+    case readPage(id: String)
+    /// Deletes the saved copy; the file it came from stays. No reply payload.
+    case removePage(id: String)
 }
 
 public struct CommandEnvelope: Codable, Sendable {
@@ -467,4 +536,13 @@ public enum ServerEvent: Codable, Sendable {
     case remoteJobUpserted(job: RemoteJob)
     /// Output bytes of a running job (base64), sent only to connections watching it (`.watchRemoteJob`).
     case remoteJobOutput(jobID: String, data: String)
+    // Reader v2. Sent only when the daemon listed `DaemonFeature.readerDeltaPush`; older clients skip it.
+    /// The session's newest readable page, pushed as it changes (about every 50 ms while streaming). `seq`
+    /// rises by one per push for that session; `page` is a delta page when it carries `order` (see
+    /// `ReadableTurnsPage.expanded(holding:)`). `.turnsChanged` still follows, so a client that ignores
+    /// this event keeps working.
+    case readerDelta(sessionID: SessionID, seq: Int, page: ReadableTurnsPage)
+    /// A tournament run started or changed (`TournamentRunSummary.status`). Sent only when the daemon
+    /// listed `DaemonFeature.tournamentsV2`; older clients skip it.
+    case tournamentUpdated(TournamentRunSummary)
 }

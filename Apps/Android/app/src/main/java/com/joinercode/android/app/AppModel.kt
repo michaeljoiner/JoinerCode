@@ -1,5 +1,6 @@
 package com.joinercode.android.app
 
+import com.joinercode.android.feed.ReaderVisibility
 import android.app.Application
 import android.content.Context
 import android.content.Intent
@@ -52,7 +53,8 @@ class MacLink(val mac: PairedMac, val transport: RemoteTransport, val store: Cli
     internal var jobs: List<Job> = emptyList()
 }
 
-enum class Tab { AGENTS, INBOX, SETTINGS }
+/** The phone tabs, in the order they show: Inbox, Agents, Settings. */
+enum class Tab { INBOX, AGENTS, SETTINGS }
 
 enum class ViewMode(val title: String) { READER("Reader"), TERMINAL("Terminal") }
 
@@ -64,6 +66,8 @@ sealed interface Route {
     data class SubagentFeed(override val computer: String, val sessionID: String, val subagentID: String, val title: String) : Route
     /** The files an agent made, newest first. */
     data class AgentFiles(override val computer: String, val sessionID: String) : Route
+    /** The pages agents saved for the owner on this computer. */
+    data class Pages(override val computer: String) : Route
     /** The start form: an agent, or the project's coordinator, on the computer whose page it was opened from. */
     data class NewAgent(override val computer: String, val projectID: String? = null, val coordinator: Boolean = false) : Route
     /** Browse the computer's folders and add one as a project. */
@@ -113,6 +117,9 @@ class AppModel(private val app: Application) {
     @Volatile var demo = false
         private set
 
+    /** Pages of this computer kept on the phone. */
+    fun pageCache(computerID: String) = PageCache(app.filesDir, computerID)
+
     val tab = MutableStateFlow(Tab.AGENTS)
     val routes = MutableStateFlow<List<Route>>(emptyList())
     val sheet = MutableStateFlow<Sheet?>(null)
@@ -121,8 +128,12 @@ class AppModel(private val app: Application) {
 
     /** Keep the links (and notifications) while the app is closed, through a foreground service. Off by default. */
     val stayConnected = MutableStateFlow(prefs.getBoolean("stayConnected", false))
-    /** Clean or every step, as the iPhone's "Show every step". */
-    val detailed = MutableStateFlow(prefs.getBoolean("detailed", false))
+    /** Show all, Hide successful or Zen, as the Mac's Reader. Reads the old "detailed" switch once if no mode was saved. */
+    val visibility = MutableStateFlow(
+        ReaderVisibility.migrate(
+            prefs.getString(ReaderVisibility.KEY, null),
+            if (prefs.contains(ReaderVisibility.LEGACY_KEY)) prefs.getBoolean(ReaderVisibility.LEGACY_KEY, false) else null,
+        ))
 
     /** The terminal's text size in sp, from Settings or a pinch; null follows the window (TerminalText). */
     val terminalTextSize = MutableStateFlow(prefs.getFloat("terminalTextSize", 0f).takeIf { it > 0f })
@@ -244,9 +255,9 @@ class AppModel(private val app: Application) {
         applyLifecycle()
     }
 
-    fun setDetailed(on: Boolean) {
-        detailed.value = on
-        prefs.edit().putBoolean("detailed", on).apply()
+    fun setVisibility(mode: ReaderVisibility) {
+        visibility.value = mode
+        prefs.edit().putString(ReaderVisibility.KEY, mode.name).remove(ReaderVisibility.LEGACY_KEY).apply()
     }
 
     /** Shows a new terminal text size at once; `save` writes it (a pinch saves once, when the fingers lift). Null resets. */
@@ -394,6 +405,7 @@ class AppModel(private val app: Application) {
             applyLifecycle()
         } else {
             secrets.computers.forget(id)
+            scope.launch(Dispatchers.IO) { pageCache(id).clear() }
             reload()
         }
         if (_links.value.isEmpty()) {
@@ -503,6 +515,9 @@ class AppModel(private val app: Application) {
         return try {
             link.store.request(Command.Answer(a.id, a.version, option?.id, text), 15_000)
             true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // The card left the screen (the request closed) while the reply was on its way: not a failure.
+            throw e
         } catch (e: Exception) {
             show(e.message ?: "Not sent.")
             false
@@ -520,6 +535,8 @@ class AppModel(private val app: Application) {
         } catch (e: RequestError) {
             if (approve && e.message == RequestError.TIMEOUT) { show("Approved. ${where(link).replaceFirstChar { it.uppercase() }} is still starting it."); true }
             else { show(e.message ?: "Failed."); false }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             show(e.message ?: "Failed."); false
         }
@@ -530,6 +547,8 @@ class AppModel(private val app: Application) {
         if (secured != null && !authenticate(secured)) return false
         return try {
             link.store.request(command, 20_000); true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             show(e.message ?: "Failed."); false
         }

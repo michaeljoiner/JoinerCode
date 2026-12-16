@@ -82,7 +82,7 @@ struct ModelMenus: View {
         let h = model.harness(session.harnessID)
         let restartNote = session.state == .exited ? "" : " (restarts when idle)"
         if let offer = model.defaultModelOffer(for: session) {
-            Button("Use Default Model (\(offer))") { model.useRoleDefault(session) }
+            Button("Use default model (\(offer))") { model.useRoleDefault(session) }
         }
         if let models = h?.models, !models.isEmpty {
             Menu("Model" + restartNote) {
@@ -140,7 +140,7 @@ struct ModelEffortPickers: View {
 }
 
 /// Menu items for one harness's launch defaults per role: model, effort and (Claude) compaction window,
-/// plus Claude's search helper. Used for the global defaults (Settings > Harnesses) and a project's
+/// plus Claude's search helper. Used for the global defaults (Settings > Agents) and a project's
 /// (its sidebar menu). An unset value inherits; the first item says what that means.
 struct LaunchDefaultsMenuItems: View {
     let harness: HarnessInfo
@@ -158,7 +158,7 @@ struct LaunchDefaultsMenuItems: View {
         if isClaude {
             roleMenu("Coordinator", .coordinator)
             let inherited = LaunchDefaultsResolver.resolve(harness: harness.id, role: .worker, project: nil, global: parent).scoutModel
-            choices("Search Helper", value: current?.scoutModel, inherited: inherited.map(modelLabel) ?? "Off", offLabel: "Off",
+            choices("Search helper", value: current?.scoutModel, inherited: inherited.map(modelLabel) ?? "Off", offLabel: "Off",
                     options: ["sonnet", "haiku"].map { ($0, modelLabel($0)) }) { v in
                 var d = current ?? HarnessLaunchDefaults()
                 d.scoutModel = v
@@ -169,7 +169,7 @@ struct LaunchDefaultsMenuItems: View {
         if let builtin = HarnessLaunchDefaults.builtinTitleModel(harness.id) {
             let inherited = LaunchDefaultsResolver.titleModel(harness: harness.id, project: nil, global: parent)
             let listed = isClaude ? ["haiku", "sonnet"] : (harness.models ?? []).map(\.id)
-            choices("Naming Model", value: current?.titleModel, inherited: inherited.map(modelLabel) ?? "Off", offLabel: "Off",
+            choices("Naming model", value: current?.titleModel, inherited: inherited.map(modelLabel) ?? "Off", offLabel: "Off",
                     options: ([builtin] + listed.filter { $0 != builtin }).map { ($0, modelLabel($0)) }) { v in
                 var d = current ?? HarnessLaunchDefaults()
                 d.titleModel = v
@@ -232,7 +232,7 @@ struct LaunchDefaultsMenuItems: View {
     static func tokens(_ n: Int) -> String { "\(n / 1000)k tokens" }
 }
 
-/// "Agent Defaults" for a project: one submenu per installed harness with model or effort choices, and
+/// "Agent defaults" for a project: one submenu per installed harness with model or effort choices, and
 /// whether the Coordinator may start agents without asking (up to a number of live workers).
 struct ProjectLaunchDefaultsMenu: View {
     @Environment(AppModel.self) private var model
@@ -244,7 +244,7 @@ struct ProjectLaunchDefaultsMenu: View {
     var body: some View {
         let auto = project.autoApproveAgents == true
         let limit = min(max(project.autoApproveWorkerLimit ?? Self.workerCap, 1), Self.workerCap)
-        Menu("Start Agents Without Asking") {
+        Menu("Start agents without asking") {
             Button { save { $0.autoApproveAgents = auto ? nil : true } } label: {
                 if auto { Label("On", systemImage: "checkmark") } else { Text("On") }
             }
@@ -262,7 +262,7 @@ struct ProjectLaunchDefaultsMenu: View {
             }
             .disabled(!auto)
         }
-        .help("When on, the Coordinator's requests for new agents start at once instead of waiting for you. Ideas, shipping and instruction changes still ask.")
+        .help("When on, the coordinator's requests for new agents start at once instead of waiting for you. Ideas, shipping and instruction changes still ask.")
         ProjectVerificationMenu(project: project)
         defaultsMenu
     }
@@ -276,7 +276,7 @@ struct ProjectLaunchDefaultsMenu: View {
     @ViewBuilder private var defaultsMenu: some View {
         let list = model.store.harnesses.filter { $0.installed && (!($0.models ?? []).isEmpty || !($0.effortLevels ?? []).isEmpty) }
         if !list.isEmpty {
-            Menu("Agent Defaults") {
+            Menu("Agent defaults") {
                 ForEach(list) { h in
                     Menu(h.displayName) {
                         LaunchDefaultsMenuItems(harness: h, current: project.launchDefaults?[h.id], parent: h.launchDefaults,

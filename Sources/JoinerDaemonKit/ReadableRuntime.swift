@@ -41,7 +41,10 @@ extension ReadableTurnSource {
     func pageWithLiveSteps(after: String?) -> ReadableTurnsPage {
         var p = page(after: after)
         guard p.available, !liveSteps.isEmpty else { return p }
-        let extra = liveSteps.unwritten(known: { id in self.holds(id) })
+        let written = p.turns.filter { $0.kind == .owner }.map(\.text)
+        let extra = liveSteps.unwritten(known: { id in self.holds(id) }).filter { t in
+            !(ReadableLiveSteps.isEcho(t) && written.contains { ReadableLiveSteps.sameMessage(t.text, $0) })
+        }
         guard !extra.isEmpty else { return p }
         p.turns += extra
         return p
@@ -520,6 +523,11 @@ extension Daemon {
             reply(c, rid, json != nil, json == nil ? "could not encode" : nil, payload: json)
         }
         guard let s = sessions[sid] else { reply(c, rid, false, "no such session"); return }
+        // A conversation only the daemon holds (ACP chat sessions).
+        if let driverSource = readable.sources[sid] as? DriverTurnSource {
+            readableFromDriverSource(c, rid, driverSource, request: request, sid: sid)
+            return
+        }
         let harness = ReadableHarness(s.harnessID)
         guard harness != .unsupported else {
             readable.sources.removeValue(forKey: sid)?.retire()
@@ -584,7 +592,12 @@ extension Daemon {
         let configDir = s.accountID.flatMap { accounts[$0]?.configDir }
         let onChange: (SessionID) -> Void = { [weak self] id in
             guard let self else { return }
-            self.queue.async { self.broadcast(.turnsChanged(sessionID: id)) }
+            self.queue.async {
+                self.broadcast(.turnsChanged(sessionID: id))
+                // A reader on pushes ignores `.turnsChanged`: the file is where a chat session's own
+                // messages land (Claude writes the owner's turn there), so they need a push too.
+                if self.chat.sessions[id] != nil { self.chatPushSoon(id) }
+            }
         }
         if harness == .codex {
             let home = configDir ?? readable.defaultCodexHome

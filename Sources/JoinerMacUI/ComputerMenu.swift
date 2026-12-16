@@ -10,9 +10,27 @@ struct ComputerMenu: View {
     @State private var adding = false
     @State private var computers = RemoteComputers.load()
 
+    /// Only the icon when the name doesn't fit (a narrow sidebar), so it never slides under the traffic lights.
     var body: some View {
+        ViewThatFits(in: .horizontal) {
+            menu(named: true)
+            menu(named: false)
+            Color.clear.frame(width: 0, height: 0)   // zoomed out in the narrowest sidebar: widen it to get this back
+        }
+        .onAppear { computers = RemoteComputers.load() }
+        .sheet(isPresented: $adding) {
+            AddComputerSheet(existing: computers) { c, switchNow in
+                computers.append(c)
+                RemoteComputers.save(computers)
+                adding = false
+                if switchNow { ComputerSwitch.show(c) }
+            } onCancel: { adding = false }
+        }
+    }
+
+    private func menu(named: Bool) -> some View {
         let remote = model.remote
-        Menu {
+        return Menu {
             Section("Show") {
                 pick(nil, title: "This Mac (\(RemoteComputers.localName))")
                 ForEach(computers) { c in pick(c, title: c.name) }
@@ -28,7 +46,7 @@ struct ComputerMenu: View {
                 }
             }
             Divider()
-            Button("Add Computer…") { adding = true }
+            Button("Add computer…") { adding = true }
             if !computers.isEmpty {
                 Menu("Remove") {
                     ForEach(computers.filter { $0.id != remote?.id }) { c in
@@ -39,7 +57,7 @@ struct ComputerMenu: View {
         } label: {
             HStack(spacing: JC.z(4)) {
                 Image(systemName: remote == nil ? "desktopcomputer" : "network")
-                Text(remote?.name ?? "This Mac").lineLimit(1)
+                if named { Text(remote?.name ?? "This Mac").lineLimit(1) }
             }
             .font(JC.ui(JC.Size.caption, weight: .semibold))
             .foregroundStyle(remote == nil ? JC.secondary : JC.blueInk)
@@ -51,15 +69,7 @@ struct ComputerMenu: View {
         .menuIndicator(.hidden)
         .fixedSize()
         .help(remote == nil ? "Showing this Mac. Switch to another computer." : "Showing \(remote!.name) over SSH. Switch computers.")
-        .onAppear { computers = RemoteComputers.load() }
-        .sheet(isPresented: $adding) {
-            AddComputerSheet(existing: computers) { c, switchNow in
-                computers.append(c)
-                RemoteComputers.save(computers)
-                adding = false
-                if switchNow { ComputerSwitch.show(c) }
-            } onCancel: { adding = false }
-        }
+        .accessibilityLabel(remote?.name ?? "This Mac")
     }
 
     @ViewBuilder
@@ -198,7 +208,7 @@ struct AddComputerSheet: View {
             } else {
                 JCNotice(icon: "key", tint: JC.amber, title: Text("No JoinerCode key on this Mac yet"),
                          detail: keyNote ?? "Make one, or type the path of a key you already use above.") {
-                    Button("Make Key") { Task { await makeKey() } }.buttonStyle(RectButtonStyle(kind: .outline, height: 26))
+                    Button("Make key") { Task { await makeKey() } }.buttonStyle(RectButtonStyle(kind: .outline, height: 26))
                 }
             }
         }

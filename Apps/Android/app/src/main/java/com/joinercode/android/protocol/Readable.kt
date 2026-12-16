@@ -146,6 +146,17 @@ object ReadableCursor {
     const val EARLIER_LIMIT = 150
     fun before(id: String) = "before:$id"
     fun delta(since: String?, after: String?) = "delta:" + (since ?: "") + ":" + (after ?: "")
+
+    /** Turns a phone asks for on a first page (`ReadableCursor.phoneFirstPage` in Readable.swift). */
+    const val PHONE_FIRST_PAGE = 50
+
+    /**
+     * [delta] that also caps a first page (no `since`, no `after`) at [limit] turns, the rest coming with
+     * [before] (`hasEarlier`). The cap rides where `since` goes, as `~50`: an older Mac reads it as a
+     * revision it doesn't know and sends its whole first page, as before.
+     */
+    fun delta(since: String?, after: String?, limit: Int?): String =
+        if (since == null && after == null && limit != null && limit > 0) delta("~$limit", null) else delta(since, after)
     fun output(turnID: String) = "output:$turnID"
 }
 

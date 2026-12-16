@@ -13,6 +13,15 @@ import JoinerProtocol
 //   requestId; the last carries the final usage. `model: "<synthetic>"` lines are local error notes.
 // - `{"type":"system","subtype":"compact_boundary","timestamp":...}` after a compaction.
 // Subagent transcripts live in `<session file without .jsonl>/subagents/*.jsonl`.
+//
+// Codex rollouts (`~/.codex/sessions/YYYY/MM/DD/rollout-<time>-<thread>.jsonl`, codex-cli 0.175, checked
+// 2026-12-10) are read the same way, by `Format.codexRollout`. Only two kinds of line matter:
+// - `{"timestamp":...,"type":"turn_context","payload":{"model":...}}`: the model of the turns after it.
+// - `{"timestamp":...,"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{...},
+//   "last_token_usage":{...},"last_usage_includes_reasoning":true}}}` with `input_tokens` (cache reads
+//   included), `cached_input_tokens`, `cache_write_input_tokens`, `output_tokens`, `reasoning_output_tokens`.
+//   The same totals are often written twice (a rate-limit refresh), so the ledger counts what the running
+//   total grew (`UsageLedger.addReported`), never `last` on its own except for a thread's first line.
 
 enum UsageTranscript {
     static let chunk = 1 << 20
@@ -22,6 +31,27 @@ enum UsageTranscript {
     enum Line: Equatable {
         case request(UsageRequestLine)
         case compaction(Date)
+        /// Codex: the model of the turns that follow.
+        case model(String)
+        /// Codex: the thread's running totals and the last request's counts.
+        case totals(at: Date?, total: UsageTokens, last: UsageTokens)
+    }
+
+    /// What kind of file is read.
+    enum Format: Equatable, Sendable {
+        case claude
+        /// A Codex rollout of thread `thread`.
+        case codexRollout(thread: String)
+    }
+
+    /// The thread id at the end of a rollout file name (`rollout-2026-12-08T22-34-07-<uuid>.jsonl`).
+    static func codexThread(ofRollout path: String) -> String? {
+        let name = (path as NSString).lastPathComponent
+        guard name.hasPrefix("rollout-"), name.hasSuffix(".jsonl") else { return nil }
+        let stem = name.dropLast(".jsonl".count)
+        guard stem.count >= 36 else { return nil }
+        let id = String(stem.suffix(36))
+        return UUID(uuidString: id) != nil ? id.lowercased() : nil
     }
 
     private static let iso = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
@@ -39,6 +69,33 @@ enum UsageTranscript {
 
     private static let assistantMark = Array(#""assistant""#.utf8)
     private static let compactMark = Array("compact_boundary".utf8)
+    private static let tokenCountMark = Array(#""token_count""#.utf8)
+    private static let turnContextMark = Array(#""turn_context""#.utf8)
+
+    /// Parses one Codex rollout line. Cheap byte checks first: most lines are messages and tool output.
+    static func parseCodex(_ line: UnsafeRawBufferPointer) -> Line? {
+        let counts = contains(line, tokenCountMark)
+        guard counts || contains(line, turnContextMark), let base = line.baseAddress else { return nil }
+        let data = Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: base), count: line.count, deallocator: .none)
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let payload = obj["payload"] as? [String: Any] else { return nil }
+        let type = obj["type"] as? String
+        if type == "turn_context" {
+            guard let m = payload["model"] as? String, !m.isEmpty else { return nil }
+            return .model(m)
+        }
+        guard type == "event_msg", payload["type"] as? String == "token_count",
+              let info = payload["info"] as? [String: Any],
+              let total = info["total_token_usage"] as? [String: Any] else { return nil }
+        let withReasoning = (info["last_usage_includes_reasoning"] as? Bool) ?? true
+        func tokens(_ u: [String: Any]) -> UsageTokens {
+            let input = int(u["input_tokens"]), read = int(u["cached_input_tokens"]), written = int(u["cache_write_input_tokens"])
+            let out = int(u["output_tokens"]) + (withReasoning ? 0 : int(u["reasoning_output_tokens"]))
+            return UsageTokens(requests: 0, input: max(input - read - written, 0), cacheWrite5m: written, cacheRead: read, output: out)
+        }
+        let last = (info["last_token_usage"] as? [String: Any]).map(tokens) ?? UsageTokens()
+        return .totals(at: date(obj["timestamp"]), total: tokens(total), last: last)
+    }
 
     static func contains(_ line: UnsafeRawBufferPointer, _ needle: [UInt8]) -> Bool {
         guard let base = line.baseAddress, line.count >= needle.count else { return false }
@@ -90,7 +147,8 @@ enum UsageTranscript {
     /// Between 1 MB pieces the read ends early when `shouldStop` says so or after about `maxBytes`.
     @discardableResult
     static func read(_ path: String, session: SessionID, subagent: Bool, into ledger: inout UsageLedger,
-                     now: Date = Date(), maxBytes: UInt64 = .max, shouldStop: () -> Bool = { false }) -> ReadResult {
+                     format: Format = .claude, now: Date = Date(), maxBytes: UInt64 = .max,
+                     shouldStop: () -> Bool = { false }) -> ReadResult {
         var result = ReadResult()
         var st = stat()
         guard stat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return result }
@@ -118,11 +176,26 @@ enum UsageTranscript {
         var readAt = offset
         func handle(_ raw: UnsafeRawBufferPointer) {
             result.lines += 1
-            switch parse(raw) {
+            let line: Line?
+            switch format {
+            case .claude: line = parse(raw)
+            case .codexRollout: line = parseCodex(raw)
+            }
+            switch line {
             case .request(let r)?:
                 if ledger.add(r, path: path, now: now) { result.requests += 1 }
             case .compaction(let at)?:
                 ledger.addCompaction(at: at, path: path, now: now)
+            case .model(let m)?:
+                ledger.cursors[path]?.model = m
+            case .totals(let at, let total, let last)?:
+                guard case .codexRollout(let thread) = format, let info = ledger.sessions[session] else { break }
+                let model = ledger.cursors[path]?.model ?? ""
+                if ledger.addReported(.cumulative(total: total, last: last), session: session, info: info, thread: thread,
+                                      model: model, context: nil, at: at ?? now, now: now) {
+                    result.requests += 1
+                    ledger.cursors[path]?.touched = now
+                }
             case nil: break
             }
         }

@@ -25,6 +25,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -91,9 +93,17 @@ fun NewAgentScreen(model: AppModel, link: MacLink, route: Route.NewAgent) {
     var projectID by rememberSaveable { mutableStateOf(route.projectID) }
     var harnessID by rememberSaveable { mutableStateOf<String?>(null) }
     var accountID by rememberSaveable { mutableStateOf<String?>(null) }
-    var worktree by rememberSaveable { mutableStateOf(false) }
+    // Null follows the project: its own worktree when another agent is live there, the coordinator
+    // included (it merges into the main folder), as on the Mac.
+    var worktreeChoice by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    val worktree = worktreeChoice ?: projectID?.let { id -> state.sessionsIn(id).any { it.sessionState != SessionState.EXITED } } ?: false
     var prompt by rememberSaveable { mutableStateOf("") }
     var starting by remember { mutableStateOf(false) }
+    var tournament by remember { mutableStateOf(false) }
+    // Where, harness and account fold into one summary row; Options start closed (5.4, 5.5).
+    var choosing by rememberSaveable { mutableStateOf(false) }
+    var showOptions by rememberSaveable { mutableStateOf(false) }
+    val readOnly by link.transport.readOnly.collectAsState()
     var choices by remember { mutableStateOf(mapOf<String, Pair<String?, String?>>()) }
     val added by model.addedProject.collectAsState()
     LaunchedEffect(added) { added?.let { projectID = it; accountID = null; model.addedProject.value = null } }
@@ -149,46 +159,69 @@ fun NewAgentScreen(model: AppModel, link: MacLink, route: Route.NewAgent) {
                 KindCard("Coordinator", "Plans the work and starts agents", coordinator, Modifier.weight(1f)) { coordinator = true; accountID = null }
             }
 
-            SectionLabel("Where", modifier = Modifier.padding(top = 8.dp))
-            // Two or more computers: the form starts on the page it came from and can move to another.
-            if (links.size > 1) {
-                Picker(computer.name, links.map { it.id to it.computer.value.name }) { id ->
-                    if (id != link.id) { model.select(id); model.replaceTop(Route.NewAgent(id, coordinator = coordinator)) }
-                }
-            }
-            val projectChoices = (if (coordinator) emptyList() else listOf(Project.GENERAL_ID to GENERAL_CHOICE)) + projects.map { it.id to it.name }
-            Picker(if (general) GENERAL_CHOICE else project?.name ?: "No projects yet", projectChoices, details = mapOf(Project.GENERAL_ID to GENERAL_DETAIL)) {
-                projectID = it; accountID = null
-                if (it == Project.GENERAL_ID) coordinator = false
-            }
-            if (general) Text(GENERAL_DETAIL, color = c.text2, fontSize = 13.sp)
-            TextButton({ model.open(Route.AddProject(link.id)) }) { Text("Add a project…", color = c.accent) }
-
-            SectionLabel(if (coordinator) "Harness" else "Harness and account", modifier = Modifier.padding(top = 4.dp))
-            if (coordinator) {
-                Text("The coordinator runs on Claude Code.", color = c.text2, fontSize = 14.sp)
-            } else {
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    installed.forEach { h ->
-                        val on = h.id == harness?.id
-                        Column(Modifier.widthIn(min = 92.dp).clip(RoundedCornerShape(14.dp))
-                            .border(if (on) 2.dp else 1.dp, if (on) c.accent else c.line, RoundedCornerShape(14.dp))
-                            .clickable { harnessID = h.id; accountID = null }.padding(10.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            HarnessMark(h.colorHex, h.displayName)
-                            Text(h.displayName, color = c.text, fontSize = 12.sp, maxLines = 1)
-                        }
+            val summary = listOfNotNull(if (general) GENERAL_CHOICE else project?.name, harness?.displayName,
+                state.accounts.firstOrNull { it.id == account && it.harnessID == harness?.id }?.label).joinToString(" · ")
+            Disclosure(summary.ifBlank { "Choose where it runs" }, choosing) { choosing = !choosing }
+            if (choosing) {
+                SectionLabel("Where", modifier = Modifier.padding(top = 8.dp))
+                // Two or more computers: the form starts on the page it came from and can move to another.
+                if (links.size > 1) {
+                    Picker(computer.name, links.map { it.id to it.computer.value.name }) { id ->
+                        if (id != link.id) { model.select(id); model.replaceTop(Route.NewAgent(id, coordinator = coordinator)) }
                     }
                 }
-                if (installed.isEmpty()) Text("No harness is installed on ${computer.name}.", color = c.text2, fontSize = 14.sp)
+                val projectChoices = (if (coordinator) emptyList() else listOf(Project.GENERAL_ID to GENERAL_CHOICE)) + projects.map { it.id to it.name }
+                Picker(if (general) GENERAL_CHOICE else project?.name ?: "No projects yet", projectChoices, details = mapOf(Project.GENERAL_ID to GENERAL_DETAIL)) {
+                    projectID = it; accountID = null
+                    if (it == Project.GENERAL_ID) coordinator = false
+                }
+                if (general) Text(GENERAL_DETAIL, color = c.text2, fontSize = 13.sp)
+                TextButton({ model.open(Route.AddProject(link.id)) }) { Text("Add a project…", color = c.accent) }
+
+                SectionLabel(if (coordinator) "Harness" else "Harness and account", modifier = Modifier.padding(top = 4.dp))
+                if (coordinator) {
+                    Text("The coordinator runs on Claude Code.", color = c.text2, fontSize = 14.sp)
+                } else {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        installed.forEach { h ->
+                            val on = h.id == harness?.id
+                            Column(Modifier.widthIn(min = 92.dp).clip(RoundedCornerShape(14.dp))
+                                .border(if (on) 2.dp else 1.dp, if (on) c.accent else c.line, RoundedCornerShape(14.dp))
+                                .clickable { harnessID = h.id; accountID = null }.padding(10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                HarnessMark(h.colorHex, h.displayName)
+                                Text(h.displayName, color = c.text, fontSize = 12.sp, maxLines = 1)
+                            }
+                        }
+                    }
+                    if (installed.isEmpty()) Text("No harness is installed on ${computer.name}.", color = c.text2, fontSize = 14.sp)
+                }
+                if (harness?.supportsAccounts == true && accounts.isNotEmpty()) {
+                    accounts.forEach { a -> AccountRow(a, harness.id, a.id == account) { accountID = a.id } }
+                }
             }
-            if (harness?.supportsAccounts == true && accounts.isNotEmpty()) {
-                accounts.forEach { a -> AccountRow(a, harness.id, a.id == account) { accountID = a.id } }
+
+            SectionLabel("Prompt", modifier = Modifier.padding(top = 4.dp))
+            val dictation = rememberDictation({ prompt }, { prompt = it })
+            OutlinedTextField(prompt, { prompt = it }, Modifier.fillMaxWidth().heightIn(min = 120.dp),
+                placeholder = { Text(if (coordinator) "What should the project get done?" else "What should it do?", color = c.text2) },
+                shape = RoundedCornerShape(QI.Metric.radiusComposer),
+                colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = c.line, focusedBorderColor = c.accent,
+                    unfocusedContainerColor = c.surface, focusedContainerColor = c.surface))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                MicButton(dictation)
+                dictation.notice?.let { Text(it, Modifier.padding(start = 10.dp), color = c.text2, fontSize = 13.sp) }
             }
 
             val h = harness
-            if (h != null && (!h.models.isNullOrEmpty() || !h.effortLevels.isNullOrEmpty() || (!coordinator && !general))) {
-                SectionLabel("Options", modifier = Modifier.padding(top = 4.dp))
+            val canCompare = !coordinator && !general && project != null && installed.size > 1 && !readOnly &&
+                state.supports(com.joinercode.android.protocol.DaemonFeature.CHAT_DRIVERS_V2, evidence = state.seesChatDrivers)
+            val hasOptions = h != null && (!h.models.isNullOrEmpty() || !h.effortLevels.isNullOrEmpty() || (!coordinator && !general))
+            if (hasOptions || canCompare) Disclosure("Options", showOptions) { showOptions = !showOptions }
+            if (showOptions && canCompare) {
+                TextButton({ tournament = true }, Modifier.fillMaxWidth(), enabled = prompt.isNotBlank()) { Text("Compare agents (Best of N)…", color = c.accent) }
+            }
+            if (showOptions && h != null && hasOptions) {
                 val (m, e) = choice(h.id)
                 h.models?.takeIf { it.isNotEmpty() }?.let { models ->
                     LabeledPicker("Model", models.firstOrNull { it.id == m }?.label ?: m ?: "Default",
@@ -201,33 +234,33 @@ fun NewAgentScreen(model: AppModel, link: MacLink, route: Route.NewAgent) {
                 if (!coordinator && !general) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text("Git worktree", Modifier.weight(1f), color = c.text, fontSize = 16.sp)
-                        Switch(worktree, { worktree = it }, colors = SwitchDefaults.colors(checkedTrackColor = c.accent, checkedThumbColor = c.onAccent))
+                        Switch(worktree, { worktreeChoice = it }, colors = SwitchDefaults.colors(checkedTrackColor = c.accent, checkedThumbColor = c.onAccent))
                     }
                 }
             }
 
-            SectionLabel("Prompt", modifier = Modifier.padding(top = 4.dp))
-            val dictation = rememberDictation({ prompt }, { prompt = it })
-            OutlinedTextField(prompt, { prompt = it }, Modifier.fillMaxWidth().heightIn(min = 120.dp),
-                placeholder = { Text(if (coordinator) "What should the project get done?" else "What should it do?", color = c.text2) },
-                shape = RoundedCornerShape(16.dp),
-                colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = c.line, focusedBorderColor = c.accent,
-                    unfocusedContainerColor = c.surface, focusedContainerColor = c.surface))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                MicButton(dictation)
-                dictation.notice?.let { Text(it, Modifier.padding(start = 10.dp), color = c.text2, fontSize = 13.sp) }
-            }
-
-            (blocked ?: accountProblem)?.let { Text(it, color = c.amber, fontSize = 14.sp) }
+            (blocked ?: accountProblem)?.let { Text(it, color = c.text, fontSize = 14.sp) }
             if (existingCoordinator != null && coordinator) {
                 TextButton({ model.replaceTop(Route.Agent(link.id, existingCoordinator.id)) }) { Text("Go to it", color = c.accent) }
             }
             Spacer(Modifier.heightIn(min = 8.dp))
         }
-        Box(Modifier.navigationBarsPadding().padding(horizontal = 20.dp, vertical = 8.dp)) {
+        Column(Modifier.navigationBarsPadding().padding(horizontal = 20.dp, vertical = 8.dp)) {
             PrimaryButton(if (starting) "Starting…" else if (coordinator) "Start coordinator" else "Start agent", Modifier.fillMaxWidth(),
                 enabled = !starting && project != null && harness != null && blocked == null && accountProblem == null) { start() }
         }
+    }
+    if (tournament && project != null) TournamentStartSheet(model, link, project.id, prompt.trim()) { tournament = false }
+}
+
+/** A row that opens and closes what follows it. */
+@Composable
+private fun Disclosure(text: String, open: Boolean, toggle: () -> Unit) {
+    val c = JC.c
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(QI.Metric.radiusButton)).background(c.surface).clickable(onClick = toggle)
+        .heightIn(min = QI.Metric.buttonHeight).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(text, Modifier.weight(1f), color = c.text, style = QI.Typo.row, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Icon(if (open) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, if (open) "Close" else "Open", tint = c.text2)
     }
 }
 
@@ -250,7 +283,7 @@ private fun AccountRow(a: Account, harness: String, selected: Boolean, onClick: 
         Column(Modifier.weight(1f)) {
             Text(a.label, color = if (why == null) c.text else c.text2, fontSize = 16.sp)
             Text("${SubscriptionPolicy.providerName(a)} · ${SubscriptionPolicy.authName(a)}", color = c.text2, fontSize = 13.sp)
-            Text(why ?: usageText(a), color = if (why == null && (a.usage?.fraction ?: 0.0) >= 1) c.orange else c.text2, fontSize = 13.sp)
+            Text(why ?: usageText(a), color = c.text2, fontSize = 13.sp)
         }
         if (selected) Icon(Icons.Filled.Check, "Selected", tint = c.accent)
     }

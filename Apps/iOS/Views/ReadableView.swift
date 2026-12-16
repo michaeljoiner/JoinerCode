@@ -48,12 +48,13 @@ final class ReadableModel {
     @ObservationIgnored private var revision: String?
     private var asksForDeltas: Bool { subagentID == nil && deltas != false }
 
-    static let detailedKey = "readerDetailed"
-    /// Detailed shows every step, thought and CLI note; the default clean view reads like Claude Code's:
-    /// the conversation, with the work between messages folded to one line.
-    var detailed = UserDefaults.standard.bool(forKey: ReadableModel.detailedKey) {
-        didSet { if oldValue != detailed { rebuild() } }
+    /// Show all lists every step, thought and CLI note; Hide successful (the default) reads like Claude
+    /// Code's clean view, with the work between messages folded to one line; Zen keeps the conversation,
+    /// failed steps, questions and plans to approve.
+    var visibility = ReadableVisibility.stored {
+        didSet { if oldValue != visibility { rebuild() } }
     }
+    var detailed: Bool { visibility == .showAll }
 
     /// Chat runs and time lines for `items`, worked out with them (`PeerRun.layout`) so rows only look them up.
     private(set) var runs: [String: PeerRun] = [:]
@@ -63,7 +64,7 @@ final class ReadableModel {
     private(set) var ownerPictures: [String: ReadableImage] = [:]
 
     private func rebuild() {
-        items = ReadableItem.build(turns, isSubagent: subagentID != nil, detailed: detailed)
+        items = ReadableItem.build(turns, isSubagent: subagentID != nil, visibility: visibility)
         (runs, stamps) = PeerRun.layout(items)
         let owned = ReadableAttachments.ownerImages(in: turns)
         let pictures = owned.isEmpty ? [:] : ReadableAttachments.readImages(turns, owned: owned)
@@ -105,11 +106,20 @@ final class ReadableModel {
         var text: String
         var at: Date
         var delivery: Delivery = .sending
+        /// The gateway request id for this send attempt. A same-request retry reuses it so the
+        /// gateway can return the original outcome or report uncertainty without duplicating;
+        /// a deliberate resend mints a new id.
+        var requestID: String = UUID().uuidString.uppercased()
+        /// True after a transport timeout or disconnect where retrying the same request id is safe.
+        /// False once the gateway already reported an ambiguous receipt after restart.
+        var canRetrySameRequest = false
         /// The id the Mac follows this message under (`MessageDelivery.id`). Nil until the send call
         /// answers, and from Macs that don't follow messages: then the conversation is watched instead.
         var deliveryID: String?
-        /// Why the Mac says it didn't reach the agent.
+        /// Why the Mac says it didn't reach the agent (or why delivery is uncertain).
         var reason: String?
+        /// Queue or steer, for a message sent through `messageWithMode`. Nil for a plain message.
+        var mode: MessageMode?
 
         enum Delivery: Hashable {
             /// Waiting for the Mac's answer, or for the agent to take it.
@@ -132,6 +142,8 @@ final class ReadableModel {
 
     func dropPending(_ id: UUID) { pending.removeAll { $0.id == id } }
 
+    func resetPending() { pending.removeAll() }
+
     private func setDelivery(_ id: UUID, _ d: Pending.Delivery) {
         guard let i = pending.firstIndex(where: { $0.id == id }), pending[i].delivery != d else { return }
         pending[i].delivery = d
@@ -141,31 +153,65 @@ final class ReadableModel {
     /// reports what became of it (`ClientStore.deliveries`, applied by `track`); nothing is fetched or
     /// matched for those. Older Macs and harnesses without hooks: `ReadableFeedMerge.follow` watches the
     /// conversation for the text. A refusal stays in the bubble with "Send again", so nothing throws.
-    func deliver(_ text: String, store: ClientStore, sessionID: SessionID) async {
-        let p = Pending(text: text, at: .now)
+    func deliver(_ text: String, store: ClientStore, sessionID: SessionID, mode: MessageMode? = nil) async {
+        var p = Pending(text: text, at: .now)
+        p.mode = mode
         pending.append(p)
-        await send(p.id, text: text, store: store, sessionID: sessionID)
+        await send(p.id, text: text, requestID: p.requestID, store: store, sessionID: sessionID, mode: mode)
     }
 
-    /// Sends a message that never showed up again, in the same bubble. Fetches first: a message that
-    /// arrived late clears its bubble instead of going to the agent twice.
+    /// Retries the same logical send using the original request id. Safe after a lost reply or
+    /// reconnect: the gateway deduplicates by device + request id and either returns the cached
+    /// outcome, redirects an in-flight reply, or reports uncertainty if it restarted.
+    func retrySameRequest(_ id: UUID, store: ClientStore) async {
+        guard let i = pending.firstIndex(where: { $0.id == id }),
+              pending[i].delivery == .checking, pending[i].canRetrySameRequest else { return }
+        let p = pending[i]
+        pending[i].delivery = .sending
+        pending[i].reason = nil
+        await send(id, text: p.text, requestID: p.requestID, store: store, sessionID: sessionID, mode: p.mode)
+    }
+
+    /// Deliberate resend after checking: mints a new request id so the gateway treats it as a
+    /// distinct user-confirmed send. Fetches first: a message that arrived late clears its bubble.
     func resend(_ id: UUID, store: ClientStore) async {
         guard let p = pending.first(where: { $0.id == id }) else { return }
         setDelivery(id, .checking)
         await refresh(store: store, sessionID: sessionID)
         guard pending.contains(where: { $0.id == id }) else { return }
         if ReadableFeedMerge.arrived(p.text, since: p.at, in: turns) { dropPending(id); return }
+        let freshRequestID = UUID().uuidString.uppercased()
         if let i = pending.firstIndex(where: { $0.id == id }) {
-            pending[i].at = .now; pending[i].delivery = .sending; pending[i].deliveryID = nil; pending[i].reason = nil
+            pending[i].at = .now
+            pending[i].requestID = freshRequestID
+            pending[i].canRetrySameRequest = false
+            pending[i].delivery = .sending
+            pending[i].deliveryID = nil
+            pending[i].reason = nil
         }
-        await send(id, text: p.text, store: store, sessionID: sessionID)
+        await send(id, text: p.text, requestID: freshRequestID, store: store, sessionID: sessionID, mode: p.mode)
     }
 
     /// One attempt for the bubble `id`; the follow-up runs on after it returns.
-    private func send(_ id: UUID, text: String, store: ClientStore, sessionID: SessionID) async {
+    private func send(_ id: UUID, text: String, requestID: String, store: ClientStore, sessionID: SessionID, mode: MessageMode? = nil) async {
         let result: ReadableFeedMerge.SendResult
+        var ambiguousReceiptReason: String?
         do {
-            let reply = try await store.request(.message(sessionID: sessionID, text: text), timeout: .seconds(15))
+            let command: Command = mode.map { .messageWithMode(sessionID: sessionID, text: text, mode: $0) }
+                ?? .message(sessionID: sessionID, text: text)
+            let reply = try await store.request(command, requestID: requestID, timeout: .seconds(15))
+            // The daemon holds a queued message itself: it shows as a chip (`Session.queuedMessages`),
+            // so the bubble goes away instead of waiting to show up in the conversation.
+            if mode != nil, let reply,
+               let held = try? JoinerWire.decoder.decode(MessageWithModeReply.self, from: Data(reply.utf8)),
+               held.queuedMessageID != nil {
+                dropPending(id)
+                return
+            }
+            if let i = pending.firstIndex(where: { $0.id == id }) {
+                pending[i].canRetrySameRequest = false
+                pending[i].reason = nil
+            }
             if let deliveryID = ReadableFeedMerge.deliveryID(reply: reply),
                let i = pending.firstIndex(where: { $0.id == id }) {
                 pending[i].deliveryID = deliveryID
@@ -175,12 +221,34 @@ final class ReadableModel {
             }
             result = ReadableFeedMerge.sendResult(reply: reply)
         } catch {
-            result = ReadableFeedMerge.sendResult(error: error)
+            if ReadableFeedMerge.deliveryReceiptUncertain(error) {
+                ambiguousReceiptReason = error.localizedDescription
+                result = .uncertain
+            } else {
+                result = ReadableFeedMerge.sendResult(error: error)
+            }
         }
-        switch result {
-        case .sent: setDelivery(id, .sent)
-        case .queued: setDelivery(id, .queued)
-        case .uncertain, .refused: setDelivery(id, .checking)
+        if let i = pending.firstIndex(where: { $0.id == id }) {
+            switch result {
+            case .sent:
+                pending[i].delivery = .sent
+                pending[i].canRetrySameRequest = false
+            case .queued:
+                pending[i].delivery = .queued
+                pending[i].canRetrySameRequest = false
+            case .uncertain:
+                pending[i].delivery = .checking
+                if let why = ambiguousReceiptReason {
+                    pending[i].reason = why
+                    pending[i].canRetrySameRequest = false
+                } else {
+                    pending[i].canRetrySameRequest = true
+                }
+            case .refused(let why):
+                pending[i].delivery = .checking
+                pending[i].reason = why
+                pending[i].canRetrySameRequest = false
+            }
         }
         guard let since = pending.first(where: { $0.id == id })?.at else { return }
         Task { [weak self] in
@@ -196,7 +264,9 @@ final class ReadableModel {
             guard let self, self.pending.contains(where: { $0.id == id }) else { return }
             switch arrival {
             case .arrived: self.dropPending(id)
-            case .refused: self.setDelivery(id, .missing)
+            case .refused(let reason):
+                if let i = self.pending.firstIndex(where: { $0.id == id }) { self.pending[i].reason = reason }
+                self.setDelivery(id, .missing)
             case .unconfirmed: if result != .queued { self.setDelivery(id, .checking) }
             }
         }
@@ -242,24 +312,76 @@ final class ReadableModel {
     /// went out on the old connection and would only end at its timeout.
     /// A failed fetch is retried twice while the Mac is connected; while it isn't, the view refetches
     /// when the connection comes back (`ClientStore.connected`).
+    /// Pushed pages applied whose `.turnsChanged` hasn't come yet. The daemon sends that event after
+    /// every push (for older clients), so it needs no pull from a reader the push already brought up to date.
+    @ObservationIgnored private var pushCovered = 0
+
+    /// Applies a page the daemon pushed (`ServerEvent.readerDelta`). Returns false when it doesn't fit
+    /// what is held, and the caller pulls as before.
+    @discardableResult
+    func applyPush(_ push: SessionLive.ReaderDelta, sessionID: SessionID) -> Bool {
+        guard subagentID == nil, self.sessionID == sessionID, !fetching, available == true || !turns.isEmpty,
+              push.page.available, let whole = push.page.expanded(holding: turns) else { return false }
+        if let r = push.page.revision { revision = r }
+        apply(whole)
+        pushCovered += 1
+        return true
+    }
+
+    /// Whether the `.turnsChanged` events up to now (`bumps` of them) were already covered by pushes.
+    /// Spends the covered count; any bump left over needs a pull.
+    func spendPush(bumps: Int) -> Bool {
+        guard pushCovered > 0 else { return false }
+        let covered = pushCovered >= bumps
+        pushCovered = covered ? pushCovered - bumps : 0
+        return covered
+    }
+
+    /// The first page is taking a while: the view says so and offers to try again, instead of a bare
+    /// spinner. Set by one timer per first fetch, cleared when a page or an error arrives.
+    private(set) var slowFirstPage = false
+    static let slowAfter: Duration = .seconds(6)
+
     func refresh(store: ClientStore, sessionID: SessionID, restart: Bool = false) async {
+        pushCovered = 0
         if sessionID != self.sessionID { cursor = nil; revision = nil; deltas = nil }
         self.sessionID = sessionID
         if fetching, !restart { again = true; return }
         generation += 1
         let gen = generation
         fetching = true
-        defer { if gen == generation { fetching = false } }
+        // The loop runs in its own task: the views call this from `.task` modifiers that SwiftUI cancels
+        // (one restarts on every turns change of a busy agent), and a cancelled caller used to end the
+        // loop after a failure without an error or a retry, leaving the spinner up for good.
+        await Task { await self.fetchLoop(store: store, gen: gen) }.value
+    }
+
+    private func fetchLoop(store: ClientStore, gen: Int) async {
+        defer { if gen == generation { fetching = false; slowFirstPage = false } }
+        if turns.isEmpty, !slowFirstPage {
+            Task { [weak self] in
+                try? await Task.sleep(for: Self.slowAfter)
+                guard let self, gen == self.generation, self.fetching, self.turns.isEmpty, self.available == nil else { return }
+                self.slowFirstPage = true
+            }
+        }
         var failures = 0
         repeat {
             again = false
             let after = turns.isEmpty ? nil : (cursor ?? turns.last?.id)
             let delta = asksForDeltas
-            let asked = delta ? ReadableCursor.delta(since: turns.isEmpty ? nil : revision, after: after) : after
+            // A first page asks for the newest `phoneFirstPage` turns only; Show earlier brings the rest.
+            let asked = delta ? ReadableCursor.delta(since: turns.isEmpty ? nil : revision, after: after,
+                                                     limit: ReadableCursor.phoneFirstPage) : after
             do {
-                var page = try await Self.decode(store.request(command(after: asked), timeout: .seconds(15)))
-                guard gen == generation else { return }
+                // A first page gets longer: it is the one that ends in an error screen when it times out.
+                var page = try await Self.decode(store.request(command(after: asked), timeout: .seconds(after == nil ? 30 : 15)))
+                // A first page that comes after a newer fetch started (Try again, a reconnect) is still
+                // what the screen is waiting for: kept while nothing else has arrived.
+                let late = gen != generation
+                guard !late || (after == nil && turns.isEmpty) else { return }
                 loadError = nil
+                slowFirstPage = false
                 if delta, page.available {
                     // An older Mac answers as for a first page, without a revision: plain cursors from now on.
                     deltas = page.revision != nil
@@ -269,13 +391,18 @@ final class ReadableModel {
                     page = whole
                 }
                 apply(page, first: after == nil)
+                if late { return }
             } catch {
                 guard gen == generation else { return }
                 failures += 1
-                guard store.connected else { loadError = "Waiting for your computer."; return }
-                if failures >= 3 { loadError = "Couldn't load the conversation. \(error.localizedDescription)"; return }
+                guard store.connected else { loadError = "Waiting for your computer."; slowFirstPage = false; return }
+                if failures >= 3 {
+                    loadError = "Couldn't load the conversation. \(error.localizedDescription)"
+                    slowFirstPage = false
+                    return
+                }
                 try? await Task.sleep(for: .seconds(failures))
-                guard gen == generation, !Task.isCancelled else { return }
+                guard gen == generation else { return }
                 again = true
             }
         } while again
@@ -505,7 +632,10 @@ final class ReadableModel {
     }
 }
 
-/// Parses streaming replies off the main thread, a new tail at a time (`ReadableStreamingMarkdown`).
+/// Parses streaming replies off the main thread with `CommitLatticeMarkdown`: each chunk scans only the
+/// new tail, a block is parsed once when it closes (cached by its content hash) and only the open tail
+/// block is parsed again. Settled replies go through the same splitter (`ReadableMarkdown.latticeSplit`),
+/// so a reply looks the same while it streams and after.
 actor ReadableStreamParser {
     struct Result: Sendable {
         var full: [ReadableMarkdown.Block]
@@ -514,15 +644,26 @@ actor ReadableStreamParser {
         var collapsed: [ReadableMarkdown.Block]
     }
 
-    private var states: [String: ReadableStreamingMarkdown<ReadableMarkdown.Block>] = [:]
+    private var states: [String: CommitLatticeMarkdown] = [:]
+    /// Closed blocks, parsed, by content hash. Closed blocks never change, so this is only ever added to.
+    private var parsedBlocks: [UInt64: [ReadableMarkdown.Block]] = [:]
     /// A long reply's folded head stops changing once it has its lines, so it is parsed once.
     private var heads: [String: (text: String, blocks: [ReadableMarkdown.Block])] = [:]
 
     func parse(id: String, text: String, collapsedLines: Int) -> Result {
-        var s = states[id] ?? ReadableStreamingMarkdown()
-        let full = s.update(text, parse: ReadableMarkdown.split)
-        if states.count > 8, states[id] == nil { states.removeAll(); heads.removeAll() }
+        if states.count > 8, states[id] == nil { states.removeAll(); heads.removeAll(); parsedBlocks.removeAll() }
+        if parsedBlocks.count > 4000 { parsedBlocks.removeAll() }
+        var s = states[id] ?? CommitLatticeMarkdown()
+        s.update(text)
         states[id] = s
+        var full: [ReadableMarkdown.Block] = []
+        for b in s.committed {
+            if let hit = parsedBlocks[b.contentHash] { full += hit; continue }
+            let parsed = ReadableMarkdown.split(b.raw)
+            parsedBlocks[b.contentHash] = parsed
+            full += parsed
+        }
+        if let tail = s.tail { full += ReadableMarkdown.split(tail.raw) }
         var lines = 1
         var headEnd = text.utf8.endIndex
         for i in text.utf8.indices where text.utf8[i] == UInt8(ascii: "\n") {
@@ -533,7 +674,7 @@ actor ReadableStreamParser {
         guard lines > collapsedLines else { return Result(full: full, long: false, collapsed: full) }
         let head = String(text[..<headEnd])
         if let h = heads[id], h.text == head { return Result(full: full, long: true, collapsed: h.blocks) }
-        let blocks = ReadableMarkdown.split(head)
+        let blocks = ReadableMarkdown.latticeSplit(head)
         heads[id] = (head, blocks)
         return Result(full: full, long: true, collapsed: blocks)
     }
@@ -567,7 +708,7 @@ struct ReadableView: View {
     @State private var pinned = true
     @State private var userScrolling = false
     @State private var lastTurnID: String?
-    @AppStorage(ReadableModel.detailedKey) private var detailed = false
+    @AppStorage(ReadableVisibility.key) private var visibility = ReadableVisibility.stored
 
     /// The newest rows are laid out for real. A lazy row's height is a guess SwiftUI revises as rows near it
     /// are drawn, and each revision above the viewport slid the text under the reader (a jump per scroll).
@@ -624,13 +765,18 @@ struct ReadableView: View {
         .onChange(of: readable.turns.count) { _, _ in
             // Older turns added at the top must not pull the view to the bottom.
             let newest = readable.turns.last?.id
-            if pinned, newest != lastTurnID { position.scrollTo(edge: .bottom) }
+            // The owner's own message (or the daemon's stand-in for it) always goes to the end.
+            let own = readable.turns.last.map { $0.kind == .owner && Date().timeIntervalSince($0.at) < 30 } ?? false
+            if newest != lastTurnID, own, !(readable.turns.last.map { ReadablePeerText.parse($0.text) != nil } ?? false) {
+                pinned = true
+                position.scrollTo(edge: .bottom)
+            } else if pinned, newest != lastTurnID { position.scrollTo(edge: .bottom) }
             lastTurnID = newest
         }
         .onChange(of: readable.pending.count) { old, new in
             if new > old { withAnimation(.snappy) { position.scrollTo(edge: .bottom) } }
         }
-        .onChange(of: detailed, initial: true) { _, d in readable.detailed = d }
+        .onChange(of: visibility, initial: true) { _, v in readable.visibility = v }
         .onChange(of: readable.findJump) { _, _ in
             guard let id = readable.findItem else { return }
             pinned = false
@@ -663,7 +809,21 @@ struct ReadableView: View {
                         .font(.subheadline.weight(.semibold)).foregroundStyle(JC.accent)
                     }
                     .padding(.horizontal, 24)
-                } else if readable.available == nil { ProgressView() }
+                } else if readable.available == nil {
+                    VStack(spacing: 12) {
+                        ProgressView()
+                        if readable.slowFirstPage {
+                            Text("Still loading the conversation.").font(.subheadline).foregroundStyle(JC.text2)
+                            Button("Try again") {
+                                if let store = computer?.store {
+                                    Task { await readable.refresh(store: store, sessionID: readable.sessionID, restart: true) }
+                                }
+                            }
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(JC.accent)
+                        }
+                    }
+                    .padding(.horizontal, 24)
+                }
                 else { Text("Nothing here yet.").font(.subheadline).foregroundStyle(JC.text2) }
             }
         }
@@ -707,18 +867,30 @@ struct ReadableView: View {
         // The Mac's turn markers say when this turn started, and whether the last one ended in an error.
         let marker = computer?.store.live(s.id).turnMarkers.last
         if s.state == .working || s.state == .starting {
-            let live: ReadableTurn? = items.last.flatMap { if case .tools(let ts) = $0 { ts.last } else { nil } }
-            let activity = computer?.store.live(s.id).activity ?? s.activity
-            let doing = live.map { readable.detailed ? nil : ReadableToolInfo.line($0) } ?? activity
-            let since = marker.flatMap { $0.kind == .start ? $0.at : nil } ?? s.updatedAt
+            let doing = workingText(s, items: items)
+            // Time since the owner's last message; the turn marker or the session's update before any is held.
+            let since = readable.turns.last { $0.kind == .owner }?.at
+                ?? marker.flatMap { $0.kind == .start ? $0.at : nil } ?? s.updatedAt
             ReadableWorkingLine(activity: doing, since: since).padding(.top, 14)
         } else if !items.isEmpty, let text = Self.endText(s, last: marker) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                AgentStateBadge(state: s.state, size: 13).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 2 }
+                StatusMark(state: s.state).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 2 }
                 Text(text).font(.footnote).foregroundStyle(JC.text2)
             }
             .padding(.top, 14)
         }
+    }
+
+    /// What the working line says: "Thinking", "Writing", "Running <tool>" from the newest turn while it streams;
+    /// the clean view, which folds the steps, names the running step by its line; else the harness's word.
+    private func workingText(_ s: Session, items: [ReadableItem]) -> String? {
+        let reported = computer?.store.live(s.id).activity ?? s.activity
+        let doing = ReadableToolInfo.workingActivity(readable.turns, session: reported)
+        if doing == nil || (doing?.hasPrefix("Running ") == true && !readable.detailed),
+           case .tools(let ts)? = items.last, let live = ts.last, live.streaming == true {
+            return ReadableToolInfo.line(live)
+        }
+        return doing
     }
 
     /// How the agent stopped: finished, ended, failed or held. Nil while it's ready and hasn't started.
@@ -743,6 +915,7 @@ struct ReadableView: View {
         case (.tools, .tools): return 6
         case (.agent, .tools), (.owner, .tools), (.brief, .tools): return clean ? 8 : 10
         case (.tools, .agent): return clean ? 6 : 12
+        case (.thinking, _), (_, .thinking): return 10
         case (.tools, _), (_, .tools), (.plan, _), (_, .plan), (.question, _), (_, .question), (.proposal, _), (_, .proposal): return 12
         case (.peer(let a), .peer(let b)) where PeerKind.sender(a) != nil && PeerKind.sender(a) == PeerKind.sender(b): return 3
         case (.owner, .owner): return 3
@@ -761,16 +934,17 @@ struct ReadableView: View {
         case .owner(let t): OwnerBubble(turn: t, readable: readable, run: run)
         case .agent(let t): AgentText(turn: t, readable: readable)
         case .tools(let ts): ReadableToolGroup(turns: ts, isLast: isLast, readable: readable, clean: !readable.detailed)
+        case .thinking(let t): ReadableLiveThinkingRow(turn: t)
         case .plan(let t): ReadablePlanCard(todos: t.call?.todos ?? [])
         case .question(let t): ReadableQuestionRow(turn: t)
         case .proposal(let t): ReadableProposalRow(turn: t, readable: readable)
         case .event(let t): ReadableEventRow(turn: t)
-        case .peer(let t): ReadablePeerCard(turn: t, run: run, selfName: session?.title)
+        case .peer(let t): ReadablePeerCard(turn: t, run: run, selfName: session?.displayTitle)
         }
     }
 }
 
-/// One spinner and what it's doing: "Working: Ran the tests 0:12".
+/// One spinner and what it's doing: "Running Bash 0:12".
 private struct ReadableWorkingLine: View {
     let activity: String?
     let since: Date
@@ -778,7 +952,7 @@ private struct ReadableWorkingLine: View {
     var body: some View {
         HStack(spacing: 8) {
             SpinningRing(color: JC.accent, size: 13)
-            Text(activity.map { "Working: \($0)" } ?? "Working").font(.footnote).foregroundStyle(JC.text2).lineLimit(1)
+            Text(activity.flatMap { $0.isEmpty ? nil : $0 } ?? "Working").font(.footnote).foregroundStyle(JC.text2).lineLimit(1)
             RunningElapsed(since: since).font(.caption).foregroundStyle(JC.text2.opacity(0.8)).monospacedDigit()
         }
         .accessibilityElement(children: .combine)
@@ -807,7 +981,8 @@ private struct PendingBubble: View {
     var body: some View {
         let delivery = ChatDelivery(message.delivery)
         let mark: CGFloat = missing ? ChatStyle.failMark + ChatStyle.avatarGap : 0
-        let again: (() -> Void)? = missing ? { retry() } : nil
+        let canCheck = message.delivery == .checking && message.canRetrySameRequest && computer?.store.connected == true
+        let again: (() -> Void)? = missing ? { retry() } : (canCheck ? { checkSameRequest() } : nil)
         let id = message.id
         let dismiss: (() -> Void)? = missing || message.delivery == .checking ? { readable.dropPending(id) } : nil
         VStack(alignment: .trailing, spacing: 3) {
@@ -824,6 +999,13 @@ private struct PendingBubble: View {
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         .accessibilityElement(children: .contain)
+    }
+
+    /// Retries the same request id without duplicating if the gateway already saw it.
+    private func checkSameRequest() {
+        guard let store = computer?.store else { return }
+        let id = message.id
+        Task { await readable.retrySameRequest(id, store: store) }
     }
 
     /// Sends it again in the same bubble, unless a fresh look at the conversation shows it arrived.
@@ -902,7 +1084,7 @@ private struct OwnerBubble: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .contextMenu { Button("Copy Message", systemImage: "doc.on.doc") { UIPasteboard.general.string = text } }
+        .contextMenu { Button("Copy message", systemImage: "doc.on.doc") { UIPasteboard.general.string = text } }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(text.isEmpty ? "You sent an image" : "You said: \(text)" + (split.paths.isEmpty ? "" : ", with a picture"))
     }
@@ -974,14 +1156,14 @@ enum ReadableRowCache {
             let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
             long = lines.count > ReadableModel.collapsedLines
             let shown = long ? lines.prefix(ReadableModel.collapsedLines).joined(separator: "\n") : text
-            collapsed = ReadableMarkdown.split(shown)
+            collapsed = ReadableMarkdown.latticeSplit(shown)
             files = PreviewablePaths.find(in: text)
         }
 
         func blocks(open: Bool) -> [ReadableMarkdown.Block] {
             guard open, long else { return collapsed }
             if let full { return full }
-            let b = ReadableMarkdown.split(text)
+            let b = ReadableMarkdown.latticeSplit(text)
             full = b
             return b
         }
@@ -1097,6 +1279,12 @@ enum ReadableMarkdown {
         return out
     }
 
+    /// The blocks of a reply as `CommitLatticeMarkdown` cuts it (the same cut a streaming reply gets),
+    /// each block split by `split`.
+    nonisolated static func latticeSplit(_ markdown: String) -> [Block] {
+        CommitLatticeMarkdown.parseFull(markdown).flatMap { split($0.raw) }
+    }
+
     /// Splits fenced code from prose, and prose into paragraphs at blank lines; each keeps its line
     /// breaks and gets inline Markdown. Fences follow `ReadableMarkdownCut` (``` or ~~~, closed by the
     /// same marker), so a streaming reply parsed a tail at a time gives the same blocks as the whole.
@@ -1164,8 +1352,11 @@ struct ReadableStatusLine: View {
                 if let branch = session.worktree?.branch { item("arrow.triangle.branch", branch) }
                 if let id = m?.model ?? session.model { item("cpu", ModelName.display(id)) }
                 if let effort = m?.effort ?? session.effort { item("gauge.with.dots.needle.50percent", effort) }
-                if let p = m?.contextPercent {
+                if let p = m?.contextPercent ?? Self.contextFallback(m) {
                     item("circle.dotted", "\(Int(p.rounded()))% context").foregroundStyle(p >= 85 ? JC.amber : JC.text2)
+                }
+                if let h = m?.cacheHitPercent ?? session.cacheHitRate.map({ $0 * 100 }) {
+                    item("memorychip", "\(Int(h.rounded()))% cached")
                 }
                 if let cost = m?.costUSD, cost > 0 { item("dollarsign.circle", String(format: "$%.2f", cost)) }
                 if let added = m?.linesAdded, let removed = m?.linesRemoved, added + removed > 0 {
@@ -1175,6 +1366,11 @@ struct ReadableStatusLine: View {
             .font(.caption).foregroundStyle(JC.text2).lineLimit(1).monospacedDigit()
             .padding(.horizontal, 22)
         }
+    }
+
+    private static func contextFallback(_ m: SessionMetrics?) -> Double? {
+        guard let used = m?.contextTokens, let window = m?.contextWindow, window > 0 else { return nil }
+        return Double(used) / Double(window) * 100
     }
 
     private func item(_ icon: String, _ text: String) -> some View {

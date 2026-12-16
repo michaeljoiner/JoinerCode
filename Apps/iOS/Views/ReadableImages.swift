@@ -205,7 +205,7 @@ struct ReadableImageViewer: View {
     var body: some View {
         let shown = current ?? start
         ZStack(alignment: .top) {
-            Color.black.ignoresSafeArea()
+            QI.inset.ignoresSafeArea()
             GeometryReader { geo in
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: 0) {

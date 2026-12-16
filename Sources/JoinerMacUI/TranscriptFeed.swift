@@ -29,6 +29,10 @@ final class TranscriptFeed {
     @ObservationIgnored private var cursor: String?
     @ObservationIgnored private var fetching = false
     @ObservationIgnored private var again = false
+    /// Newest pushed page applied (`SessionLive.readerDelta`), -1 before any.
+    @ObservationIgnored private var lastDeltaSeq = -1
+    /// A pushed page has been applied on this connection: the daemon pushes, so `.turnsChanged` needs no pull.
+    @ObservationIgnored private(set) var receivesPushes = false
 
     init(_ source: Source) { self.source = source }
 
@@ -49,6 +53,33 @@ final class TranscriptFeed {
                 return
             }
         } while again
+    }
+
+    /// Applies a page the daemon pushed (`DaemonFeature.readerDeltaPush`): no request, no round trip.
+    /// Returns false when the page can't be applied to what is held (a turn it builds on is missing,
+    /// or it doesn't connect to the held turns); the caller then pulls once, which resynchronises.
+    /// `nil` means the connection has no pushes (older daemon, or just reconnected): back to pulling.
+    @discardableResult
+    func applyPushed(seq: Int?, page: ReadableTurnsPage?) -> Bool {
+        guard let seq, let page else { lastDeltaSeq = -1; receivesPushes = false; return true }
+        guard case .session = source, available == true else { return false }
+        guard seq > lastDeltaSeq else { return true }
+        guard let full = page.expanded(holding: turns) else { return false }
+        if full.available, !turns.isEmpty, !full.turns.isEmpty {
+            let known = Set(turns.map(\.id))
+            guard full.turns.contains(where: { known.contains($0.id) }) else { return false }
+        }
+        lastDeltaSeq = seq
+        receivesPushes = true
+        apply(full)
+        return true
+    }
+
+    /// One tool turn's whole output (`ReadableToolCall.outputCut`), nil when the daemon no longer has it.
+    func fullOutput(turnID: String, store: ClientStore) async -> String? {
+        guard let page = try? await store.request(command(after: ReadableCursor.output(turnID)), as: ReadableTurnsPage.self,
+                                                  timeout: .seconds(20)) else { return nil }
+        return page.turns.first { $0.id == turnID }?.call?.output
     }
 
     /// Loads the turns before the oldest one held.
@@ -84,8 +115,14 @@ final class TranscriptFeed {
         guard held.isEmpty || incoming.contains(where: { known[$0.id] != nil }) else { return incoming }
         let ids = Set(incoming.map(\.id))
         let cut = incoming.compactMap { known[$0.id] }.min() ?? held.count
-        return held[..<cut].filter { !ids.contains($0.id) } + incoming + held[cut...].filter { !ids.contains($0.id) && $0.streaming != true }
+        // A sent message's stand-in (the daemon's `ReadableLiveSteps.echoPrefix`) goes once a page no
+        // longer lists it, wherever it is held, even one a daemon sent without the streaming mark.
+        func stays(_ t: ReadableTurn) -> Bool { !ids.contains(t.id) && !t.id.hasPrefix(Self.echoPrefix) }
+        return held[..<cut].filter(stays) + incoming + held[cut...].filter { stays($0) && $0.streaming != true }
     }
+
+    nonisolated static let echoPrefix = "owner-echo-"
+
 
     private func command(after: String?) -> Command {
         switch source {

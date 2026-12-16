@@ -130,7 +130,7 @@ struct BuildHostEditorSheet: View {
                 }
             case .failed(let message):
                 JCNotice(icon: "key", tint: JC.amber, title: Text("No key yet"), detail: message) {
-                    Button("Try Again") { Task { await editor.loadKey() } }.buttonStyle(RectButtonStyle(kind: .outline, height: 26))
+                    Button("Try again") { Task { await editor.loadKey() } }.buttonStyle(RectButtonStyle(kind: .outline, height: 26))
                 }
             case .ready:
                 if editor.os == .windows {

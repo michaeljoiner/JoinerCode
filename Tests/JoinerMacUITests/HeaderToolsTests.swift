@@ -4,31 +4,34 @@ import Testing
 import JoinerProtocol
 @testable import JoinerMacUI
 
-/// The header's tools: which sit in the header and which in More, that each has its own shortcut, and
-/// what opening one does. Plus the footer's artifacts toggle, the title's state word and the overlay
-/// scroll bar setting.
+/// The project's tools, which left the header (5.3.3) for the agent "..." menu's Panels submenu, the
+/// View menu and the palette: every one is still reachable, each has its own shortcut, and opening one
+/// does what the header button did. Plus the header's state chip and the overlay scroll bar setting.
 @MainActor
 @Suite struct HeaderToolsTests {
     typealias F = OverviewFixtures
 
-    @Test func panelsStayInTheHeaderTheRestGoToMore() {
-        #expect(HeaderTool.shown(compact: false) == [.board, .devices, .browser, .images])
-        #expect(HeaderTool.overflow(compact: false, showsStore: true, canSplit: true) == [.instructions, .history, .store, .sideBySide])
-        // A web project has no store listing; one agent can't go side by side.
-        #expect(HeaderTool.overflow(compact: false, showsStore: false, canSplit: false) == [.instructions, .history])
+    /// Panels lists every tool; Store listing only for app projects, Side by side only with two agents.
+    @Test func panelsListEveryTool() {
+        #expect(HeaderTool.panels(showsStore: true, canSplit: true) == HeaderTool.allCases)
+        #expect(HeaderTool.panels(showsStore: false, canSplit: false)
+                == [.board, .devices, .browser, .images, .instructions, .history])
     }
 
-    @Test func compactPutsEverythingInMore() {
-        #expect(HeaderTool.shown(compact: true).isEmpty)
-        #expect(HeaderTool.overflow(compact: true, showsStore: true, canSplit: true) == HeaderTool.allCases)
+    /// The header holds no tools any more, and every tool is still in the agent menu (Panels) of every
+    /// kind of session, so nothing became unreachable.
+    @Test func noToolsInTheHeaderAllInTheMenu() {
+        let kinds: [AgentMenuItem.Facts] = [
+            .init(chat: true), .init(chat: false, harnessHasDriver: true), .init(), .init(ended: true), .init(coordinator: true),
+        ]
+        for f in kinds { #expect(AgentMenuItem.items(f).contains(.panels)) }
+        #expect(Set(HeaderTool.panels(showsStore: true, canSplit: true)) == Set(HeaderTool.allCases))
     }
 
-    /// Every tool is reachable: shown, or in More, in both layouts.
-    @Test func everyToolIsReachable() {
-        for compact in [false, true] {
-            let reach = Set(HeaderTool.shown(compact: compact) + HeaderTool.overflow(compact: compact, showsStore: true, canSplit: true))
-            #expect(reach == Set(HeaderTool.allCases))
-        }
+    @Test func titlesAreSentenceCase() {
+        #expect(HeaderTool.history.title == "Past conversations")
+        #expect(HeaderTool.store.title == "Store listing")
+        #expect(HeaderTool.sideBySide.title == "Side by side")
     }
 
     /// Each tool has its own shortcut, none taken by another menu item in the app.
@@ -75,9 +78,33 @@ import JoinerProtocol
         #expect(model.isAvailable(.store, in: p))
     }
 
-    @Test func headerStateWord() {
-        #expect(HeaderStateLabel.text(F.session("x", F.bible, "x", .done)) == "Done")
-        #expect(HeaderStateLabel.text(F.session("x", F.bible, "x", .needsInput)) == "Needs you")
+    /// The state chip speaks only when there is something to say.
+    @Test func headerStateChip() {
+        func text(_ state: SessionState, failed: Bool = false) -> String? {
+            HeaderStateLabel.text(F.session("x", F.bible, "x", state), failed: failed)
+        }
+        #expect(text(.needsInput) == "Needs you")
+        #expect(text(.error) == "Failed")
+        #expect(text(.exited, failed: true) == "Failed")
+        #expect(text(.rateLimited) == "Rate limited")
+        #expect(text(.waitingForResources) == "Waiting for memory")
+        for quiet: SessionState in [.working, .starting, .done, .ready, .exited, .parked] { #expect(text(quiet) == nil) }
+        #expect(HeaderStateLabel.tone(F.session("x", F.bible, "x", .needsInput)) == .attention)
+        #expect(HeaderStateLabel.tone(F.session("x", F.bible, "x", .exited), failed: true) == .error)
+        #expect(HeaderStateLabel.tone(F.session("x", F.bible, "x", .rateLimited)) == .muted)
+    }
+
+    /// "Reader | Changes" for chat, "Terminal | Changes" otherwise; none for a coordinator.
+    @Test func viewSwitch() {
+        var chat = F.session("c", F.bible, "c", .working)
+        chat.chatMode = true
+        let term = F.session("t", F.bible, "t", .working)
+        let coord = F.session("k", F.bible, "k", .working, coordinator: true)
+        #expect(SessionStrip.primaryTitle(chat) == "Reader")
+        #expect(SessionStrip.primaryTitle(term) == "Terminal")
+        #expect(SessionStrip.showsSwitch(chat, enabled: true))
+        #expect(!SessionStrip.showsSwitch(coord, enabled: true))
+        #expect(!SessionStrip.showsSwitch(term, enabled: false))
     }
 
     @Test func overlayScrollersLeaveALaunchArgumentAlone() {

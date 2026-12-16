@@ -42,8 +42,8 @@ class AgentFilesTest {
     }
 
     @Test fun terminalDeliveryWords() {
-        assertEquals("Sent", TerminalDelivery.words(Delivery.DELIVERED))
-        assertEquals("Sent", TerminalDelivery.words(Delivery.SENT))
+        assertEquals("Delivered", TerminalDelivery.words(Delivery.DELIVERED))
+        assertEquals("Sent to computer", TerminalDelivery.words(Delivery.SENT))
         assertEquals("Waits until the agent is idle", TerminalDelivery.words(Delivery.QUEUED))
         assertEquals("Not delivered", TerminalDelivery.words(Delivery.NOT_DELIVERED))
     }

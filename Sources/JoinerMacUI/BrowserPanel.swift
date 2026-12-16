@@ -88,7 +88,7 @@ struct WebViewBrowserPane: View {
         let width = browser.effectiveWidth
         let narrow = width != nil
         return ZStack(alignment: .top) {
-            RoundedRectangle(cornerRadius: JC.Radius.card, style: .continuous).fill(Color(hex: "#1b1c22"))
+            RoundedRectangle(cornerRadius: JC.Radius.card, style: .continuous).fill(QI.inset)
             WebViewHost(controller: browser)
                 .frame(maxWidth: width ?? .infinity)
                 .clipShape(RoundedRectangle(cornerRadius: narrow ? 22 : 14, style: .continuous))
@@ -98,7 +98,7 @@ struct WebViewBrowserPane: View {
                 .background {
                     if narrow {
                         RoundedRectangle(cornerRadius: JC.Radius.overlay, style: .continuous).fill(Color.white)
-                            .shadow(color: .black.opacity(0.4), radius: 20, y: 20)
+                            .shadow(color: QI.scrim.opacity(0.4), radius: 20, y: 20)
                     }
                 }
                 .padding(.vertical, narrow ? 18 : 0)
@@ -144,7 +144,7 @@ struct WebViewBrowserPane: View {
             .frame(height: 54)
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: JC.Radius.card, style: .continuous).fill(Color.black.opacity(0.35)))
+        .background(RoundedRectangle(cornerRadius: JC.Radius.card, style: .continuous).fill(QI.inset))
     }
 
     private func stripTab(_ title: String, _ s: Strip) -> some View {
@@ -348,7 +348,7 @@ private struct ScreencastPage: View {
         let mobile = stream.device != .desktop
         let shape = RoundedRectangle(cornerRadius: mobile ? 26 : 12, style: .continuous)
         return ZStack {
-            RadialGradient(colors: [Color.white.opacity(0.04), .clear], center: .init(x: 0.5, y: 0.3), startRadius: 0, endRadius: 360)
+            RadialGradient(colors: [QI.text.opacity(0.04), .clear], center: .init(x: 0.5, y: 0.3), startRadius: 0, endRadius: 360)
             if let frame = stream.frame {
                 // Sized to the frame's shape, so the shadow can sit on a static shape behind the live
                 // layer instead of being recomputed from every frame.
@@ -356,7 +356,7 @@ private struct ScreencastPage: View {
                     .aspectRatio(CGSize(width: frame.width, height: frame.height), contentMode: .fit)
                     .clipShape(shape)
                     .overlay(shape.strokeBorder(JC.blue.opacity(stream.takeOver ? 0.7 : 0), lineWidth: 2))
-                    .background(shape.fill(Color.black).shadow(color: .black.opacity(mobile ? 0.5 : 0.25), radius: mobile ? 25 : 12, y: mobile ? 20 : 6))
+                    .background(shape.fill(Color.black).shadow(color: QI.scrim.opacity(mobile ? 0.5 : 0.25), radius: mobile ? 25 : 12, y: mobile ? 20 : 6))
                     .padding(22)
                     .accessibilityLabel("Agent browser page")
             } else {

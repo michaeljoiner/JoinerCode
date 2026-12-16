@@ -203,7 +203,7 @@ extension Daemon {
             let sameQuestion = st.card == a.id && st.prompt?.signature == p.signature
             let next = promptCard(p, sessionID: sid, id: a.id, version: sameQuestion ? a.version : a.version + 1, createdAt: a.createdAt)
             st.card = a.id; st.prompt = p
-            if next.title != a.title || next.detail != a.detail || next.options != a.options || next.acceptsText != a.acceptsText {
+            if !sameQuestion || next.title != a.title || next.detail != a.detail || next.options != a.options || next.acceptsText != a.acceptsText {
                 raise(next)
             }
             return
@@ -300,7 +300,7 @@ extension Daemon {
         // A hook card answered before the first read still has the hook's own options and keys.
         if !seen, let optionID, !optionID.hasPrefix("s") { return nil }
         // Otherwise the menu on screen is the one it means.
-        if !seen, (p.kind == .permission) == (a.kind == .permission) {
+        if !seen, !config.terminalFirst, (p.kind == .permission) == (a.kind == .permission) {
             st.card = a.id; st.prompt = p
         }
         // The card was raised for this prompt (by sync, or a hook card sync took over).
@@ -334,13 +334,17 @@ extension Daemon {
             if var s = sessions[a.sessionID], s.state == .needsInput { s.state = .working; commit(s) }
         }
         // After the bookkeeping, so this answer's own changes don't stop its later keys.
-        typePromptKeys(keys, into: l)
+        // An arrow and Return can straddle a redraw without a hook or card change.
+        // Re-read the menu for delayed selections. Free text intentionally enters
+        // another screen, so it continues to use the existing key epoch.
+        typePromptKeys(keys, into: l, expectedMenu: picked.map { (p.signature, $0) })
         if done { verifyScreenAnswerSoon(a.sessionID, keys: keys.count) }
         return ""
     }
 
-    func typePromptKeys(_ keys: [String], into l: LiveSession) {
-        typeKeys(keys.enumerated().map { (Data($0.element.utf8), 0.25 * Double($0.offset)) }, into: l)
+    func typePromptKeys(_ keys: [String], into l: LiveSession, expectedMenu: (String, Int)? = nil, trustSelection: Bool? = nil) {
+        typeKeys(keys.enumerated().map { (Data($0.element.utf8), 0.25 * Double($0.offset)) },
+                 into: l, expectedMenu: expectedMenu, trustSelection: trustSelection)
     }
 
     // MARK: Checking that an answer landed
@@ -376,7 +380,7 @@ extension Daemon {
             pend.typedAt = Date()
             st.pending = pend
             promptSync[sid] = st
-            typePromptKeys(again, into: l)
+            typePromptKeys(again, into: l, expectedMenu: pend.option.map { (p.signature, $0) })
             verifyScreenAnswerSoon(sid, keys: again.count)
             return
         }

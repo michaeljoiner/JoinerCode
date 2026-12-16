@@ -95,6 +95,12 @@ import JoinerProtocol
         #expect(ModelOptions.parseModelList(agy) == [ModelChoice(id: "gemini-3.8-flash-high", label: "Gemini 3.8 Flash (High)"),
                                                     ModelChoice(id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6 (Thinking)")])
         #expect(ModelOptions.parseModelList("opencode/big-pickle\nopencode/big-pickle\n").map(\.id) == ["opencode/big-pickle"])
+        // Codex's `debug models` catalog: listed models only.
+        let codex = #"{"models":[{"slug":"gpt-6.3-astra","display_name":"GPT-6.3-Astra","visibility":"list"},"# +
+            #"{"slug":"gpt-reserve","display_name":"GPT-Reserve","visibility":"hide"},{"slug":"gpt-6-luna","display_name":"GPT-6-Luna"}]}"#
+        #expect(ModelOptions.parseModelList(codex) == [ModelChoice(id: "gpt-6.3-astra", label: "GPT-6.3-Astra"),
+                                                      ModelChoice(id: "gpt-6-luna", label: "GPT-6-Luna")])
+        #expect(BuiltinManifests.codex.modelOptions?.modelsCommand == ["debug", "models"])
     }
 
     @Test func infosListModelsAndEffort() {

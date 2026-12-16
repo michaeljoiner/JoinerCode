@@ -310,14 +310,20 @@ extension Daemon {
     private func startTranscriptSession(_ c: Connection, _ rid: String, project: Project, summary: TranscriptSummary, title: String,
                                         cwd: String, resumeID: String, fork: Bool, verdict: AdmissionVerdict) {
         let req = NewSessionRequest(projectID: project.id, harnessID: summary.harnessID, accountID: summary.accountID,
-                                    title: String(title.prefix(80)), initialPrompt: nil)
+                                    title: String(title.prefix(80)), initialPrompt: nil,
+                                    chatMode: ChatModePolicy.modeForTranscript(harness: summary.harnessID))
         // Runs where the conversation ran, so it skips worktree preparation.
         status.pendingLaunchOptions = LaunchOptions(resumeSessionID: resumeID, forkSession: fork, cwd: cwd)
         finishNewSession(req, project, verdict, prepared: NewSessionPrep()) { result in
             self.queue.async {
                 switch result {
                 case .success(let id):
-                    if !fork { self.noteConversationID(resumeID, for: id) }   // a fork gets its own id from the harness
+                    // A fork gets its own id from the harness. An ACP chat session's id is kept for resuming only:
+                    // `noteConversationID` would point the file-based reader at a session `DriverTurnSource` feeds.
+                    if !fork {
+                        if self.chat.sessions[id]?.kind == .acp { self.noteDriverSessionID(resumeID, for: id) }
+                        else { self.noteConversationID(resumeID, for: id) }
+                    }
                     self.reply(c, rid, true, payload: #"{"sessionID":"\#(id)"}"#)
                 case .failure(let e): self.reply(c, rid, false, e.message)
                 }

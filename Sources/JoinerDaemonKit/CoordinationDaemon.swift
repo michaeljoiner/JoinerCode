@@ -72,11 +72,27 @@ extension Daemon {
         sessions.values.filter { $0.projectID == project && !$0.isCoordinator && isLive($0) }
     }
 
+    /// The live workers that hold one of the coordinator's slots. An agent the owner started
+    /// themselves only holds one while it is busy: once it sits idle it is theirs, and the coordinator
+    /// can neither stop it nor reuse it.
+    func workerSlots(in project: ProjectID) -> [Session] {
+        liveWorkers(in: project).filter { $0.role == .worker || workerIsBusy($0) }
+    }
+
     /// A session with a running process that nobody asked to stop. Exited records, records without a
     /// process and agents mid-stop don't count toward the worker limit and can't be named by agent_stop.
     func isLive(_ s: Session) -> Bool {
-        guard s.state != .exited, let l = live[s.id] else { return false }
+        guard s.state != .exited else { return false }
+        // A chat session has no PTY: its driver is the process.
+        if chat.sessions[s.id] != nil { return chatDrivers.isActive(s.id) }
+        guard let l = live[s.id] else { return false }
         return !l.exited && !l.stopRequested
+    }
+
+    /// Stops an agent the coordination tools named (agent_stop, a replacement), terminal or chat.
+    func stopAgent(_ id: SessionID) {
+        if let l = live[id], !l.exited { l.stopRequested = true; terminate(l) }
+        chatStop(id)
     }
 
     /// What agent_stop and message_send accept for this agent: its title when that resolves to it, else its id.
@@ -509,7 +525,9 @@ extension Daemon {
         guard var p = coord.store.proposals[id], p.state == .open else { reply(c, rid, false, "proposal is not open"); return }
         guard approve else {
             p.state = .dismissed
-            markResolved(p); reply(c, rid, true); return
+            markResolved(p); reply(c, rid, true)
+            tellProposer(p, approved: false, problems: [])
+            return
         }
         // An instruction edit under commands, agents or skills writes a file that can run commands:
         // only the Mac may approve it, so a phone can't get by proposal what it can't write directly.
@@ -542,7 +560,9 @@ extension Daemon {
         let progress = coord.store.approvals[p.id] ?? ApprovalProgress()
         guard !problems.isEmpty else {
             coord.store.approvals[p.id] = nil
-            markResolved(p); reply(c, rid, true); return
+            markResolved(p); reply(c, rid, true)
+            tellProposer(p, approved: true, problems: [])
+            return
         }
         if progress.isEmpty {
             // Nothing happened: back to open, so the user can retry or dismiss it.
@@ -559,6 +579,15 @@ extension Daemon {
                                 title: "Approved \"\(p.title)\", but part of it failed",
                                 body: problems.map { "- " + $0 }.joined(separator: "\n")))
         reply(c, rid, true, "Approved, but part of it failed: " + problems.joined(separator: " "))
+        tellProposer(p, approved: true, problems: problems)
+    }
+
+    /// The Coordinator that made a proposal hears what the user decided, with its next digest. Without
+    /// this it only had "the user has to approve it" and asked again about agents already running.
+    func tellProposer(_ p: Proposal, approved: Bool, problems: [String]) {
+        guard let sid = p.sessionID, sessions[sid]?.isCoordinator == true, p.kind != .notice else { return }
+        enqueueDigest(p.projectID, DigestEvent(key: "proposal:" + p.id, title: p.title,
+                                               kind: .proposalResolved(approved: approved, problems: problems)))
     }
 
     func markResolved(_ p: Proposal) {
@@ -640,7 +669,7 @@ extension Daemon {
         guard let list = coord.store.replacements[p.id] else { return }
         let r = list.first { $0.title.lowercased() == title.lowercased() } ?? (onlySpawn && list.count == 1 ? list.first : nil)
         guard let r else { return }
-        if let l = live[r.oldSession], !l.exited { l.stopRequested = true; terminate(l) }
+        stopAgent(r.oldSession)
         if !r.tasks.isEmpty { coord.extras.handoverTasks[Self.leaseKey(p.projectID, title)] = r.tasks }
     }
 
@@ -775,7 +804,7 @@ extension Daemon {
         if let problem = validateAccount(req) { return problem }
         // Spawns still starting (admission, worktree) hold a slot too, so parallel spawns can't overshoot.
         if req.spawnedBy != nil, req.role != .coordinator,
-           liveWorkers(in: req.projectID).count + (coord.extras.starting[req.projectID]?.count ?? 0) >= Self.maxLiveWorkers {
+           workerSlots(in: req.projectID).count + (coord.extras.starting[req.projectID]?.count ?? 0) >= Self.maxLiveWorkers {
             return "This project already has \(Self.maxLiveWorkers) live workers. Wait for one to finish."
         }
         return nil
@@ -846,6 +875,8 @@ extension Daemon {
                     prompt += "\n\n" + CoordinationPrompts.scoutHandoff(scoutAgent: hasScoutAgent(harness: r.harnessID, project: project),
                                                                          taskNumber: task?.number)
                 }
+                // No `chatMode`: `finishNewSession` applies ChatModePolicy, so workers start in chat on the
+                // harnesses that default to it and in a terminal on the rest.
                 let req = NewSessionRequest(projectID: projectID, harnessID: r.harnessID, accountID: r.accountID.flatMap { accounts[$0]?.id },
                                             title: r.title, initialPrompt: prompt,
                                             useWorktree: r.useWorktree, role: .worker, taskID: r.taskID, spawnedBy: spawnedBy,
@@ -869,6 +900,15 @@ extension Daemon {
     // MARK: Accounts for agents
 
     /// An account named by id or label ("Seat 3", any case), or "auto": the one with the most room left.
+    /// The harness an account named in agent_spawn belongs to, when the name or id picks accounts of one
+    /// harness only. Coordinators often name "Seat 2" and leave the harness out, and the spawn failed.
+    func harnessOfAccount(_ ref: String) -> HarnessID? {
+        guard !ref.isEmpty, ref.lowercased() != "auto" else { return nil }
+        let hits = Set(accounts.values.filter { $0.id == ref || $0.label.lowercased() == ref.lowercased() }
+            .map { HarnessRetirement.current($0.harnessID) })
+        return hits.count == 1 ? hits.first : nil
+    }
+
     func resolveAccount(_ ref: String, harness: HarnessID) -> Result<AccountID, StartFailure> {
         let h = HarnessRetirement.current(harness)
         let mine = accounts.values.filter { HarnessRetirement.current($0.harnessID) == h }
@@ -1107,6 +1147,8 @@ extension Daemon {
     /// shows `.done`, yet it gets a message when the slot is its own.
     func workerIsBusy(_ s: Session) -> Bool {
         if [.working, .starting, .waitingForResources].contains(s.state) { return true }
+        // A turn can end while a subagent it started keeps going (a scout mapping the task): still busy.
+        if hasRunningSubagents(s.id) { return true }
         if system?.heavyJobs.contains(where: { $0.sessionID == s.id }) == true { return true }
         let prefix = s.projectID + "|"
         return coord.extras.leases.contains { $0.key.hasPrefix(prefix) && $0.value.queue.contains { $0.session == s.id } }
@@ -1341,10 +1383,25 @@ extension Daemon {
                 let done = all.count - tasks.count
                 if done > 0 { footer = "\n(\(done) done not shown; task_list status \"done\" or \"all\" lists them.)" }
             }
+            // A long board (status all on a busy project) overflowed the agent's tool output limit. The newest
+            // tasks are the ones that matter; older ones are named, not listed.
+            let cap = max(1, (a["limit"] as? Int) ?? (a["limit"] as? Double).map { Int($0) } ?? 100)
+            if tasks.count > cap {
+                let older = tasks.count - cap
+                tasks = Array(tasks.sorted { $0.number < $1.number }.suffix(cap))
+                footer += "\n(\(older) older tasks not shown; pass limit for more, or task_get for one.)"
+            }
             let text = (tasks.isEmpty ? "No open tasks on the board." : tasks.map(taskLine).joined(separator: "\n")) + footer
             send(c, .toolResult(requestID: rid, ok: true, contentJSON: Self.structuredTextContent(text, tasksStructured(tasks))))
         case "task_get":
-            guard let t = coord.store.resolveTask(str("id") ?? "", in: pid) else { fail(.notFound(str("id") ?? "")); break }
+            // No id: the caller's one task in progress, as task_complete does.
+            let mine = coord.store.tasks.values.filter { $0.projectID == pid && $0.assignee == sid && $0.status == .inProgress }
+            let ref = str("id") ?? (mine.count == 1 ? mine.first?.id : nil) ?? ""
+            guard let t = coord.store.resolveTask(ref, in: pid) else {
+                if str("id") == nil { toolResult(c, rid, ok: false, "Pass id: you have \(mine.count) tasks in progress.") }
+                else { fail(.notFound(ref)) }
+                break
+            }
             var lines = [taskLine(t)]
             if !t.body.isEmpty { lines.append("Body: " + t.body) }
             if let n = t.note { lines.append("Note: " + n) }
@@ -1383,7 +1440,10 @@ extension Daemon {
             taskResult(r, verb: "Updated")
             if case .success(let t) = r, t.status == .review || t.status == .done { digestUnblocked(pid) }
         case "task_complete":
-            let r = coord.store.completeTask(str("id") ?? "", project: pid, by: sid, summary: str("summary") ?? "", now: now,
+            // No id: the caller's one open task. Agents whose schema wasn't loaded left it out, and failed.
+            let mine = coord.store.tasks.values.filter { $0.projectID == pid && $0.assignee == sid && $0.status == .inProgress }
+            let id = str("id") ?? (mine.count == 1 ? mine.first?.id : nil) ?? ""
+            let r = coord.store.completeTask(id, project: pid, by: sid, summary: str("summary") ?? "", now: now,
                                              manager: s.isCoordinator, peerTitle: s.title, isLive: alive)
             if case .success(let t) = r, t.assignee != sid, !s.isCoordinator {
                 taskResult(r, verb: "Added your summary as a note (the task is assigned to another agent, who or the coordinator sets its status)")
@@ -1453,7 +1513,7 @@ extension Daemon {
                     missing.append(ref)
                 }
             }
-            var refused: [String] = [], paused: [String] = [], limited: [String] = [], digested: [String] = []
+            var refused: [String] = [], paused: [String] = [], limited: [String] = [], digested: [String] = [], waiting: [String] = []
             targets = targets.filter { peer in
                 // Back and forth between two agents: pause the pair and tell the sender.
                 if let wait = exchangePause(sid, peer.id, now: now) {
@@ -1479,15 +1539,24 @@ extension Daemon {
                     limited.append(peer.title + (until.map { " (until about \($0.formatted(date: .omitted, time: .shortened)))" } ?? ""))
                     return false
                 }
+                // Without hooks a queued message waits for the agent's prompt, not its next tool call:
+                // "Sent" there told a coordinator an OpenCode agent had a message it never saw.
+                if outcome == .queued, harnessInfos.first(where: { $0.id == peer.harnessID })?.statusStrategy != .hooks {
+                    waiting.append(peer.title)
+                    return false
+                }
                 return true
             }
-            if !targets.isEmpty || !held.isEmpty || !limited.isEmpty || !digested.isEmpty {
+            if !targets.isEmpty || !held.isEmpty || !limited.isEmpty || !digested.isEmpty || !waiting.isEmpty {
                 var log = coord.extras.sentLog[sid] ?? []
-                log.append((to: (targets.map(\.title) + digested + held + limited).joined(separator: ", "), text: text))
+                log.append((to: (targets.map(\.title) + digested + held + limited + waiting).joined(separator: ", "), text: text))
                 coord.extras.sentLog[sid] = Array(log.suffix(5))
             }
             var parts: [String] = []
             if !targets.isEmpty { parts.append("Sent to " + targets.map(\.title).joined(separator: ", ") + ".") }
+            if !waiting.isEmpty {
+                parts.append("Waiting for " + waiting.joined(separator: ", ") + ": busy now, it gets the message when it is back at its prompt.")
+            }
             if !digested.isEmpty {
                 parts.append("Queued for " + digested.joined(separator: ", ") + " with its next digest: plain status doesn't wake it. "
                              + "A question, a blocker, a failure or a finished task goes at once.")
@@ -1506,7 +1575,8 @@ extension Daemon {
                              + " Decide on your own, write it on the board with task_update, or ask the user, instead of another round.")
             }
             if fullLength > 4000 { parts.append("The message was cut to 4000 of its \(fullLength) characters.") }
-            toolResult(c, rid, ok: !targets.isEmpty || !held.isEmpty || !limited.isEmpty || !digested.isEmpty, parts.joined(separator: " "))
+            toolResult(c, rid, ok: !targets.isEmpty || !held.isEmpty || !limited.isEmpty || !digested.isEmpty || !waiting.isEmpty,
+                       parts.joined(separator: " "))
         case "inbox_read":
             let msgs = coord.inbox.removeValue(forKey: sid) ?? []
             let text = msgs.map { "From \($0.from): \($0.text)" }.joined(separator: "\n\n")
@@ -1548,7 +1618,7 @@ extension Daemon {
             // Say what it leaves behind: its open tasks go back to pending and its leases pass on.
             let open = coord.store.openTasks(of: target.id).map { "#\($0.number)" }
             let leases = leasesHeld(by: target.id, project: pid)
-            if let l = live[target.id], !l.exited { l.stopRequested = true; terminate(l) }
+            stopAgent(target.id)
             var note = "Stopping \(target.title)."
             if !open.isEmpty { note += " Its task \(open.joined(separator: ", ")) goes back to pending." }
             if !leases.isEmpty { note += " Its lease on \(leases.joined(separator: ", ")) passes to whoever waits for it." }
@@ -1579,11 +1649,24 @@ extension Daemon {
             guard let s = (v as? String)?.trimmingCharacters(in: .whitespaces), !s.isEmpty else { return nil }
             return s
         }
-        let m = text(model), e = text(effort)?.lowercased()
-        if let m, !SpawnRequest.isValidModel(m) {
-            return .failure(StartFailure(message: "model must be a short alias or id such as fable, opus, sonnet or haiku."))
-        }
+        var m = text(model)
+        let e = text(effort)?.lowercased()
         let info = harnessInfos.first { $0.id == HarnessRetirement.current(harness) }
+        // A loose name for a listed model becomes its id, so "Astra 6.3" reaches Codex as gpt-6.3-astra.
+        if let name = m, let listed = info?.models, !listed.contains(where: { $0.id == name }),
+           let hit = ModelChoice.resolve(name, in: listed) { m = hit.id }
+        if let m, !SpawnRequest.isValidModel(m) {
+            // Name the harness's own models: Antigravity was told to pick from Claude's aliases.
+            let ids = (info?.models ?? []).map(\.id)
+            let name = info?.displayName ?? harness
+            if !ids.isEmpty {
+                return .failure(StartFailure(message: "\"\(m)\" isn't one of \(name)'s models. Use one of: "
+                    + ids.prefix(12).joined(separator: ", ") + (ids.count > 12 ? ", …" : "") + "."))
+            }
+            return .failure(StartFailure(message: HarnessRetirement.current(harness) == "claude"
+                ? "model must be a short alias or id such as fable, opus, sonnet or haiku."
+                : "model must be a short model id (letters, digits and . _ - : /)."))
+        }
         if m != nil, info != nil, info?.models?.isEmpty ?? true {
             return .failure(StartFailure(message: "\(harness) does not take a model choice from JoinerCode."))
         }
@@ -1606,9 +1689,14 @@ extension Daemon {
             case .failure(let e): toolResult(c, rid, ok: false, "Nothing to replace. " + e.message); return
             }
         }
-        guard let harness = (a["harness"] as? String) ?? replaced?.harnessID,
-              let title = (a["title"] as? String) ?? replaced?.title, var prompt = a["prompt"] as? String else {
-            toolResult(c, rid, ok: false, "harness, title and prompt are required (harness and title default to the replaced agent's)"); return
+        let accountRef = (a["account"] as? String)?.trimmingCharacters(in: .whitespaces)
+        // Harness: given, else the replaced agent's, else the named account's, else the caller's own.
+        // Coordinators leave it out often (an account such as "Seat 2" or "auto", or nothing), and failing
+        // each of those spawns cost a turn.
+        let harness = (a["harness"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? replaced?.harnessID
+            ?? accountRef.flatMap(harnessOfAccount) ?? s.harnessID
+        guard let title = (a["title"] as? String) ?? replaced?.title, var prompt = a["prompt"] as? String else {
+            toolResult(c, rid, ok: false, "title and prompt are required (the title defaults to the replaced agent's)"); return
         }
         var taskID = (a["task_id"] as? String).flatMap { coord.store.resolveTask($0, in: s.projectID)?.id }
         var handover: [TaskID] = []
@@ -1647,12 +1735,12 @@ extension Daemon {
                                    useWorktree: (a["worktree"] as? Bool) ?? true, accountID: accountID,
                                    model: choice.model, effort: choice.effort, scout: scout)
         // The agent being replaced stops when the spawn starts, so it doesn't count against the limit.
-        let workers = liveWorkers(in: s.projectID).filter { $0.id != replaced?.id }
+        let workers = workerSlots(in: s.projectID).filter { $0.id != replaced?.id }
         let starting = coord.extras.starting[s.projectID]?.count ?? 0
         guard workers.count + starting < Self.maxLiveWorkers else {
             // Say which ones sit idle, so the coordinator can reuse or stop one instead of waiting.
             // Names are what agent_stop accepts. Nothing was stopped: the check comes before the stop.
-            let idle = workers.filter { $0.state == .done || $0.state == .ready }.map { peerName($0) }.sorted()
+            let idle = workers.filter { ($0.state == .done || $0.state == .ready) && !workerIsBusy($0) }.map { peerName($0) }.sorted()
             let hint = idle.isEmpty ? "Wait for one to finish."
                 : "Idle now: \(idle.joined(separator: ", ")). Give one of them the work with message_send, or stop one with agent_stop first."
             toolResult(c, rid, ok: false, "This project already has \(workers.count) live workers (limit \(Self.maxLiveWorkers)). " + hint); return
@@ -1662,7 +1750,7 @@ extension Daemon {
             // Approved already: stop the old agent in the same step, so its tasks, leases and name are
             // free for the new one.
             if let r = replacement {
-                if let l = live[r.oldSession], !l.exited { l.stopRequested = true; terminate(l) }
+                stopAgent(r.oldSession)
                 if !r.tasks.isEmpty { coord.extras.handoverTasks[Self.leaseKey(s.projectID, unique)] = r.tasks }
             }
             Task { [self] in
@@ -1682,7 +1770,8 @@ extension Daemon {
         let p = Proposal(projectID: s.projectID, sessionID: s.id, kind: .idea, title: "Start \(title)", body: prompt, spawn: [request])
         if let r = replacement { coord.store.replacements[p.id] = [r] }
         upsertProposal(p)
-        toolResult(c, rid, ok: true, "Proposed starting \"\(title)\". The user has to approve it before the agent starts"
+        toolResult(c, rid, ok: true, "Proposed starting \"\(title)\". The user has to approve it before the agent starts "
+                   + "(your digest says when they approve or dismiss it; peers_list shows it once it runs)"
                    + (replaced.map { "; \($0.title) keeps running until then." } ?? ".")
                    + (projects[s.projectID]?.autoApproveAgents == true
                       ? " This project starts agents without asking only up to \(autoStartLimit(s.projectID)) live workers." : ""))

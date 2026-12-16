@@ -14,11 +14,11 @@ public struct TerminalStyleChoice: Codable, Hashable, Sendable {
         self.preset = preset; self.fontFamily = fontFamily; self.fontSize = fontSize
     }
 
-    /// An unknown preset (saved by a newer build) falls back to the default instead of failing.
+    /// There is one style now: a saved Classic or Glass (or anything unknown) loads as the default,
+    /// keeping the person's font and size.
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        let raw = try c.decodeIfPresent(String.self, forKey: .preset) ?? ""
-        preset = TerminalStyle.Preset(rawValue: raw) ?? TerminalStyle.defaultPreset
+        preset = TerminalStyle.defaultPreset
         fontFamily = try c.decodeIfPresent(String.self, forKey: .fontFamily)
         fontSize = try c.decodeIfPresent(Float.self, forKey: .fontSize).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
     }

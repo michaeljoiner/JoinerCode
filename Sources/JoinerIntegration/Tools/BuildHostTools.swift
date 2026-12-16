@@ -21,7 +21,7 @@ public enum BuildHosts {
 
     /// Heavy-job kinds a build Mac can take: Swift and Xcode builds and tests, and generic build tools.
     /// Archives, Gradle, encodes and local models stay here.
-    static func remoteKind(_ kind: HeavyJobKind) -> Bool { [.swiftBuild, .xcodebuild, .other].contains(kind) }
+    static func remoteKind(_ kind: HeavyJobKind) -> Bool { [.swiftBuild, .xcodebuild, .gradle, .other].contains(kind) }
 
     /// Cheap check before anything waits on a probe: a service, an enabled host, a kind that can go.
     static func mayOffer(_ kind: HeavyJobKind, service: BuildHostService? = BuildHosts.service) -> Bool {

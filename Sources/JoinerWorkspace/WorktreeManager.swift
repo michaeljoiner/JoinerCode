@@ -38,16 +38,17 @@ public struct WorktreeManager: Sendable {
         return RepoInfo(top: lines[1], commonDir: lines[2], head: lines[3])
     }
 
-    public func create(rootPath: String, sessionID: String, title: String) async throws -> WorktreeInfo? {
+    /// `startPoint` is a commit the new branch starts at (a turn checkpoint, for a fork). Nil: the base.
+    public func create(rootPath: String, sessionID: String, title: String, startPoint: String? = nil) async throws -> WorktreeInfo? {
         guard let repo = await repoInfo(rootPath) else { return nil }
         // One create at a time per repository: git's own locks (config, refs) and the free-name check
         // would race when the coordinator starts several agents at once.
         return try await RepoLocks.shared.withLock(repo.commonDir) {
-            try await createLocked(repo: repo, sessionID: sessionID, title: title)
+            try await createLocked(repo: repo, sessionID: sessionID, title: title, startPoint: startPoint)
         }
     }
 
-    private func createLocked(repo: RepoInfo, sessionID: String, title: String) async throws -> WorktreeInfo? {
+    private func createLocked(repo: RepoInfo, sessionID: String, title: String, startPoint: String?) async throws -> WorktreeInfo? {
         let top = repo.top
         addExclude(commonDir: repo.commonDir)
         let base = await resolveBase(top: top, headSHA: repo.head)
@@ -70,10 +71,11 @@ public struct WorktreeManager: Sendable {
             let path = wtRoot + "/" + slug
             let branch = prefix + slug
             if !fm.fileExists(atPath: path), !takenBranches.contains("refs/heads/" + branch) {
-                let r = try await git.run(["worktree", "add", "-b", branch, path, base], cwd: top)
+                let r = try await git.run(["worktree", "add", "-b", branch, path, startPoint ?? base], cwd: top)
                 if r.ok {
                     _ = try? await git.run(["worktree", "lock", "--reason", "joinercode", path], cwd: top)
                     await copyIncludes(top: top, dest: path)
+                    await generateXcodeProject(in: path)
                     return WorktreeInfo(path: path, branch: branch, baseRef: base)
                 }
                 // Someone else (a user's shell, another tool) took the name meanwhile: try the next one.
@@ -85,6 +87,22 @@ public struct WorktreeManager: Sendable {
             n += 1
             slug = n == 2 ? "\(baseSlug)-\(String(sessionID.prefix(4)).lowercased())" : "\(baseSlug)-\(n)"
         }
+    }
+
+    /// An XcodeGen project keeps its `.xcodeproj` out of git, so a fresh worktree has none: Xcode,
+    /// `xcodebuild` and an agent's first build would find no project. Generate it once, here. Skipped
+    /// when the worktree has no `project.yml`, already has a project (committed or cloned in), or
+    /// xcodegen isn't installed; a failure leaves the worktree as it is.
+    func generateXcodeProject(in path: String) async {
+        guard Self.needsXcodeGen(path) else { return }
+        _ = try? await git.runner.run("xcodegen", ["generate", "--quiet"], cwd: path, stdin: nil, timeout: 60)
+    }
+
+    static func needsXcodeGen(_ path: String) -> Bool {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: path + "/project.yml") else { return false }
+        let items = (try? fm.contentsOfDirectory(atPath: path)) ?? []
+        return !items.contains { $0.hasSuffix(".xcodeproj") || $0.hasSuffix(".xcworkspace") }
     }
 
     public static let defaultBranchPrefix = "joiner/"

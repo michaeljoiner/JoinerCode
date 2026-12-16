@@ -30,7 +30,9 @@ final class Computer: Identifiable {
     var notificationsOn: Bool { record.notifications }
 
     @ObservationIgnored weak var app: AppModel?
-    @ObservationIgnored private let isDemo: Bool
+    @ObservationIgnored let isDemo: Bool
+    /// Pages kept on this iPhone for when the computer is out of reach.
+    @ObservationIgnored let pageCache: PageCache
     @ObservationIgnored private let cache: StateCache
     @ObservationIgnored private let cacheWriter: StateCacheWriter
     @ObservationIgnored private var watchTask: Task<Void, Never>?
@@ -57,6 +59,7 @@ final class Computer: Identifiable {
         self.link = link
         self.app = app
         isDemo = demo
+        pageCache = PageCache(computerID: record.id)
         let cache = StateCache(computerID: record.id)
         self.cache = cache
         cacheWriter = StateCacheWriter(cache: cache)
@@ -133,7 +136,7 @@ final class Computer: Identifiable {
     private func remoteJobsChanged(_ jobs: [RemoteJob]) {
         let notices = RemoteJobNotices.notices(previous: lastJobs, current: jobs, now: .now,
                                                project: { [store] id in store.projects.first { $0.id == id }?.name },
-                                               agent: { [store] id in store.session(id)?.title })
+                                               agent: { [store] id in store.session(id)?.displayTitle })
         lastJobs = jobs
         guard !isDemo, notificationsOn, !notices.isEmpty else { return }
         let computerID = id, computerName = name
@@ -214,6 +217,8 @@ final class Computer: Identifiable {
         cacheEpoch += 1
         let writer = cacheWriter, epoch = cacheEpoch
         Task { await writer.clear(epoch: epoch) }
+        let pages = pageCache
+        Task.detached { pages.clear() }
         for (_, c) in reachableWaiters { c.resume(returning: false) }
         reachableWaiters = [:]
         let old = link
@@ -225,20 +230,6 @@ final class Computer: Identifiable {
     }
 
     // MARK: Derived
-
-    struct NeedsYou: Identifiable {
-        var attention: Attention
-        var session: Session
-        var id: String { attention.id }
-    }
-
-    /// Permission and question items, oldest first.
-    var needsYou: [NeedsYou] {
-        store.attention
-            .filter { $0.kind == .permission || $0.kind == .question }
-            .compactMap { a in store.session(a.sessionID).map { NeedsYou(attention: a, session: $0) } }
-            .sorted { $0.attention.createdAt < $1.attention.createdAt }
-    }
 
     /// Open proposals waiting on the owner's decision (agent spawns, new work, shipping, instruction
     /// edits), oldest first. Notices only report something and stay in the Inbox.
@@ -318,7 +309,7 @@ final class Computer: Identifiable {
 
     // MARK: Actions
 
-    private func show(_ message: String) { app?.show(message) }
+    func show(_ message: String) { app?.show(message) }
 
     /// Sends an answer. Anything that isn't the deny option, on a permission that is not low risk,
     /// asks for Face ID first ("Yes, don't ask again" included).

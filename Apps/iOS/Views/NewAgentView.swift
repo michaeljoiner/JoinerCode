@@ -12,13 +12,19 @@ struct NewAgentView: View {
     @State private var coordinator = false
     @State private var harnessID: HarnessID?
     @State private var accountID: AccountID?
-    @State private var worktree = false
+    /// Nil follows the project: its own worktree when another agent is live there (as on the Mac).
+    @State private var worktreeChoice: Bool?
     @State private var prompt = ""
     @State private var starting = false
     @State private var dictation = Dictation()
     /// Model and effort per harness and role, starting from the last choice made on this phone.
     @State private var choices: [String: (model: String?, effort: String?)] = [:]
     @State private var addingProject = false
+    @State private var tournamentFor: Project?
+    /// Where, harness and account fold into one summary row until tapped.
+    @State private var showSetup = false
+    /// Model, effort, worktree and Compare agents start closed.
+    @State private var showOptions = false
 
     private var role: SessionRole? { coordinator ? .coordinator : nil }
     private func choice(_ h: HarnessID) -> (model: String?, effort: String?) {
@@ -38,9 +44,15 @@ struct NewAgentView: View {
             if let p = model.newAgentProject { projectID = p; model.newAgentProject = nil }
             if model.newAgentCoordinator { coordinator = true; model.newAgentCoordinator = false }
         }
+        .sheet(item: $tournamentFor) { p in TournamentStartView(projectID: p.id, prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines)).environment(computer) }
         .sheet(isPresented: $addingProject) {
             AddProjectView { p in projectID = p.id; accountID = nil }
         }
+    }
+
+    /// Another agent is live in the chosen project, the coordinator included (it merges into the main folder).
+    private func autoWorktree(_ store: ClientStore) -> Bool {
+        projectID.map { id in store.sessions(in: id).contains { $0.state != .exited } } ?? false
     }
 
     private func form(_ store: ClientStore) -> some View {
@@ -64,13 +76,40 @@ struct NewAgentView: View {
                 }
                 .pickerStyle(.segmented)
                 .hairlineRow()
-                Text(coordinator ? (isGeneral ? "A coordinator needs a project. Pick one below."
+                Text(coordinator ? (isGeneral ? "A coordinator needs a project. Pick one under Where."
                                               : "Plans the work and runs other agents. Doesn't edit code.")
                                  : (isGeneral ? "Works on a one-off job, like tidying a drive." : "Works on a task in this project."))
                     .font(.footnote).foregroundStyle(JC.text2)
                     .hairlineRow()
             } header: { SectionLabel("Start") }
 
+            Section {
+                Button { withAnimation(.snappy(duration: 0.2)) { showSetup.toggle() } } label: {
+                    HStack(spacing: QI.Metric.space3) {
+                        HarnessLogo(harnessID: harness?.id ?? "claude", glyph: harness?.glyph ?? "terminal", size: QI.Metric.glyph)
+                        Text(setupSummary(project: project, isGeneral: isGeneral, harness: harness, store: store))
+                            .font(QI.Typo.row).foregroundStyle(QI.text).lineLimit(1)
+                        Spacer(minLength: QI.Metric.space2)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold)).foregroundStyle(QI.textMuted)
+                            .rotationEffect(.degrees(showSetup ? 90 : 0))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .hairlineRow()
+                .accessibilityHint(showSetup ? "Hides the project, harness and account." : "Changes the project, harness and account.")
+                if let existing {
+                    HStack {
+                        Text("This project already has a coordinator.").font(QI.Typo.secondary).foregroundStyle(QI.textMuted)
+                        Spacer()
+                        Button("Go to it") { open(existing.id) }.font(QI.Typo.secondary.weight(.semibold)).tint(QI.accent)
+                    }
+                    .hairlineRow()
+                }
+            } header: { SectionLabel("Where") }
+
+            if showSetup {
             Section {
                 Picker("Project", selection: Binding(get: { project?.id ?? "" }, set: { projectID = $0; accountID = nil })) {
                     Text("General (no project)").tag(Project.generalID)
@@ -83,18 +122,10 @@ struct NewAgentView: View {
                         .hairlineRow()
                 }
                 Button { addingProject = true } label: {
-                    Label("Add a project…", systemImage: "folder.badge.plus").font(.subheadline)
+                    Label("Add project…", systemImage: "folder.badge.plus").font(QI.Typo.secondary)
                 }
                 .hairlineRow()
-                if let existing {
-                    HStack {
-                        Text("This project already has a coordinator.").font(.footnote).foregroundStyle(JC.text2)
-                        Spacer()
-                        Button("Go to it") { open(existing.id) }.font(.footnote.weight(.semibold)).tint(JC.accent)
-                    }
-                    .hairlineRow()
-                }
-            } header: { SectionLabel("Where") }
+            } header: { SectionLabel("Project") }
 
             Section {
                 if coordinator {
@@ -104,7 +135,7 @@ struct NewAgentView: View {
                             Text(claude?.displayName ?? "Claude Code").foregroundStyle(JC.text)
                             Text(claude == nil ? "Needs Claude Code installed on the computer."
                                                : "The coordinator runs on Claude Code only.")
-                                .font(.footnote).foregroundStyle(claude == nil ? JC.orange : JC.text2)
+                                .font(.footnote).foregroundStyle(claude == nil ? QI.errorText : QI.textMuted)
                         }
                     }
                     .hairlineRow()
@@ -141,7 +172,7 @@ struct NewAgentView: View {
                                         Text(why).font(.footnote).foregroundStyle(JC.text2)
                                     } else {
                                         Text(usageText(a)).font(.footnote)
-                                            .foregroundStyle(isLimited(a) ? JC.orange : JC.text2)
+                                            .foregroundStyle(QI.textMuted)
                                     }
                                 }
                                 Spacer()
@@ -155,8 +186,46 @@ struct NewAgentView: View {
                     }
                 }
             } header: { SectionLabel("Harness and account") }
+            }
 
             Section {
+                VStack(alignment: .trailing, spacing: 4) {
+                    TextEditor(text: $prompt)
+                        .scrollContentBackground(.hidden)
+                        .frame(minHeight: 110)
+                        .overlay(alignment: .topLeading) {
+                            if prompt.isEmpty { Text(coordinator ? "What should it plan? (optional)" : "What should it do?").foregroundStyle(JC.text2).padding(.top, 8).padding(.leading, 5).allowsHitTesting(false) }
+                        }
+                    Button {
+                        Task { await dictation.toggle(text: { prompt = $0 }, current: prompt) }
+                    } label: {
+                        Label(dictation.isListening ? "Stop" : "Dictate", systemImage: dictation.isListening ? "mic.fill" : "mic")
+                            .font(.subheadline).foregroundStyle(QI.accent)
+                    }
+                    if let note = dictation.status ?? dictation.problem {
+                        Text(note).font(.footnote).foregroundStyle(dictation.problem != nil ? QI.errorText : QI.textMuted)
+                            .multilineTextAlignment(.trailing)
+                    }
+                }
+                .padding(12)
+                .background(JC.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .listRowBackground(Color.clear).listRowSeparator(.hidden)
+            } header: { SectionLabel("Prompt") }
+
+            Section {
+                Button { withAnimation(.snappy(duration: 0.2)) { showOptions.toggle() } } label: {
+                    HStack {
+                        Text("Options").font(QI.Typo.row).foregroundStyle(QI.text)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold)).foregroundStyle(QI.textMuted)
+                            .rotationEffect(.degrees(showOptions ? 90 : 0))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .hairlineRow()
+                if showOptions {
                 if let h = harness, let models = h.models, !models.isEmpty {
                     Picker("Model", selection: Binding(get: { choice(h.id).model }, set: { setChoice(h.id, model: $0, effort: choice(h.id).effort) })) {
                         Text("Default").tag(String?.none)
@@ -172,33 +241,21 @@ struct NewAgentView: View {
                     .pickerStyle(.menu).tint(JC.text2).hairlineRow()
                 }
                 if !coordinator {
-                    if !isGeneral { Toggle("Git worktree", isOn: $worktree).tint(JC.accent).hairlineRow() }
+                    if !isGeneral {
+                        Toggle("Git worktree", isOn: Binding(get: { worktreeChoice ?? autoWorktree(store) }, set: { worktreeChoice = $0 }))
+                            .tint(QI.accent).hairlineRow()
+                    }
                 }
-            } header: { SectionLabel("Options") }
+                if !coordinator, !isGeneral, let project, store.supports(DaemonFeature.chatDriversV2, evidence: store.seesChatDrivers),
+                   computer?.link.isReadOnly != true, harnesses.count > 1 {
+                    Button("Compare agents (Best of N)…") { tournamentFor = project }
+                        .font(QI.Typo.row).tint(QI.accent)
+                        .disabled(prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .hairlineRow()
+                }
+                }
+            }
 
-            Section {
-                VStack(alignment: .trailing, spacing: 4) {
-                    TextEditor(text: $prompt)
-                        .scrollContentBackground(.hidden)
-                        .frame(minHeight: 110)
-                        .overlay(alignment: .topLeading) {
-                            if prompt.isEmpty { Text(coordinator ? "What should it plan? (optional)" : "What should it do?").foregroundStyle(JC.text2).padding(.top, 8).padding(.leading, 5).allowsHitTesting(false) }
-                        }
-                    Button {
-                        Task { await dictation.toggle(text: { prompt = $0 }, current: prompt) }
-                    } label: {
-                        Label(dictation.isListening ? "Stop" : "Dictate", systemImage: dictation.isListening ? "mic.fill" : "mic")
-                            .font(.subheadline).foregroundStyle(dictation.isListening ? JC.red : JC.accent)
-                    }
-                    if let note = dictation.status ?? dictation.problem {
-                        Text(note).font(.footnote).foregroundStyle(dictation.problem != nil ? JC.red : JC.text2)
-                            .multilineTextAlignment(.trailing)
-                    }
-                }
-                .padding(12)
-                .background(JC.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .listRowBackground(Color.clear).listRowSeparator(.hidden)
-            } header: { SectionLabel("Prompt") }
 
             Section {
                 Button(starting ? "Starting" : (coordinator ? "Start coordinator" : "Start agent")) {
@@ -222,6 +279,14 @@ struct NewAgentView: View {
         .navigationSubtitle(model.computers.count > 1 ? (computer?.name ?? "") : "")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+    }
+
+    /// "tennis · Claude Code · Seat 4": the folded Where row.
+    private func setupSummary(project: Project?, isGeneral: Bool, harness: HarnessInfo?, store: ClientStore) -> String {
+        let place = isGeneral ? "General" : (project?.name ?? "No project")
+        let account = harness?.supportsAccounts == true
+            ? store.account(accountID ?? project?.defaultAccounts[harness?.id ?? ""])?.label : nil
+        return [place, harness?.displayName, account].compactMap { $0 }.joined(separator: " · ")
     }
 
     private func isLimited(_ a: Account) -> Bool { (a.usage?.fraction ?? 0) >= 1 }
@@ -254,7 +319,8 @@ struct NewAgentView: View {
                                                  model: chosenModel, effort: chosenEffort)
             : NewSessionRequest(projectID: project.id, harnessID: harness.id, accountID: account,
                                 initialPrompt: text.isEmpty ? nil : text, tools: project.defaultTools,
-                                useWorktree: project.isGeneral ? false : worktree, model: chosenModel, effort: chosenEffort)
+                                useWorktree: project.isGeneral ? false : (worktreeChoice ?? autoWorktree(store)),
+                                model: chosenModel, effort: chosenEffort)
         Task {
             let id = await computer?.startSession(request)
             starting = false

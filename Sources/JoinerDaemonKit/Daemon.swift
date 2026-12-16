@@ -161,6 +161,11 @@ public final class Daemon: @unchecked Sendable {
         /// Folder holding one folder per session (`<dir>/<session id>/`) where the hook fast path's
         /// `hook-quiet` file lives (HookFastPath.swift). Nil: no fast path, every hook round-trips.
         public var hookFilesDirectory: URL?
+        /// Rollout switch set by the installed daemon. Old driver tests can still run in isolation.
+        public var terminalFirst = false
+        /// Coordinators may run in chat (section 4.6). On by default; starting joinerd with
+        /// JOINER_COORDINATOR_CHAT=0 turns it off; tests set it here instead of through the environment.
+        public var coordinatorChat: Bool = ChatModePolicy.coordinatorChat
 
         public static func defaultStateURL() -> URL {
             FileManager.default.homeDirectoryForCurrentUser
@@ -196,7 +201,7 @@ public final class Daemon: @unchecked Sendable {
     static let queueKey = DispatchSpecificKey<Bool>()
 
     // Everything below is confined to `queue`.
-    private var loginPATH = ""
+    var loginPATH = ""
     var projects: [ProjectID: Project] = [:]
     var accounts: [AccountID: Account] = [:]
     var sessions: [SessionID: Session] = [:]
@@ -208,6 +213,7 @@ public final class Daemon: @unchecked Sendable {
     var lastLocalNetworkProbe: Date?
     var notifyDedupe = NotifyDedupe()
     var attention: [AttentionID: Attention] = [:]
+    private var answeringDirectly: Set<AttentionID> = []
     /// The shared build pool by default; a saved policy replaces it (`loadState`).
     private var policy: AdmissionPolicy = .recommended
     var system: SystemSnapshot?
@@ -271,6 +277,14 @@ public final class Daemon: @unchecked Sendable {
     let coord = CoordinationRuntime()
     /// Readable-view transcript tails (queue-confined). See ReadableRuntime.swift.
     let readable = ReadableHub()
+    /// Per-session O(1) tool doom-loop detectors. See DoomLoopDetector.swift.
+    let doomLoops = DoomLoopRegistry()
+    /// Per-session git turn checkpoint counters (queue-confined). See TurnCheckpoints.swift.
+    var checkpointTurns: [SessionID: Int] = [:]
+    /// Single-writer chat drivers (Claude pipe, Codex stdio, ACP). See ChatDriverHub.swift.
+    let chatDrivers = ChatDriverHub()
+    /// Chat-mode sessions the daemon drives, their live text, queues and cards (queue-confined). See Daemon+ChatDrivers.swift.
+    let chat = ChatRuntime()
     /// Subagents each session's harness spawned (queue-confined). See Subagents.swift.
     let subagents = SubagentHub()
     let workspace: WorkspaceService
@@ -279,6 +293,8 @@ public final class Daemon: @unchecked Sendable {
     /// Saved terminal output per session, next to the state file.
     let transcripts: TranscriptStore
     /// Token usage per hour, session and model, read from transcripts (UsageService.swift).
+    /// Pages agents saved for the owner (SavedPages.swift).
+    lazy var pageLibrary = PageLibrary(folder: Self.pagesFolder(stateURL: config.stateURL))
     lazy var usage = UsageService(url: Self.usageFileURL(stateURL: config.stateURL)) { [logger = config.logger] in logger?.log($0) }
     private let scratch = UnsafeMutableRawPointer.allocate(byteCount: 64 * 1024, alignment: 16)
 
@@ -315,11 +331,12 @@ public final class Daemon: @unchecked Sendable {
             guard !started else { return }
             loginPATH = path
             installComputeSink()
+            OTLPReceiver.shared.reload()
             signal(SIGPIPE, SIG_IGN)
             try bindSocket()
             loadState()
             governor.setPolicy(policy)
-            harnessInfos = harnesses.infos()
+            harnessInfos = decorateHarnessInfos(harnesses.infos())
             seedDefaultAccounts()
             started = true
             log("joinerd \(config.daemonVersion) listening on \(config.socketURL.path)")
@@ -669,6 +686,24 @@ public final class Daemon: @unchecked Sendable {
     private func handle(_ c: Connection, _ env: CommandEnvelope) {
         let rid = env.requestID
         switch env.command {
+        // Reader v2 chat driver commands (Daemon+ChatCommands.swift).
+        case .interruptSession, .messageWithMode, .editQueuedMessage, .handoffSession:
+            handleChatCommand(c, rid, env.command)
+        // Per-turn checkpoints (Daemon+Checkpoints.swift).
+        case .listCheckpoints, .checkpointDiff, .restoreCheckpoint:
+            handleCheckpointCommand(c, rid, env.command)
+        // Best-of-N tournaments (Daemon+Tournament.swift).
+        case .startTournament(let req):
+            handleStartTournament(c, rid, req)
+        // Reader v2 round 2: stubs until the daemon lanes fill them in.
+        case .telemetryReport(let sid):
+            handleTelemetryReport(c, rid, sid)
+        case .mergeTournamentWinner, .listTournaments:
+            handleTournamentCommand(c, rid, env.command)
+        case .setPermissionMode(let sid, let mode):
+            handlePermissionMode(c, rid, sid, mode)
+        case .forkFromCheckpoint(let sid, let ref):
+            handleForkFromCheckpoint(c, rid, sid, ref)
         case .hello(let hello):
             c.kind = hello.client
             c.macToken = hello.macToken
@@ -678,14 +713,14 @@ public final class Daemon: @unchecked Sendable {
                 if let token = hello.sessionToken { c.sessionToken = token }
                 if c.subscribed { c.subscribed = false; updateStatsTimer() }
                 reply(c, rid, true)
-                send(c, .welcome(wireVersion: JoinerWire.version, daemonVersion: config.daemonVersion, features: [DaemonFeature.visibility]))
+                send(c, .welcome(wireVersion: JoinerWire.version, daemonVersion: config.daemonVersion, features: welcomeFeatures))
                 return
             }
             let wasSubscribed = c.subscribed, wasLive = c.live
             c.subscribed = true
             if let l = hello.live { c.live = l }
             reply(c, rid, true)
-            send(c, .welcome(wireVersion: JoinerWire.version, daemonVersion: config.daemonVersion, features: [DaemonFeature.visibility]))
+            send(c, .welcome(wireVersion: JoinerWire.version, daemonVersion: config.daemonVersion, features: welcomeFeatures))
             send(c, .snapshot(fullState()))
             // Paired phones aren't in the snapshot (it also goes to phones); the Mac app gets them here.
             if hello.client == .mac {
@@ -719,6 +754,18 @@ public final class Daemon: @unchecked Sendable {
 
         case .listAgentFiles(let sid):
             handleListAgentFiles(c, rid, sid)
+
+        case .listPages:
+            handleListPages(c, rid)
+
+        case .readPage(let id):
+            handleReadPage(c, rid, id: id)
+
+        case .removePage(let id):
+            handleRemovePage(c, rid, id: id)
+
+        case .backgroundTaskOutput(let sid, let taskID, let maxBytes):
+            handleBackgroundTaskOutput(c, rid, sid, taskID: taskID, maxBytes: maxBytes)
 
         case .uploadAttachment(let name, let base64):
             handleUploadAttachment(c, rid, name: name, base64: base64)
@@ -760,6 +807,7 @@ public final class Daemon: @unchecked Sendable {
         case .stopSession(let id):
             guard sessions[id] != nil else { reply(c, rid, false, "no such session"); return }
             if let l = live[id], !l.exited { l.stopRequested = true; terminate(l) }
+            chatStop(id)
             reply(c, rid, true)
 
         case .removeSession(let id):
@@ -770,6 +818,8 @@ public final class Daemon: @unchecked Sendable {
             let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
             guard var s = sessions[id] else { reply(c, rid, false, "no such session"); return }
             guard !t.isEmpty else { reply(c, rid, false, "title is empty"); return }
+            // Shown as "Coordinator" everywhere, so another name would only confuse the agents that address it.
+            guard !s.isCoordinator else { reply(c, rid, false, "A coordinator keeps the name Coordinator."); return }
             autoTitleOwnerRenamed(&s, to: String(t.prefix(80))); commit(s); reply(c, rid, true)
 
         case .setSessionAutoTitle(let id, let enabled):
@@ -791,7 +841,8 @@ public final class Daemon: @unchecked Sendable {
             // Running agents pick it up on their next start: right away when idle, else once idle. One
             // whose conversation can't be resumed (no id known, as with OpenCode 2) keeps running: a
             // restart would start it over with an empty conversation.
-            if let l = live[id], !l.exited, canResumeConversation(s) { handleRestart(c, rid, id, whenIdle: true) }
+            if chat.sessions[id] != nil { chatSetModel(c, rid, s, model: choice.model, effort: choice.effort) }
+            else if let l = live[id], !l.exited, canResumeConversation(s) { handleRestart(c, rid, id, whenIdle: true) }
             else { reply(c, rid, true) }
 
         case .setVisibility(let visible):
@@ -908,6 +959,17 @@ public final class Daemon: @unchecked Sendable {
         }
     }
 
+    /// What the welcome tells clients this daemon can do. Terminal-first leaves out chat-first: every
+    /// new agent runs in a terminal, so the apps hide their Chat or Terminal choices.
+    var welcomeFeatures: [String] {
+        config.terminalFirst ? Self.allWelcomeFeatures.filter { $0 != DaemonFeature.chatFirst } : Self.allWelcomeFeatures
+    }
+
+    static let allWelcomeFeatures = [DaemonFeature.visibility, DaemonFeature.readerDeltaPush, DaemonFeature.chatDriversV2,
+                                  DaemonFeature.permissionModes, DaemonFeature.telemetryReport, DaemonFeature.tournamentsV2,
+                                  DaemonFeature.checkpointFork, DaemonFeature.chatFirst, DaemonFeature.backgroundTasks,
+                                  DaemonFeature.pages]
+
     // MARK: Sessions
 
     func finishNewSession(_ req: NewSessionRequest, _ project: Project, _ verdict: AdmissionVerdict,
@@ -942,17 +1004,26 @@ public final class Daemon: @unchecked Sendable {
         let startNote = [prepared.note, pickNote].compactMap { $0 }.joined(separator: " ")
         session.lastMessage = startNote.isEmpty ? nil : startNote
         session.harnessVersion = installedVersion(req.harnessID)
-        if req.chatMode == true, req.harnessID == "claude", req.role != .coordinator { session.chatMode = true }
+        // Chat or terminal: the daemon decides (ChatModePolicy, section 3.1), so workers it spawns and clients
+        // that never send `chatMode` get the same answer as the Mac launcher.
+        session.chatMode = config.terminalFirst ? false : ChatModePolicy.modeForNewSession(
+            harness: req.harnessID, role: req.role, explicit: req.chatMode,
+            project: project.launchDefaults?[req.harnessID], global: harnessInfos.first { $0.id == req.harnessID }?.launchDefaults,
+            coordinatorChat: config.coordinatorChat)
         // A name the coordinator chose may be replaced by an automatic one; any other given name is kept.
         if req.title != nil { session.titleSource = req.spawnedBy != nil ? .spawn : .owner }
-        (session.model, session.effort) = launchModelChoice(req, project: project)
+        (session.model, session.effort) = launchModelChoice(req, project: project, account: account)
         let launchOptions = statusTakeLaunchOptions(&session)
         do {
             let spec = try launchSpecFor(session: session, project: project, account: account,
                                          initialPrompt: req.initialPrompt, options: launchOptions)
-            session.pid = try spawn(session: session, spec: spec)
+            // The launcher has the last word: a chat the launch can't drive runs in a terminal, stored as such.
+            if spec.chatDriver == nil, session.chatMode == true { session.chatMode = nil }
+            session.pid = try launchProcess(&session, spec: spec, firstMessage: req.initialPrompt,
+                                            resumeID: launchOptions?.resumeSessionID)
         } catch {
             launcher.sessionEnded(session)
+            chatLaunchFailed(session.id)
             coordinationDiscardWorktree(prepared, project)
             completion(.failure(StartFailure(message: "\(error)"))); return
         }
@@ -965,9 +1036,8 @@ public final class Daemon: @unchecked Sendable {
         log("session \(session.id) started: \(session.harnessID) in \(session.cwd)")
     }
 
-    func spawn(session: Session, spec: LaunchSpec) throws -> pid_t {
-        pretrustWorktree(session)
-        pretrustGeneral(session)
+    /// What the agent's process runs with: the daemon's environment, the login PATH and the session's own variables.
+    func agentEnvironment(session: Session, spec: LaunchSpec) -> [String: String] {
         var env = ProcessInfo.processInfo.environment
         for key in env.keys where key.hasPrefix("CLAUDECODE") || key.hasPrefix("CLAUDE_CODE") { env[key] = nil }
         env["PATH"] = loginPATH
@@ -977,6 +1047,28 @@ public final class Daemon: @unchecked Sendable {
         if env["HOME"] == nil { env["HOME"] = NSHomeDirectory() }
         if env["LANG"] == nil { env["LANG"] = "en_US.UTF-8" }
         for (k, v) in spec.environment { env[k] = v }
+        if session.harnessID == "claude", Self.otelExportEnabled(directory: OTLPReceiver.defaultDirectory()),
+           let port = OTLPReceiver.shared.startOnDemand() {
+            for (k, v) in OTLPReceiver.environment(port: port) { env[k] = v }
+            env["OTEL_RESOURCE_ATTRIBUTES"] = ["session.id=\(session.id)", env["OTEL_RESOURCE_ATTRIBUTES"]]
+                .compactMap { $0 }.joined(separator: ",")
+        }
+        return env
+    }
+
+    /// Opt-in OpenTelemetry export from Claude into the daemon's own OTLP receiver, off by default. On when
+    /// the daemon runs with `JOINER_OTEL_EXPORT=1`, or when the file `otlp/export-enabled` exists in the
+    /// daemon's state folder (create or delete it; it is read at each launch, so no restart is needed).
+    /// A setting on the wire would need a protocol change, so this is a config key instead.
+    static func otelExportEnabled(directory: URL) -> Bool {
+        if ProcessInfo.processInfo.environment["JOINER_OTEL_EXPORT"] == "1" { return true }
+        return FileManager.default.fileExists(atPath: directory.appending(path: "export-enabled").path)
+    }
+
+    func spawn(session: Session, spec: LaunchSpec) throws -> pid_t {
+        pretrustWorktree(session)
+        pretrustGeneral(session)
+        let env = agentEnvironment(session: session, spec: spec)
         let exe = PTY.resolveExecutable(spec.executable, path: env["PATH"] ?? loginPATH)
         var launchExe = exe, launchArgs = spec.arguments
         if let helper = config.cttyHelperPath {
@@ -1063,6 +1155,7 @@ public final class Daemon: @unchecked Sendable {
         if let m = l.model {
             m.feed(chunk)
             promptSyncSoon(l.id)
+            screenStatusOnOutput(l.id)
         }
         transcripts.append(l.id, chunk)
         for c in l.attachers.values { c.writer.write(chunk) }
@@ -1132,6 +1225,7 @@ public final class Daemon: @unchecked Sendable {
             endToolSession(s.id)
             log("session \(s.id) exited")
             if l.restartAfterExit { let id = s.id; queue.async { self.resumeAfterRestart(id) } }
+            chatTerminalEnded(s.id)
         }
     }
 
@@ -1188,6 +1282,10 @@ public final class Daemon: @unchecked Sendable {
         statusSessionEnded(id)
         readableSessionRemoved(id)
         subagentSessionRemoved(id)
+        doomLoops.remove(sessionID: id)
+        checkpointTurns[id] = nil
+        chatDrivers.detach(sessionID: id)
+        chatSessionRemoved(id)
         broadcast(.sessionRemoved(id: id)); markDirty()
         updateAgents()
     }
@@ -1221,6 +1319,7 @@ public final class Daemon: @unchecked Sendable {
             deliveryStateChanged(old: previous, new: s)
             if previous?.state != s.state { runQueuedHarnessUpdates() }
             if previous?.state != s.state { subagentParentChanged(s.id) }
+            if previous?.state != s.state { usageSessionCommitted(old: previous, new: s) }
         }
         // Most commits come from hooks that restate what is already known ("working" to an agent that
         // is working): no client hears those. Status-only changes are saved lazily (QuietBroadcasts.swift).
@@ -1265,7 +1364,7 @@ public final class Daemon: @unchecked Sendable {
         pendingAsks[id] != nil || notifyAttentions.contains(id) || ownerApprovals[id] != nil || permissions.held[id] != nil
     }
 
-    private func endToolSession(_ id: SessionID) {
+    func endToolSession(_ id: SessionID) {
         let tools = tools
         Task { await tools.sessionEnded(id) }
     }
@@ -1308,18 +1407,34 @@ public final class Daemon: @unchecked Sendable {
             reply(c, rid, true)
             return
         }
+        // A card a chat driver raised: the answer goes back on the driver's control channel.
+        if answerChatCard(c, rid, a, optionID: optionID, text: text) { return }
         // A prompt its hook holds open (an approval, AskUserQuestion, an MCP form): the answer goes
         // back through the hook, and nothing is typed.
         if answerHeld(c, rid, a, optionID: optionID, text: text) { return }
         let kind = c.kind
         // OpenCode answers through its HTTP API.
         if let s = sessions[a.sessionID], launcher.handlesAnswer(session: s, attention: a) {
+            guard answeringDirectly.insert(id).inserted else {
+                reply(c, rid, false, "An answer is already being delivered."); return
+            }
             Task { [self] in
                 do {
                     try await launcher.answerDirectly(session: s, attention: a, option: chosen, text: text)
-                    queue.async { self.finishAnswer(a, by: kind); self.reply(c, rid, true) }
+                    queue.async {
+                        self.answeringDirectly.remove(id)
+                        // The API may have already closed this prompt or moved to
+                        // the next one. Never clear newer state on a late reply.
+                        if self.sessions[s.id]?.runKey == s.runKey, self.attention[id] == a {
+                            self.finishAnswer(a, by: kind)
+                        }
+                        self.reply(c, rid, true)
+                    }
                 } catch {
-                    queue.async { self.reply(c, rid, false, "could not deliver the answer: \(error)") }
+                    queue.async {
+                        self.answeringDirectly.remove(id)
+                        self.reply(c, rid, false, "could not deliver the answer: \(error)")
+                    }
                 }
             }
             return
@@ -1334,6 +1449,11 @@ public final class Daemon: @unchecked Sendable {
         // Checked against the screen and typed with the keys it shows (PromptSync.swift).
         if let result = answerFromScreen(a, optionID: optionID, text: text, by: kind) {
             if result.isEmpty { reply(c, rid, true) } else { reply(c, rid, false, result) }
+            return
+        }
+        if config.terminalFirst, [.ios, .android, .watch].contains(c.kind),
+           a.kind == .permission || a.kind == .question {
+            reply(c, rid, false, "Couldn't verify this prompt. Open the terminal to check it.")
             return
         }
         let bytes = chosen?.keystrokes ?? ((text ?? "") + "\r")
@@ -1353,7 +1473,11 @@ public final class Daemon: @unchecked Sendable {
 
     private func finishAnswer(_ a: Attention, by kind: ClientKind) {
         resolveAttention(a.id, by: kind)
-        if var s = sessions[a.sessionID], s.state == .needsInput { s.state = .working; commit(s) }
+        if var s = sessions[a.sessionID], s.state == .needsInput,
+           !attention.values.contains(where: { $0.sessionID == s.id && $0.kind != .idle }) {
+            s.state = .working
+            commit(s)
+        }
     }
 
     static let slotReleasingEvents: Set<String> = [
@@ -1390,11 +1514,16 @@ public final class Daemon: @unchecked Sendable {
 
     private func applyOutcome(_ outcome: HookOutcome, to sessionID: SessionID) {
         guard sessions[sessionID]?.state != .exited else { return }
-        let outcome = Self.quietingLimit(outcome)
+        var outcome = Self.quietingLimit(outcome)
         if let cid = outcome.conversationID { noteConversationID(cid, for: sessionID) }
         if !outcome.subagents.isEmpty { applySubagentSignals(outcome.subagents, to: sessionID) }
         guard var s = sessions[sessionID] else { return }
         if !outcome.usage.isEmpty { applyUsage(outcome.usage, accountID: s.accountID) }
+        // A chat driver owns its session's cards: a hook's guess at the same prompt would be a second one.
+        if chat.sessions[sessionID] != nil {
+            outcome.attention = nil
+            outcome.resolvesAttention = false
+        }
         if outcome.resolvesAttention || outcome.attention != nil {
             for a in attention.values where a.sessionID == sessionID && !isToolOwned(a.id) { resolveAttention(a.id, by: .hook) }
         }
@@ -1431,7 +1560,7 @@ public final class Daemon: @unchecked Sendable {
         return o
     }
 
-    private func applyUsage(_ snapshots: [UsageSnapshot], accountID: AccountID?) {
+    func applyUsage(_ snapshots: [UsageSnapshot], accountID: AccountID?) {
         guard let accountID, var a = accounts[accountID] else { return }
         var changed = false
         func differs(_ x: UsageSnapshot?, _ y: UsageSnapshot) -> Bool {
@@ -1530,11 +1659,19 @@ public final class Daemon: @unchecked Sendable {
 
     // MARK: Tools
 
+    /// Tool calls at least this long are logged with their time.
+    static let slowToolLog: Duration = .seconds(20)
+
     private func callTool(_ c: Connection, _ rid: String, _ sid: SessionID?, _ name: String, _ args: String) {
         if handleCoordinationTool(c, rid, sid, name, args) { return }
         // These two need the attention system, so they never reach the tool router.
         if name == "notify_user" { notifyUser(c, rid, sid, args); return }
         if name == "ask_user" { askUser(c, rid, sid, args); return }
+        // The daemon keeps the pages and knows which files a session may read.
+        if name == "page_save" {
+            savePage(c, rid, sid, path: (Self.parseArgs(args)["path"] as? String) ?? "")
+            return
+        }
         if tools.isAppTool(name) {
             guard let mac = connections.values.first(where: { $0.isLocalApp }) else {
                 send(c, .toolResult(requestID: rid, ok: false,
@@ -1553,11 +1690,25 @@ public final class Daemon: @unchecked Sendable {
         } else {
             let key = UUID()
             c.toolTasks[key] = Task { [self] in
+                let started = ContinuousClock.now
                 let r = await tools.call(sessionID: sid, name: name, argumentsJSON: args)
+                // The daemon's own time for a call. Agents' transcripts can't give it: Claude Code writes
+                // a parallel batch's results together, so a quick call looks as slow as its slowest neighbor.
+                let took = ContinuousClock.now - started
+                if took >= Self.slowToolLog {
+                    let secs = Int(took.components.seconds)
+                    queue.async { self.log("tool \(name) for \(sid.map { String($0.prefix(8)) } ?? "app") took \(secs) s" + (r.ok ? "" : ", failed")) }
+                }
+                let contentJSON: String
+                if let alert = self.doomLoops.record(sessionID: sid, tool: name, arguments: args, ok: r.ok) {
+                    contentJSON = DoomLoopRegistry.appendWarning(to: r.contentJSON, alert: alert)
+                } else {
+                    contentJSON = r.contentJSON
+                }
                 queue.async {
                     c.toolTasks[key] = nil
                     guard !c.closed else { return }
-                    self.send(c, .toolResult(requestID: rid, ok: r.ok, contentJSON: r.contentJSON))
+                    self.send(c, .toolResult(requestID: rid, ok: r.ok, contentJSON: contentJSON))
                 }
             }
         }
@@ -1769,11 +1920,16 @@ public final class Daemon: @unchecked Sendable {
 
     /// A new agent's model and effort: the request's own choice, else the project's, global or built-in
     /// default for its role (`LaunchDefaultsResolver`). Stored on the session, so a resume keeps them.
-    func launchModelChoice(_ req: NewSessionRequest, project: Project) -> (model: String?, effort: String?) {
+    func launchModelChoice(_ req: NewSessionRequest, project: Project, account: Account?) -> (model: String?, effort: String?) {
         let r = LaunchDefaultsResolver.resolve(
             harness: req.harnessID, role: req.role ?? .worker, explicitModel: req.model, explicitEffort: req.effort,
             project: project.launchDefaults?[req.harnessID], global: harnessInfos.first { $0.id == req.harnessID }?.launchDefaults)
-        return modelChoice(harness: req.harnessID, model: r.model, effort: r.effort)
+        var model = r.model
+        // Codex on a ChatGPT login refuses its API-key default model; name one it takes when nothing else does.
+        if model == nil, req.model == nil, req.harnessID == "codex", account?.effectiveAuth == .subscription {
+            model = ChatModePolicy.codexChatGPTModel
+        }
+        return modelChoice(harness: req.harnessID, model: model, effort: r.effort)
     }
 
     /// The model and effort to store: an empty model means the default, and an effort the harness
@@ -1896,9 +2052,19 @@ public final class Daemon: @unchecked Sendable {
                 s.state = .exited; s.endReason = .interrupted
             }
             s.pid = nil; s.residentBytes = nil; s.activity = nil; s.updateWaiting = nil; s.restartPending = nil
+            // Background tasks end with the agent's process; their output files aren't known any more.
+            s.backgroundTasks = nil
             s.hasSavedOutput = transcripts.exists(s.id) ? true : nil
             refreshConversationID(s)
             s.canResumeConversation = canResumeConversation(s) ? true : nil
+            // Every app shows a coordinator as "Coordinator" and none can rename one now. An older rename
+            // only lingers where agents address it (message_send, peers_list), so it goes back.
+            if s.isCoordinator, s.title != "Coordinator" {
+                log("session \(s.id): coordinator title \"\(s.title)\" back to \"Coordinator\"")
+                s.formerTitles = AutoTitle.formerTitles(adding: s.title, to: s.formerTitles, newTitle: "Coordinator")
+                s.title = "Coordinator"; s.titleSource = nil
+                markDirty()
+            }
             sessions[s.id] = s
         }
         transcripts.prune(keeping: Set(sessions.keys))

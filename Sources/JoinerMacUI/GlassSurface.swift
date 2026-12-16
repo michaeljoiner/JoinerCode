@@ -11,21 +11,26 @@ public enum GlassRole: Sendable {
     case overlay    // launcher, popovers
 }
 
-/// Global glass setting, 0...1. 0 is a solid dark UI (best legibility, no blur); 1 is maximum
-/// clear glass (desktop shows through).
+/// Global glass setting, 0...1. 0 is an opaque pure black window (best legibility, no blur); 1 is
+/// the clearest glass (the blurred desktop shows through the black).
 public enum GlassSettings {
     public static let key = "glassIntensity"
-    public static let defaultValue = 0.7
+    public static let defaultValue = 0.0
 
     public static func clamp(_ v: Double) -> Double { min(1, max(0, v)) }
 
-    /// Background alpha for the terminal so it follows the glass setting.
-    /// AppModel applies it to `TerminalTheme` at launch and whenever the slider moves.
-    /// The window glass already carries the darkness, so the terminal adds only a light shade that
-    /// fades on the same straight line as everything else.
+    /// Background alpha for a terminal style that follows the slider itself (the retired Glass
+    /// style). The one style offered now is clear and sits on the window's black.
     public static func terminalAlpha(for intensity: Double) -> Double {
         let t = clamp(intensity)
         return 0.3 * (1 - t)
+    }
+
+    /// How much of the window is black, on one straight line for every region (sidebar, header,
+    /// terminal or Reader, message box, every page): 1 (opaque pure black) at Solid down to 0.75 at
+    /// Clear, the opacity of the hand-tuned Clear look.
+    public static func blackAlpha(for intensity: Double) -> Double {
+        1 - 0.25 * clamp(intensity)
     }
 }
 
@@ -39,24 +44,23 @@ struct GlassParams {
 
     init(role: GlassRole, intensity: Double) {
         let t = GlassSettings.clamp(intensity)
-        func rgb(_ r: Double, _ g: Double, _ b: Double) -> Color { Color(.sRGB, red: r / 255, green: g / 255, blue: b / 255, opacity: 1) }
         switch role {
         case .window:
-            base = rgb(30, 32, 44); baseAlpha = 0; lift = 0; stroke = 0.10; kind = .none
+            base = .black; baseAlpha = 0; lift = 0; stroke = 0; kind = .none
         case .content:
-            // A fixed shade over the window glass: the main pane clears at exactly the sidebar's
-            // rate and stays a touch darker for reading.
-            base = rgb(10, 11, 16); baseAlpha = 0.1; lift = 0; stroke = 0; kind = .none
+            // Nothing of its own: the main pane is the window's black, the same shade as the sidebar
+            // at every setting.
+            base = .black; baseAlpha = 0; lift = 0; stroke = 0; kind = .none
         case .card:
             // Glass belongs on controls and toolbars, not on content: a card stays a solid fill at
             // every setting, a little more opaque than a control so text on it reads.
-            base = rgb(38, 40, 50); baseAlpha = max(0.4, (1 - t) * 0.95); lift = 0.03 * t; stroke = 0.09
+            base = QI.panel; baseAlpha = max(0.4, (1 - t) * 0.95); lift = 0.03 * t; stroke = 0.09
             kind = .identity
         case .pill:
-            base = rgb(38, 40, 50); baseAlpha = (1 - t) * 0.95; lift = 0.045 * t; stroke = 0.09 + 0.02 * t
+            base = QI.panel; baseAlpha = (1 - t) * 0.95; lift = 0.045 * t; stroke = 0.09 + 0.02 * t
             kind = t < 0.04 ? .identity : .regular
         case .overlay:
-            base = rgb(32, 34, 46); baseAlpha = 1 - 0.5 * t; lift = 0; stroke = 0.14
+            base = QI.panel; baseAlpha = 1 - 0.5 * t; lift = 0; stroke = 0.14
             kind = t < 0.04 ? .identity : .regular
         }
     }
@@ -102,12 +106,12 @@ private struct GlassSurfaceModifier<S: InsettableShape>: ViewModifier {
             content
                 .background {
                     ZStack {
-                        shape.fill(p.base.opacity(p.baseAlpha))
-                        if p.lift > 0 { shape.fill(Color.white.opacity(p.lift)) }
+                        if p.baseAlpha > 0 { shape.fill(p.base.opacity(p.baseAlpha)) }
+                        if p.lift > 0 { shape.fill(QI.text.opacity(p.lift)) }
                     }
                 }
                 .modifier(GlassEffectIf(kind: p.kind, shape: shape, tint: tint, interactive: interactive))
-                .overlay { if p.stroke > 0 { shape.strokeBorder(Color.white.opacity(p.stroke), lineWidth: 1) } }
+                .overlay { if p.stroke > 0 { shape.strokeBorder(QI.text.opacity(p.stroke), lineWidth: 1) } }
         }
     }
 }
@@ -128,9 +132,9 @@ extension View {
 }
 
 /// The window backdrop: what's behind the window run through a Gaussian blur (radius 7 at Clear,
-/// so text is unreadable but lines and shapes stay visible), desaturated, under a dark tint and
-/// shade. The slider moves only the shade and blur, on one straight line for every pane: Solid is
-/// an opaque dark fill; Clear is the hand-tuned look (tint 0.32, shade 0.64, color 0.22, light 0.27).
+/// so text is unreadable but lines and shapes stay visible), desaturated, under pure black at
+/// `GlassSettings.blackAlpha`. It is the only fill under the window's regions, so the sidebar, the
+/// header, the terminal or Reader and every page are one shade at any setting. Solid is opaque black.
 /// Without the private backdrop filter it falls back to the system's dark HUD blur.
 struct WindowGlassBackground: View {
     @AppStorage(GlassSettings.key) private var intensity = GlassSettings.defaultValue
@@ -138,22 +142,19 @@ struct WindowGlassBackground: View {
     var body: some View {
         let t = GlassSettings.clamp(intensity)
         ZStack {
-            if BackdropFilterView.isAvailable {
-                BackdropFilterView(radius: Self.blurRadius(t), saturation: 0.22)
-            } else {
-                BehindWindowBlur(material: .hudWindow)
+            if t > 0 {
+                if BackdropFilterView.isAvailable {
+                    BackdropFilterView(radius: Self.blurRadius(t), saturation: 0.22)
+                } else {
+                    BehindWindowBlur(material: .hudWindow)
+                }
             }
-            Rectangle().fill(Self.ink.opacity(0.32))
-            Rectangle().fill(Self.ink.opacity(Self.shadeAlpha(t)))
-            SpecularSheen(strength: 0.15 + 0.12 * t)
+            Rectangle().fill(Color.black.opacity(GlassSettings.blackAlpha(for: t)))
+            // Only the rim: a top wash would make the header a lighter shade than the rest.
+            if t > 0 { SpecularSheen(strength: 0.27 * t) }
         }
         .ignoresSafeArea()
     }
-
-    private static let ink = Color(.sRGB, red: 8 / 255, green: 9 / 255, blue: 14 / 255, opacity: 1)
-
-    /// 1 (opaque) at Solid down to 0.64 at Clear.
-    static func shadeAlpha(_ t: Double) -> Double { 1 - 0.36 * t }
 
     /// Softer toward Solid, where little shows through anyway; 7 points at Clear.
     static func blurRadius(_ t: Double) -> Double { 7 + 23 * (1 - t) }
@@ -175,23 +176,19 @@ struct BehindWindowBlur: NSViewRepresentable {
     func updateNSView(_ v: NSVisualEffectView, context: Context) {}
 }
 
-/// Light catching the glass: a soft wash from the top edge and a brighter rim on the top-left,
-/// fading out toward the bottom-right, the way a pane lit from above reads.
+/// Light catching the glass: a brighter rim on the top-left fading out toward the bottom-right, the
+/// way a pane lit from above reads.
 struct SpecularSheen: View {
     var strength: Double
 
     var body: some View {
-        ZStack {
-            LinearGradient(colors: [Color.white.opacity(0.07 * strength), .clear],
-                           startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.22))
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(LinearGradient(colors: [Color.white.opacity(0.32 * strength),
-                                                      Color.white.opacity(0.06 * strength),
-                                                      Color.white.opacity(0.14 * strength)],
-                                             startPoint: .topLeading, endPoint: .bottomTrailing),
-                              lineWidth: 1)
-        }
-        .allowsHitTesting(false)
+        RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .strokeBorder(LinearGradient(colors: [QI.text.opacity(0.32 * strength),
+                                                  QI.text.opacity(0.06 * strength),
+                                                  QI.text.opacity(0.14 * strength)],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing),
+                          lineWidth: 1)
+            .allowsHitTesting(false)
     }
 }
 
@@ -240,7 +237,7 @@ struct RectButtonStyle: ButtonStyle {
             case .filled(let bg, let fg):
                 label.foregroundStyle(fg).background(shape.fill(bg))
             case .outline:
-                label.overlay { shape.strokeBorder(Color.white.opacity(0.16), lineWidth: 1) }
+                label.overlay { shape.strokeBorder(QI.text.opacity(0.16), lineWidth: 1) }
             case .quiet:
                 label.foregroundStyle(JC.secondaryStrong).padding(.horizontal, -6)
             }
@@ -248,6 +245,12 @@ struct RectButtonStyle: ButtonStyle {
         .opacity(configuration.isPressed ? 0.7 : 1)
         .contentShape(shape)
     }
+}
+
+extension QI {
+    /// Dims what is behind an overlay (launcher, onboarding, image viewer) and darkens drop shadows:
+    /// the system shadow color, dark in both appearances. A candidate for `Tokens.swift`.
+    static let scrim = Color(nsColor: .shadowColor)
 }
 
 struct Dot: View {

@@ -19,6 +19,10 @@ enum CommandCase: String, CaseIterable {
     case rewindTranscript, usageReport, searchConversation, buildHosts, upsertBuildHost, removeBuildHost
     case testBuildHost, generateBuildHostKey, remoteJobs, remoteJobLog, watchRemoteJob, cancelRemoteJob
     case setBuildRouting, cleanBuildHostMirrors
+    case interruptSession, messageWithMode, editQueuedMessage, handoffSession, listCheckpoints, checkpointDiff
+    case restoreCheckpoint, startTournament, telemetryReport, listTournaments, mergeTournamentWinner
+    case setPermissionMode, forkFromCheckpoint, backgroundTaskOutput
+    case listPages, readPage, removePage
 
     init(_ value: Command) {
         switch value {
@@ -78,6 +82,9 @@ enum CommandCase: String, CaseIterable {
         case .readableImage: self = .readableImage
         case .readFile: self = .readFile
         case .listAgentFiles: self = .listAgentFiles
+        case .listPages: self = .listPages
+        case .readPage: self = .readPage
+        case .removePage: self = .removePage
         case .uploadAttachment: self = .uploadAttachment
         case .listTranscripts: self = .listTranscripts
         case .transcriptTurns: self = .transcriptTurns
@@ -97,6 +104,20 @@ enum CommandCase: String, CaseIterable {
         case .cancelRemoteJob: self = .cancelRemoteJob
         case .setBuildRouting: self = .setBuildRouting
         case .cleanBuildHostMirrors: self = .cleanBuildHostMirrors
+        case .interruptSession: self = .interruptSession
+        case .messageWithMode: self = .messageWithMode
+        case .editQueuedMessage: self = .editQueuedMessage
+        case .handoffSession: self = .handoffSession
+        case .listCheckpoints: self = .listCheckpoints
+        case .checkpointDiff: self = .checkpointDiff
+        case .restoreCheckpoint: self = .restoreCheckpoint
+        case .startTournament: self = .startTournament
+        case .telemetryReport: self = .telemetryReport
+        case .listTournaments: self = .listTournaments
+        case .mergeTournamentWinner: self = .mergeTournamentWinner
+        case .setPermissionMode: self = .setPermissionMode
+        case .forkFromCheckpoint: self = .forkFromCheckpoint
+        case .backgroundTaskOutput: self = .backgroundTaskOutput
         }
     }
 }
@@ -108,7 +129,7 @@ enum EventCase: String, CaseIterable {
     case taskRemoved, claims, proposalUpserted, proposalRemoved, devices, pairingRequest
     case pairingResolved, remoteNetwork, turnsChanged, subagents, subagentTurnsChanged, localNetwork
     case daemonAccess, messageDelivery, turnMarker, agentNotification, buildHosts, remoteJobUpserted
-    case remoteJobOutput
+    case remoteJobOutput, readerDelta, tournamentUpdated
 
     init(_ value: ServerEvent) {
         switch value {
@@ -149,6 +170,8 @@ enum EventCase: String, CaseIterable {
         case .buildHosts: self = .buildHosts
         case .remoteJobUpserted: self = .remoteJobUpserted
         case .remoteJobOutput: self = .remoteJobOutput
+        case .readerDelta: self = .readerDelta
+        case .tournamentUpdated: self = .tournamentUpdated
         }
     }
 }

@@ -199,7 +199,7 @@ struct SubagentDot: View {
                 .frame(width: 7, height: 7)
                 .onAppear { dim = true }
                 .accessibilityLabel("Running")
-        case .done: Circle().fill(JC.green).frame(width: 7, height: 7).accessibilityLabel("Done")
+        case .done: Circle().fill(QI.textMuted).frame(width: 7, height: 7).accessibilityLabel("Done")
         case .failed: Circle().fill(JC.red).frame(width: 7, height: 7).accessibilityLabel("Stopped")
         }
     }

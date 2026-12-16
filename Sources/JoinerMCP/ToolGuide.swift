@@ -5,9 +5,13 @@ import JoinerProtocol
 public enum ToolProfile: String, Sendable, CaseIterable {
     /// Every visible tool. For harnesses that defer MCP tools behind their own tool search (Claude Code, Codex).
     case full
-    /// A small always-loaded set plus `joiner_help` (index, search, load a group) and `joiner_call`
-    /// (run any visible tool by name). For harnesses that put every tool schema in the prompt.
+    /// A small always-loaded set plus `joiner_help` (index, search, load a group), `joiner_call`
+    /// (run any visible tool by name) and `joiner_batch` (chain multiple tools in one turn).
+    /// For harnesses that put every tool schema in the prompt.
     case core
+    /// Minimal 3-tool frozen surface (`joiner_help`, `joiner_call`, `joiner_batch`) under ~700 tokens.
+    /// Eliminates tool-schema tax and never mutates `tools/list` mid-session, keeping KV prompt caches warm.
+    case nano
 }
 
 /// What the Mac has installed, found with file checks only (no processes), so the MCP bridge starts
@@ -102,7 +106,7 @@ extension ToolGroup {
         case .android: "Android emulator: boot, install, launch, keys, swipes, deep links, snapshots."
         case .browser: "Headless Chrome per agent: open, snapshot with refs, click, fill, console, network, screenshots, emulation, dev-server previews."
         case .appStore: "App Store Connect: apps, builds, TestFlight, listing text, reviews, listing lint and preview."
-        case .joiner: "Reach the user: notifications and blocking questions."
+        case .joiner: "Reach the user: notifications, blocking questions and pages they can open on their phone."
         case .coordination: "Other agents: peers, board tasks, file claims, messages, proposals."
         case .workspace: "Your own changes and pull request status."
         case .computer: "Mac apps in the background: accessibility tree with refs, window screenshots, click, type, keys, scroll, menus, waits. Never moves the owner's cursor."
@@ -110,18 +114,21 @@ extension ToolGroup {
     }
 }
 
-/// `joiner_help` and `joiner_call`: answered by the MCP bridge itself, no daemon round trip.
+/// `joiner_help`, `joiner_call` and `joiner_batch`: answered by the MCP bridge itself, no daemon round trip.
 public enum ToolGuide {
     public static let helpName = "joiner_help"
     public static let callName = "joiner_call"
+    public static let batchName = "joiner_batch"
+    /// Hard cap on steps per `joiner_batch` call so one call stays bounded.
+    public static let maxBatchSteps = 20
 
     /// Always listed in the core profile. Picked for the common path; the rest load on demand.
     public static let coreToolNames: Set<String> = [
-        "system_status", "wait_for_resources", "notify_user", "ask_user",
+        "system_status", "wait_for_resources", "notify_user", "ask_user", "page_save",
         "peers_list", "task_claim", "task_complete", "message_send", "lease_acquire", "lease_release",
         "sim_list", "sim_boot", "sim_shutdown", "sim_install", "sim_launch", "sim_screenshot", "xcode_build",
         "ui_tree", "ui_tap", "ui_type", "ui_wait_for", "app_logs",
-        "emu_list", "emu_boot", "emu_shutdown", "emu_install", "emu_launch", "emu_screenshot",
+        "emu_list", "emu_boot", "emu_run_apk", "emu_shutdown", "emu_install", "emu_launch", "emu_screenshot",
         "browser_open", "browser_snapshot", "browser_click", "browser_fill", "browser_screenshot", "browser_console", "preview_verify",
         "cu_apps",
     ]
@@ -139,6 +146,20 @@ public enum ToolGuide {
         "Runs any JoinerCode tool by name, including ones not in your tool list. Look the tool up with joiner_help first to get its parameters. Arguments are validated the same way as a direct call.",
         [str("tool", "Tool name, such as sim_open_url.", req: true),
          prop("object", "arguments", "The tool's arguments as an object.", req: false)],
+        .mutating, timeout: 3700)
+
+    public static let batch = makeTool(
+        batchName, "Run a pipeline or parallel fan-out of JoinerCode tools in one turn", .joiner,
+        "Runs up to 20 JoinerCode tools in a single call, eliminating model round-trips for multi-step device, browser or build workflows. Set parallel: true for concurrent read-only probes. In sequential mode, string arguments may reference prior outputs with $prev, $prev.json.<path>, $step.<aliasOrIndex> or $step.<aliasOrIndex>.json.<path> (e.g. $step.sims.json.simulators[0].udid). Default output mode 'summary' keeps intermediate noise out of context.",
+        [prop("array", "steps", "Ordered list of tool calls: each object has 'tool' (string), optional 'arguments' (object) and optional 'as' (short name for $step.<name>).", req: true,
+              extra: ["items": obj([
+                  str("tool", "Tool name to invoke.", req: true),
+                  prop("object", "arguments", "Tool arguments object.", req: false),
+                  str("as", "Optional step alias for later $step.<as> references."),
+              ])]),
+         bool("parallel", "Run all steps concurrently instead of sequentially. Ideal for read-only probes (system_status, sim_list, peers_list, changes_list). Default false."),
+         bool("stopOnError", "In sequential mode, stop on the first failing step. Default true."),
+         str("output", "What to return: 'summary' (default: brief earlier steps + full final step), 'last' (final step only) or 'all' (every step in full).", oneOf: ["summary", "last", "all"])],
         .mutating, timeout: 3700)
 
     // MARK: Rendering
@@ -173,9 +194,9 @@ public enum ToolGuide {
     }
 
     static func index(tools: [ToolDefinition], listed: Set<String>, skills: [Skill], host: HostCapabilities) -> String {
-        var out = ["JoinerCode tools by group. Names marked * are not in your tool list yet: run them with joiner_call, or load the group with joiner_help {group, load: true}."]
+        var out = ["JoinerCode tools by group. Names marked * are not in your tool list: run any tool with joiner_call or chain multiple steps in one turn with joiner_batch (prefer those over load: true to keep prompt caching intact)."]
         for g in ToolGroup.allCases {
-            let ts = tools.filter { $0.group == g && $0.name != helpName && $0.name != callName }
+            let ts = tools.filter { $0.group == g && $0.name != helpName && $0.name != callName && $0.name != batchName }
             guard !ts.isEmpty else { continue }
             let names = ts.map { listed.contains($0.name) ? $0.name : $0.name + "*" }.joined(separator: ", ")
             out.append("\n[\(g.helpName)] \(g.blurb)\n  \(names)")
@@ -235,13 +256,19 @@ public enum ToolGuide {
     static func instructions(profile: ToolProfile, tools: [ToolDefinition], skills: [Skill], host: HostCapabilities) -> String {
         let groups = ToolGroup.allCases.filter { g in tools.contains { $0.group == g } && g != .joiner }.map(\.helpName)
         var s = "JoinerCode tools for this Mac (groups: \(groups.joined(separator: ", "))). Several agents share the machine: call system_status before builds, simulator or emulator boots and encodes, and follow its verdict."
-        s += profile == .core
-            ? " Only the common tools are listed. joiner_help indexes and searches all of them; joiner_call runs any tool by name."
-            : " joiner_help indexes and searches every tool."
+        switch profile {
+        case .nano:
+            s += " Frozen minimal tool surface: use joiner_help to search tools, joiner_call to run one, and joiner_batch to chain multi-step device/browser flows in one turn."
+        case .core:
+            s += " Only the common tools are listed. joiner_help indexes and searches all of them; joiner_call runs any tool by name; joiner_batch chains multi-step flows in one turn."
+        case .full:
+            s += " joiner_help indexes and searches every tool; joiner_batch chains multi-step flows in one turn."
+        }
         if !skills.isEmpty {
             s += " Workflow skills: " + skills.map(\.name).joined(separator: ", ") + " (read with joiner_help {skill})."
         }
         s += " Prefer accessibility trees (ui_tree, browser_snapshot) over screenshots for reading screens."
+        s += " When the user asks for an HTML page, report or artifact, write the file and call page_save so they can open it on their phone."
         if !host.summary.isEmpty { s += " " + host.summary }
         return s
     }

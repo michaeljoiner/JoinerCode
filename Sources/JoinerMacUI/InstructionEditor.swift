@@ -18,7 +18,7 @@ struct CodeEditor: NSViewRepresentable {
         tv.isRichText = false
         tv.allowsUndo = true
         tv.font = .monospacedSystemFont(ofSize: JC.Size.bodyLarge, weight: .regular)
-        tv.textColor = NSColor(white: 0.92, alpha: 1)
+        tv.textColor = QI.nsColor(QI.Hex.text)
         tv.insertionPointColor = .white
         tv.drawsBackground = false
         tv.isAutomaticQuoteSubstitutionEnabled = false

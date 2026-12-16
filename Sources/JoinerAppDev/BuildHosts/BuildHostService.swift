@@ -70,6 +70,9 @@ public actor BuildHostService {
     /// the job starts and the host reports busy, they read as busy, so the next agent gets another one.
     private var reserved: [String: Date] = [:]
     public static let reserveFor: TimeInterval = 120
+    /// How often a job waiting for a busy computer looks for a free one.
+    var moveCheckEvery: Duration = .seconds(15)
+    func setMoveCheck(_ d: Duration) { moveCheckEvery = d }
 
     /// Holds `name` for the job an agent was just told to run there.
     public func reserve(_ name: String, seconds: TimeInterval = BuildHostService.reserveFor, now: Date = Date()) {
@@ -340,23 +343,36 @@ public actor BuildHostService {
         if ShellQuote.unsendable(words) != nil { throw BuildHostError("The command contains a NUL character.") }
 
         let commandText = words.count == 1 ? words[0] : ShellQuote.join(words)
-        let (host, h) = try await pickHost(req.host, command: commandText)
+        var (host, h) = try await pickHost(req.host, command: commandText)
         // Taken now, not once the lock and sync are done, so a second job picks another computer.
         reserve(host.name)
-        let os = HostOS(host)
-        jobs.update(jobID) { $0.host = host.name }
-        if let why = BuildHostRouting.staysLocalReason(commandText) { say("note: \(why); it may fail on \(host.name).") }
-        if let why = BuildHostRouting.cannotRunReason(commandText, host: host, health: h) { say("note: \(why).") }
-        for w in h.warnings { say("note: \(w).") }
-
+        defer { unreserve(host.name) }
+        var os = HostOS(host)
+        let lock: RemoteCommand
+        while true {
+            let name = host.name
+            jobs.update(jobID) { $0.host = name }
+            if let why = BuildHostRouting.staysLocalReason(commandText) { say("note: \(why); it may fail on \(name).") }
+            if let why = BuildHostRouting.cannotRunReason(commandText, host: host, health: h) { say("note: \(why).") }
+            for w in h.warnings { say("note: \(w).") }
+            // A named computer is waited for; one JoinerCode picked is only the best guess so far.
+            switch try await lockOrMove(host, os: os, label: req.label, command: commandText, mayMove: req.host == nil, say: say) {
+            case .locked(let c): lock = c
+            case .move(let to, let health):
+                say("\(to.name) is free now; running there instead of waiting for \(name).")
+                unreserve(name)
+                (host, h) = (to, health)
+                os = HostOS(host)
+                continue
+            }
+            break
+        }
         let root = host.resolvedRemoteRoot
         let slug = ProjectMirror.slug(for: req.projectRoot)
-        let lock = try await acquireLock(host, os: os, root: root, label: req.label, say: say)
         health[host.name]?.busyWith = req.label
         defer {
             lock.cancel(grace: .seconds(15))   // closing stdin releases it; the rest is a backstop
             health[host.name]?.busyWith = nil
-            unreserve(host.name)
         }
 
         // Sync.
@@ -430,10 +446,62 @@ public actor BuildHostService {
             if fits.isEmpty, !all.isEmpty, let command {
                 throw BuildHostError("No build computer can run that: " + all.map { "\($0.host.name): \(BuildHostRouting.cannotRunReason(command, host: $0.host, health: $0.health) ?? "busy or unhealthy")" }.joined(separator: "; ") + ".")
             }
-            throw BuildHostError("No build computer can take it now: " + all.map { "\($0.host.name): \($0.health.blockers.joined(separator: ", "))" }.joined(separator: "; ") + ".")
+            // A healthy host has no blockers; then it was passed over because it can't run this command
+            // (or is busy), which used to print as an empty reason ("mini: ;").
+            throw BuildHostError("No build computer can take it now: " + all.map { c -> String in
+                let why = c.health.blockers.isEmpty
+                    ? (command.flatMap { BuildHostRouting.cannotRunReason($0, host: c.host, health: c.health) }
+                       ?? c.health.busyWith.map { "running \"\($0)\"" } ?? "busy")
+                    : c.health.blockers.joined(separator: ", ")
+                return "\(c.host.name): \(why)"
+            }.joined(separator: "; ") + ".")
         }
         c.host.os = c.host.os ?? c.health.os
         return (c.host, c.health)
+    }
+
+    enum LockOutcome: Sendable { case locked(RemoteCommand), move(BuildHost, BuildHostHealth) }
+
+    /// The lock on `host`, or (with `mayMove`) another computer that came free while its lock was held by
+    /// another job. The other one is reserved before this returns.
+    func lockOrMove(_ host: BuildHost, os: HostOS, label: String, command: String, mayMove: Bool,
+                    say: @escaping @Sendable (String) -> Void) async throws -> LockOutcome {
+        let root = host.resolvedRemoteRoot
+        guard mayMove, hosts().contains(where: { $0.enabled && $0.name != host.name }) else {
+            return .locked(try await acquireLock(host, os: os, root: root, label: label, say: say))
+        }
+        let every = moveCheckEvery
+        return try await withThrowingTaskGroup(of: LockOutcome.self) { group in
+            group.addTask { .locked(try await self.acquireLock(host, os: os, root: root, label: label, say: say)) }
+            group.addTask {
+                // Other computers can't tell this one when they finish, so it asks, only while waiting.
+                while true {
+                    try await Task.sleep(for: every)
+                    if let c = await self.takeFree(besides: host.name, command: command) { return .move(c.host, c.health) }
+                }
+            }
+            defer { group.cancelAll() }
+            guard let first = try await group.next() else { throw CancellationError() }
+            guard case .move(let to, _) = first else { return first }
+            group.cancelAll()
+            // The lock may have come in the same moment: let it go, the job runs on the other one.
+            do {
+                if case .locked(let c)? = try await group.next() { c.cancel(grace: .seconds(15)) }
+            } catch {}
+            if Task.isCancelled { unreserve(to.name); throw CancellationError() }
+            return first
+        }
+    }
+
+    /// A free computer other than `name` that can run `command`, reserved for the caller.
+    private func takeFree(besides name: String, command: String) async -> (host: BuildHost, health: BuildHostHealth)? {
+        let all = await healthOfAll(maxAge: 5, enabledOnly: true).filter { $0.host.name != name }
+        guard !Task.isCancelled, var c = BuildHostRouting.pick(all, command: command) else { return nil }
+        // Another waiting job may have taken it while the probes ran.
+        guard withHold(c.health).idle else { return nil }
+        c.host.os = c.host.os ?? c.health.os
+        reserve(c.host.name)
+        return c
     }
 
     /// Starts the lock holder and waits until it holds the build computer's lock. Its "busy, waiting"

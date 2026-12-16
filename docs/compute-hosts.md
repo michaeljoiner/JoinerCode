@@ -10,8 +10,13 @@ and `RemoteJobs.swift`.
 A computer reachable by ssh with a key. The OS is found on first contact and saved (`os`, `shell` in
 `build-hosts.json`). Supported: Mac (zsh), Linux (bash), Windows 10/11 (OpenSSH server, Windows PowerShell 5.1
 or PowerShell 7, `tar.exe`). The probe reports what each host can build (xcode, swift, cargo, dotnet, msvc,
-gradle, node, docker, go), and routing only sends a command where its tools exist: Xcode work to a Mac,
-`dotnet` and `msbuild` to Windows, generic tools to any host that has them.
+gradle, node, docker, go, java, android), and routing only sends a command where its tools exist: Xcode work
+to a Mac, `dotnet` and `msbuild` to Windows, generic tools to any host that has them. `android` means
+`ANDROID_HOME` or `ANDROID_SDK_ROOT` names an SDK with a `platforms` folder. A Gradle build goes only to a
+host known to have both `java` and `android`.
+
+`local.properties` is never copied: it names this computer's SDK folder. On Windows, `gradlew` in a command
+runs the project's `gradlew.bat`, or the wrapper jar with `java` when there is none.
 
 OS detection runs `uname -s`: `Darwin` is a Mac, `Linux` is Linux, `MINGW`/`MSYS`/`CYGWIN` is Windows. Windows
 OpenSSH defaults to cmd.exe, where `uname` fails with an ordinary exit code, so any failure that is not ssh's own
@@ -154,6 +159,6 @@ with an optional host. JoinerCode never rewrites a command; the gate replies wit
 - `always`: send it to a fitting host, which may mean waiting for its turn there.
 
 Commands that stay local under every mode: archives, signing, notarization, simulator and device tools,
-Gradle, encodes and local models. A command needs a Mac when it uses Xcode or Swift on Apple platforms, and
+Gradle device tasks (install, connected tests), encodes and local models. A command needs a Mac when it uses Xcode or Swift on Apple platforms, and
 a host that lacks the tool is not a candidate. Each (session, command) is told once; running the same command
 again means "run it here".

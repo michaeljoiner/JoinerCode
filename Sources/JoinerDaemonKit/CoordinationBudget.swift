@@ -67,6 +67,13 @@ extension Daemon {
 
     func accountCoordinatorTokens(_ s: Session, payload: Data) {
         guard let total = Self.statusLineTokenTotal(payload) else { return }
+        accountCoordinatorTokens(s, total: total)
+    }
+
+    /// `total`: the input and output tokens the session's process has used so far, from a status line or,
+    /// for a chat session, summed by the daemon at each turn's end (`chatTurnCompleted`). A smaller total
+    /// than last time is a new process, counted from zero.
+    func accountCoordinatorTokens(_ s: Session, total: Int) {
         let now = Date()
         var ledger = coord.extras.ledgers[s.projectID] ?? TokenLedger(day: TokenLedger.dayKey(now))
         let countFirst = Calendar.current.isDate(s.startedAt, inSameDayAs: now) && (s.runs ?? 1) == 1

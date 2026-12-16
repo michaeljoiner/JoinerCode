@@ -1,0 +1,269 @@
+{
+  "version": 1,
+  "about": "Shared terminal replay corpus: PTY bytes in, visible screen out. Read by Tests/JoinerDaemonKitTests/ReplayCorpusTests.swift (Mac, libghostty-vt), Apps/Android/app/src/test/java/com/joinercode/android/ReplayCorpusTest.kt (Android TerminalEngine) and Apps/Windows/crates/jc-term/tests/replay_corpus.rs (Windows, alacritty_terminal). Format and rules: README.md next to this file.",
+  "cases": [
+    {
+      "name": "wrap.exact-width-then-newline",
+      "about": "A line exactly as wide as the screen, then CR LF, must not leave a blank row (deferred wrap). A longer line wraps; a line feed on the last row scrolls.",
+      "source": "synthetic",
+      "cols": 10,
+      "rows": 4,
+      "steps": [
+        { "feed": "0123456789\r\nnext" },
+        { "expect": { "lines": ["0123456789", "next"], "cursor": [1, 4] } },
+        { "feed": "\r\n0123456789AB" },
+        { "expect": { "lines": ["0123456789", "next", "0123456789", "AB"], "cursor": [3, 2] } },
+        { "feed": "\r\nX" },
+        { "expect": { "lines": ["next", "0123456789", "AB", "X"], "cursor": [3, 1] } }
+      ]
+    },
+    {
+      "name": "scroll.output-longer-than-screen",
+      "about": "Only the last rows stay on the visible screen. Mirrors ScreenModelTests.scrolledOutLinesAreGone.",
+      "source": "synthetic",
+      "cols": 20,
+      "rows": 4,
+      "steps": [
+        { "feed": "line 1\r\nline 2\r\nline 3\r\nline 4\r\nline 5\r\nline 6\r\nline 7\r\nline 8\r\nline 9\r\nline 10" },
+        { "expect": { "lines": ["line 7", "line 8", "line 9", "line 10"], "cursor": [3, 7] } }
+      ]
+    },
+    {
+      "name": "redraw.carriage-return-spinner",
+      "about": "A spinner redrawn in place with CR, then replaced after an erase. A shorter overwrite without an erase leaves the old tail.",
+      "source": "synthetic",
+      "cols": 24,
+      "rows": 4,
+      "steps": [
+        { "feed": "$ build\r\n⠋ Compiling 1/3" },
+        { "expect": { "lines": ["$ build", "⠋ Compiling 1/3"] } },
+        { "feed": "\r⠙ Compiling 2/3" },
+        { "expect": { "lines": ["$ build", "⠙ Compiling 2/3"] } },
+        { "feed": "\r\u001b[2K✓ Done" },
+        { "expect": { "lines": ["$ build", "✓ Done"], "cursor": [1, 6] } },
+        { "feed": "\rOK" },
+        { "expect": { "lines": ["$ build", "OKDone"], "cursor": [1, 2] } }
+      ]
+    },
+    {
+      "name": "redraw.erase-lines-and-rerender",
+      "about": "An inline renderer erases its previous frame line by line (EL 2, cursor up, column 1) and draws a shorter one. Rows the new frame doesn't reach stay blank.",
+      "source": "synthetic, the erase-lines sequence inline TUI renderers emit",
+      "cols": 30,
+      "rows": 6,
+      "steps": [
+        { "feed": "> fix the bug\r\n" },
+        { "feed": "╭────────╮\r\n│ Think  │\r\n╰────────╯" },
+        { "expect": { "lines": ["> fix the bug", "╭────────╮", "│ Think  │", "╰────────╯"], "cursor": [3, 10] } },
+        { "feed": "\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[G" },
+        { "expect": { "lines": ["> fix the bug"], "cursor": [1, 0] } },
+        { "feed": "● Done in 2s\r\n  1 file changed" },
+        { "expect": { "lines": ["> fix the bug", "● Done in 2s", "  1 file changed"], "cursor": [2, 16] } }
+      ]
+    },
+    {
+      "name": "redraw.permission-menu-moves-then-clears",
+      "about": "Claude's permission dialog, its selection moved down by redrawing two rows, then the whole dialog erased with ED 0 and replaced.",
+      "source": "dialog text from Tests/JoinerDaemonKitTests/ScreenFallbackTests.swift (\"as the CLI prints it\"); the redraw steps are synthetic",
+      "cols": 60,
+      "rows": 10,
+      "steps": [
+        { "feed": " Bash command\r\n npm test\r\n This command requires approval\r\n Do you want to proceed?\r\n ❯ 1. Yes\r\n   2. Yes, and do not ask again for: npm test\r\n   3. No\r\n Esc to cancel · Tab to amend\r\n" },
+        { "expect": { "lines": [" Bash command", " npm test", " This command requires approval", " Do you want to proceed?", " ❯ 1. Yes", "   2. Yes, and do not ask again for: npm test", "   3. No", " Esc to cancel · Tab to amend"], "cursor": [8, 0] } },
+        { "feed": "\u001b[4A\r\u001b[2K   1. Yes\r\n\u001b[2K ❯ 2. Yes, and do not ask again for: npm test" },
+        { "expect": { "lines": [" Bash command", " npm test", " This command requires approval", " Do you want to proceed?", "   1. Yes", " ❯ 2. Yes, and do not ask again for: npm test", "   3. No", " Esc to cancel · Tab to amend"], "cursor": [5, 45] } },
+        { "feed": "\u001b[5A\r\u001b[J● Bash(npm test)\r\n  └ Running..." },
+        { "expect": { "lines": ["● Bash(npm test)", "  └ Running..."], "cursor": [1, 14] } }
+      ]
+    },
+    {
+      "name": "region.status-line-stays",
+      "about": "A scroll region above a status line: output scrolls inside the region and the last row stays. Resetting the region (CSI r) and rewriting the status row.",
+      "source": "synthetic",
+      "cols": 20,
+      "rows": 5,
+      "steps": [
+        { "feed": "\u001b[5;1H-- status --" },
+        { "feed": "\u001b[1;4r" },
+        { "expect": { "lines": ["", "", "", "", "-- status --"], "cursor": [0, 0] } },
+        { "feed": "l1\r\nl2\r\nl3\r\nl4\r\nl5\r\nl6" },
+        { "expect": { "lines": ["l3", "l4", "l5", "l6", "-- status --"], "cursor": [3, 2] } },
+        { "feed": "\u001b[r\u001b[5;1H\u001b[2K-- done --" },
+        { "expect": { "lines": ["l3", "l4", "l5", "l6", "-- done --"], "cursor": [4, 10] } }
+      ]
+    },
+    {
+      "name": "edit.insert-delete-erase-chars",
+      "about": "ICH, DCH and ECH edit a line in place.",
+      "source": "synthetic",
+      "cols": 20,
+      "rows": 4,
+      "steps": [
+        { "feed": "hello world" },
+        { "feed": "\u001b[1;6H\u001b[3@" },
+        { "expect": { "lines": ["hello    world"], "cursor": [0, 5] } },
+        { "feed": "\u001b[1;1H\u001b[2P" },
+        { "expect": { "lines": ["llo    world"], "cursor": [0, 0] } },
+        { "feed": "\u001b[1;1H\u001b[3X" },
+        { "expect": { "lines": ["       world"], "cursor": [0, 0] } }
+      ]
+    },
+    {
+      "name": "alt.enter-draw-exit-restores-main",
+      "about": "Mode 1049: the alternate screen starts clear, its redraws stay there, and leaving it brings back the main screen and the saved cursor. Entering again starts clear again.",
+      "source": "synthetic",
+      "cols": 20,
+      "rows": 4,
+      "steps": [
+        { "feed": "shell$ " },
+        { "expect": { "lines": ["shell$"], "cursor": [0, 7] } },
+        { "feed": "\u001b[?1049h\u001b[H\u001b[2JEDIT 1\r\n~\r\n~" },
+        { "expect": { "lines": ["EDIT 1", "~", "~"] } },
+        { "feed": "\u001b[1;6H2" },
+        { "expect": { "lines": ["EDIT 2", "~", "~"] } },
+        { "feed": "\u001b[?1049l" },
+        { "expect": { "lines": ["shell$"], "cursor": [0, 7] } },
+        { "feed": "ls" },
+        { "expect": { "lines": ["shell$ ls"], "cursor": [0, 9] } },
+        { "feed": "\u001b[?1049h\u001b[HTOP" },
+        { "expect": { "lines": ["TOP"] } },
+        { "feed": "\u001b[?1049l" },
+        { "expect": { "lines": ["shell$ ls"], "cursor": [0, 9] } }
+      ]
+    },
+    {
+      "name": "alt.resize-while-in-alternate",
+      "about": "The window grows while a full-screen app is up; the app repaints at the new size. Leaving the alternate screen shows the main screen unchanged and the cursor where it was saved.",
+      "source": "synthetic",
+      "cols": 20,
+      "rows": 6,
+      "steps": [
+        { "feed": "one\r\ntwo\r\nthree" },
+        { "feed": "\u001b[?1049h\u001b[H\u001b[2JTUI 20x6" },
+        { "expect": { "lines": ["TUI 20x6"] } },
+        { "resize": { "cols": 30, "rows": 8 } },
+        { "feed": "\u001b[H\u001b[2JTUI 30x8\u001b[8;1Hbottom" },
+        { "expect": { "lines": ["TUI 30x8", "", "", "", "", "", "", "bottom"], "cursor": [7, 6] } },
+        { "feed": "\u001b[?1049l" },
+        { "expect": { "lines": ["one", "two", "three"], "cursor": [2, 5] } },
+        { "feed": "!" },
+        { "expect": { "lines": ["one", "two", "three!"] } }
+      ]
+    },
+    {
+      "name": "resize.shrink-rows-keeps-cursor-line",
+      "about": "Fewer rows with the cursor on the last row: the rows above it leave the screen, the cursor's row stays.",
+      "source": "synthetic",
+      "cols": 20,
+      "rows": 6,
+      "steps": [
+        { "feed": "a\r\nb\r\nc\r\nd\r\ne\r\nf" },
+        { "expect": { "lines": ["a", "b", "c", "d", "e", "f"], "cursor": [5, 1] } },
+        { "resize": { "cols": 20, "rows": 4 } },
+        { "expect": { "lines": ["c", "d", "e", "f"], "cursor": [3, 1] } },
+        { "feed": "\r\ng" },
+        { "expect": { "lines": ["d", "e", "f", "g"], "cursor": [3, 1] } }
+      ]
+    },
+    {
+      "name": "resize.shrink-rows-blank-below-cursor",
+      "about": "Fewer rows when the rows below the cursor are blank: nothing visible moves.",
+      "source": "synthetic",
+      "cols": 20,
+      "rows": 6,
+      "steps": [
+        { "feed": "a\r\nb" },
+        { "resize": { "cols": 20, "rows": 4 } },
+        { "expect": { "lines": ["a", "b"], "cursor": [1, 1] } }
+      ]
+    },
+    {
+      "name": "resize.repaint-after-column-change",
+      "about": "Short lines survive a narrower screen. After each size change the app clears and repaints, and the repaint wraps at the new width.",
+      "source": "synthetic",
+      "cols": 20,
+      "rows": 4,
+      "steps": [
+        { "feed": "ab\r\ncd" },
+        { "resize": { "cols": 10, "rows": 4 } },
+        { "expect": { "lines": ["ab", "cd"] } },
+        { "feed": "\u001b[H\u001b[2J0123456789AB\r\nend" },
+        { "expect": { "lines": ["0123456789", "AB", "end"], "cursor": [2, 3] } },
+        { "resize": { "cols": 16, "rows": 4 } },
+        { "feed": "\u001b[H\u001b[2J0123456789ABCDEF!" },
+        { "expect": { "lines": ["0123456789ABCDEF", "!"], "cursor": [1, 1] } }
+      ]
+    },
+    {
+      "name": "unicode.wide-emoji-and-wrap",
+      "about": "CJK and emoji take two columns, accented and symbol characters one. The '|' written by absolute position only lines up when every width is right, so engines that can't report the cursor still check widths. A wide character that doesn't fit in the last column wraps whole.",
+      "source": "synthetic",
+      "cols": 12,
+      "rows": 4,
+      "steps": [
+        { "feed": "日本語ok" },
+        { "expect": { "lines": ["日本語ok"], "cursor": [0, 8] } },
+        { "feed": "\r\n🙂 é ✓" },
+        { "expect": { "lines": ["日本語ok", "🙂 é ✓"], "cursor": [1, 6] } },
+        { "feed": "\u001b[1;9H|\u001b[2;7H|" },
+        { "expect": { "lines": ["日本語ok|", "🙂 é ✓|"] } },
+        { "feed": "\u001b[3;1Habcdefghijk字" },
+        { "expect": { "lines": ["日本語ok|", "🙂 é ✓|", "abcdefghijk", "字"], "cursor": [3, 2] } }
+      ]
+    },
+    {
+      "name": "unicode.combining-mark",
+      "about": "A combining mark joins the character before it and takes no column.",
+      "source": "synthetic",
+      "cols": 10,
+      "rows": 4,
+      "steps": [
+        { "feed": "cafe\u0301!" },
+        { "feed": "\u001b[1;6H|" },
+        { "expect": { "lines": ["cafe\u0301!|"] } }
+      ],
+      "skip": {
+        "android": "TerminalEngine.print returns early when charWidth is 0, so combining marks are dropped and the row reads \"cafe!|\". Remove this skip when the engine keeps them."
+      }
+    },
+    {
+      "name": "sync.synchronized-update-frame",
+      "about": "A frame inside a synchronized update (mode 2026) shows in full once the update ends.",
+      "source": "synthetic",
+      "cols": 20,
+      "rows": 4,
+      "steps": [
+        { "feed": "frame 1\r\nstatus: a" },
+        { "expect": { "lines": ["frame 1", "status: a"] } },
+        { "feed": "\u001b[?2026h\u001b[H\u001b[2Kframe 2\r\n\u001b[2Kstatus: b\u001b[?2026l" },
+        { "expect": { "lines": ["frame 2", "status: b"], "cursor": [1, 9] } }
+      ]
+    },
+    {
+      "name": "split.osc-and-hyperlinks-across-reads",
+      "about": "Title, program status (OSC 7501) and hyperlink sequences draw nothing, even when a read ends inside one. The feed list is the chunking; byte-by-byte mode splits further.",
+      "source": "synthetic",
+      "cols": 20,
+      "rows": 4,
+      "steps": [
+        { "feed": ["\u001b]0;agent: wor", "king\u0007$ \u001b]7501;state=work", "ing\u0007\u001b]8;;https://example.com\u001b\\li", "nk\u001b]8;;\u001b\\ done"] },
+        { "expect": { "lines": ["$ link done"], "cursor": [0, 11] } }
+      ]
+    },
+    {
+      "name": "reset.ris-before-replay",
+      "about": "ESC c (full reset) leaves the alternate screen and empties the screen, as before the replay the phones receive after it.",
+      "source": "synthetic; the phones' engines document ESC c as the start of a replay (TerminalEngine.reset in TerminalEngine.kt)",
+      "cols": 20,
+      "rows": 4,
+      "steps": [
+        { "feed": "old\r\nstuff\u001b[?1049h\u001b[HALT" },
+        { "expect": { "lines": ["ALT"] } },
+        { "feed": "\u001bcfresh" },
+        { "expect": { "lines": ["fresh"], "cursor": [0, 5] } },
+        { "feed": "\r\nnext" },
+        { "expect": { "lines": ["fresh", "next"], "cursor": [1, 4] } }
+      ]
+    }
+  ]
+}

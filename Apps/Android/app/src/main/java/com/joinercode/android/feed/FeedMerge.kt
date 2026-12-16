@@ -71,6 +71,13 @@ object FeedMerge {
         return m.contains("did not answer in time") || m.contains("Lost the connection")
     }
 
+    /** The gateway remembered the request ID across a restart and refused to forward it again. */
+    fun isAmbiguousReceipt(message: String?): Boolean =
+        message?.lowercase()?.contains("may already have arrived") == true
+
+    fun deliveryReceiptUncertain(e: Throwable): Boolean =
+        isAmbiguousReceipt((e as? RequestError)?.message)
+
     sealed interface SendResult {
         data object Sent : SendResult
         data object Queued : SendResult

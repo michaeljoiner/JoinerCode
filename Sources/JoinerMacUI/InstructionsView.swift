@@ -153,7 +153,7 @@ struct InstructionsView: View {
                 .padding(.horizontal, 16).padding(.vertical, 14)
             }
         }
-        .background(Color.white.opacity(0.025))
+        .background(QI.text.opacity(0.025))
     }
 
     private func budget(_ tokens: Int) -> some View {
@@ -164,7 +164,7 @@ struct InstructionsView: View {
                 .fixedSize(horizontal: false, vertical: true)
             GeometryReader { g in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.09))
+                    Capsule().fill(QI.text.opacity(0.09))
                     Capsule().fill(frac > 0.1 ? JC.amber : JC.blue).frame(width: max(3, g.size.width * frac))
                 }
             }
