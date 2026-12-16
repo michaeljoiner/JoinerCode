@@ -35,7 +35,7 @@ enum NotificationSounds {
     /// Names for the classic tones whose file names don't say what they are.
     private static let knownNames: [String: String] = [
         "sms-received1": "Tri-tone", "sms-received2": "Chime", "sms-received3": "Glass", "sms-received4": "Horn",
-        "sms-received5": "Bell", "sms-received6": "Electronic", "new-mail": "New Mail", "mail-sent": "Mail Sent",
+        "sms-received5": "Bell", "sms-received6": "Electronic", "new-mail": "New mail", "mail-sent": "Mail sent",
         "Tink": "Tink", "Tock": "Tock", "payment_success": "Payment",
     ]
 

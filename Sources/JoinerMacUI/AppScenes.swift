@@ -45,29 +45,31 @@ struct AppCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Button("New Agent…") { model.openLauncher() }.keyboardShortcut("n")
-            Button("New One-Off Agent…") { model.openLauncher(project: Project.generalID) }.keyboardShortcut("n", modifiers: [.command, .shift])
-            Button("Add Project…") { if let p = model.addProjectFromFolder() { model.select(.project(p.id)) } }
+            Button("New agent…") { model.openLauncher() }.keyboardShortcut("n")
+            Button("New one-off agent…") { model.openLauncher(project: Project.generalID) }.keyboardShortcut("n", modifiers: [.command, .shift])
+            Button("Add project…") { if let p = model.addProjectFromFolder() { model.select(.project(p.id)) } }
                 .keyboardShortcut("o")
         }
         CommandGroup(replacing: .sidebar) { SidebarMenuItem() }
         CommandGroup(after: .sidebar) {
-            // The header's tools (Board, Devices, Browser, Instructions, Past Conversations, Store
-            // Listing, Side by Side) for the project on screen.
+            // The agent on screen: Find, Open in Terminal or Back to chat (also in its "..." menu).
+            AgentViewMenuItems(model: model)
+            Divider()
+            // The project's panels and pages (Board, Devices, Browser, Images, Instructions, Past
+            // conversations, Store listing, Side by side) for the project on screen.
             HeaderToolMenuItems(model: model)
             Divider()
         }
         CommandGroup(after: .toolbar) {
             ZoomMenuItems(model: model)
-            TerminalStyleMenu()
             Divider()
         }
         CommandMenu("Go") {
-            Button("Overview") { model.select(.overview) }.keyboardShortcut("1")
+            Button("Inbox") { model.select(.overview) }.keyboardShortcut("1")
             Divider()
-            Button("Command Palette") { withAnimation(.smooth(duration: 0.15)) { model.showPalette.toggle() } }
+            Button("Command palette") { withAnimation(.smooth(duration: 0.15)) { model.showPalette.toggle() } }
                 .keyboardShortcut("k")
-            Button("Side Chat") {
+            Button("Side chat") {
                 withAnimation(.smooth(duration: 0.2)) {
                     model.sideChatSession = model.sideChatSession == nil ? model.paletteCurrentSession?.id : nil
                 }
@@ -76,14 +78,14 @@ struct AppCommands: Commands {
         }
         // Takes every app back from every agent at once (`cu_stop_all`); each one's card has its own Stop.
         CommandMenu("Control") {
-            Button("Stop Computer Use") {
+            Button("Stop computer use") {
                 let tools = model.tools
                 Task { _ = await tools.call("cu_stop_all", [:], timeout: .seconds(10)) }
             }
             .keyboardShortcut(".", modifiers: [.command, .option])
             Divider()
             // AppModel's key monitor takes ⌥⌘V first, so it also works while a terminal has focus.
-            Button("Dictate to Agent") {
+            Button("Dictate to agent") {
                 if let s = model.paletteCurrentSession, s.state != .exited { TerminalDictation.shared.toggle(runKey: s.runKey) }
             }
             .keyboardShortcut("v", modifiers: [.command, .option])
@@ -101,9 +103,9 @@ private struct ZoomMenuItems: View {
     private var scale: UIScale { .shared }
 
     var body: some View {
-        Button("Zoom In") { model.zoom(.in) }.keyboardShortcut("+").disabled(!scale.canZoomIn)
-        Button("Zoom Out") { model.zoom(.out) }.keyboardShortcut("-").disabled(!scale.canZoomOut)
-        Button("Actual Size") { model.zoom(.reset) }.keyboardShortcut("0").disabled(scale.isActualSize)
+        Button("Zoom in") { model.zoom(.in) }.keyboardShortcut("+").disabled(!scale.canZoomIn)
+        Button("Zoom out") { model.zoom(.out) }.keyboardShortcut("-").disabled(!scale.canZoomOut)
+        Button("Actual size") { model.zoom(.reset) }.keyboardShortcut("0").disabled(scale.isActualSize)
     }
 }
 
@@ -172,7 +174,7 @@ struct MenuBarContent: View {
             }
             HStack {
                 Button("Open JoinerCode") { model.showMainWindow() }
-                Button("New Agent…") { model.openLauncher(); model.showMainWindow() }
+                Button("New agent…") { model.openLauncher(); model.showMainWindow() }
                 Spacer()
                 SettingsLink { Text("Settings…") }
                 Button("Quit") { NSApp.terminate(nil) }
@@ -238,5 +240,29 @@ private struct DemoSettingsOpener: View {
             try? await Task.sleep(for: .milliseconds(1500))
             openSettings()
         }
+    }
+}
+
+/// View > Find (⌘F), Open in Terminal and Back to chat, for the agent on screen. Find is listed only
+/// for a chat session, so ⌘F still reaches a terminal's own find everywhere else.
+struct AgentViewMenuItems: View {
+    let model: AppModel
+
+    var body: some View {
+        Group {
+            if let s = model.paletteCurrentSession {
+                let items = AgentMenuItem.items(AgentMenuItem.Facts(session: s, model: model))
+                if items.contains(.find) {
+                    Button("Find") { model.showReaderFind() }.keyboardShortcut("f")
+                }
+                if items.contains(.openInTerminal) {
+                    Button("Open in Terminal") { model.openInTerminal(s) }
+                }
+                if items.contains(.backToChat) {
+                    Button("Back to chat") { model.backToChat(s) }
+                }
+            }
+        }
+        .environment(model)
     }
 }

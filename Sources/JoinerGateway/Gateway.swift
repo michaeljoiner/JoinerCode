@@ -76,6 +76,7 @@ public actor Gateway: RemoteControl {
     private let config: GatewayConfiguration
     private let hub: EventHub
     private var store: DeviceStore
+    private var messageReceipts: MessageReceipts
     private var notifier: PushNotifier?
     private var key: Curve25519.KeyAgreement.PrivateKey?
     private var publish: (@Sendable (ServerEvent) -> Void)?
@@ -119,6 +120,7 @@ public actor Gateway: RemoteControl {
         config = configuration
         port = configuration.port
         store = DeviceStore(directory: configuration.directory)
+        messageReceipts = MessageReceipts(directory: configuration.directory)
         hub = EventHub(socket: configuration.daemonSocket, capacity: configuration.ringCapacity,
                        linger: configuration.hubLinger, log: configuration.log)
     }
@@ -294,9 +296,10 @@ public actor Gateway: RemoteControl {
         // Takes effect on the phone's next command, connected or not. A connected phone is told at once
         // (a second welcome on the open link; builds that don't expect one ignore it), so it can hide
         // what it may no longer use before a command is refused.
+        let features = await hub.daemonFeatures
         for l in links.values where l.deviceID == deviceID {
             l.setReadOnly(readOnly)
-            l.enqueue(.welcome(RemoteWelcome(runID: hub.runID, resumed: true, readOnly: readOnly)))
+            l.enqueue(.welcome(RemoteWelcome(runID: hub.runID, resumed: true, readOnly: readOnly, features: features)))
         }
         config.log("remote: a device is now \(readOnly ? "watch-only" : "allowed to act")")
         publishDevices()
@@ -747,7 +750,12 @@ public actor Gateway: RemoteControl {
         if let s = seen[seenKey] {
             switch s.outcome {
             case nil:
-                return   // still running; its reply goes out when it comes
+                // A reconnect can replace the socket before the daemon replies. Keep
+                // the original request, but return its result on the retrying link.
+                if let gid = routes.first(where: { $0.value.seenKey == seenKey })?.key {
+                    routes[gid]?.linkID = link.id
+                }
+                return
             case .done(let ok, let error, let payload)?:
                 reply(to: link, seenKey: nil, requestID: env.requestID, ok: ok, error: error, payload: payload)
                 return
@@ -778,6 +786,21 @@ public actor Gateway: RemoteControl {
                 await self?.revoke(deviceID: id)
             }
         case .forward:
+            switch env.command {
+            case .message, .messageWithMode:
+                switch messageReceipts.reserve(seenKey, now: now) {
+                case .forward: break
+                case .uncertain:
+                    reply(to: link, seenKey: seenKey, requestID: env.requestID, ok: false,
+                          error: "This message may already have arrived. Check the terminal before sending again.")
+                    return
+                case .unavailable:
+                    reply(to: link, seenKey: seenKey, requestID: env.requestID, ok: false,
+                          error: "The Mac couldn't record the request. Nothing was sent.")
+                    return
+                }
+            default: break
+            }
             routeCounter += 1
             let gid = "g\(routeCounter)"
             routes[gid] = Route(linkID: link.id, requestID: env.requestID, seenKey: seenKey, at: now)
@@ -786,6 +809,10 @@ public actor Gateway: RemoteControl {
                 try await hub.send(CommandEnvelope(requestID: gid, command: env.command))
             } catch {
                 routes[gid] = nil
+                switch env.command {
+                case .message, .messageWithMode: messageReceipts.release(seenKey)
+                default: break
+                }
                 reply(to: link, seenKey: seenKey, requestID: env.requestID, ok: false, error: "The Mac's daemon is not reachable.")
             }
         }

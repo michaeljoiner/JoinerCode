@@ -3,6 +3,9 @@ import JoinerProtocol
 
 // The usage ledger: every API request of the agents the daemon launched, added to hourly buckets keyed
 // by session, role, project, harness and model, plus a few events (compactions, usage-limit stops).
+// Claude Code requests come from its transcripts (`add`), Codex's from its rollout files and its chat
+// driver, and the other harnesses' from their chat drivers (`addReported`). Claude sessions are only
+// ever counted from transcripts, so nothing is counted twice.
 // Pure value types, so the rules are testable; `UsageService` owns one on its own queue and persists it
 // in `usage.json` beside state.json. Kept for 35 days.
 
@@ -72,10 +75,39 @@ struct UsageFileCursor: Codable, Sendable, Equatable {
     /// After the file was truncated or replaced: requests at or before this time were counted already.
     var replayBefore: Date?
     var recent: [UsageRecentRequest] = []
+    /// Codex rollouts: the model the last `turn_context` line named, for the token counts after it.
+    var model: String?
     /// Last time the file had something new (pruned after 35 days without).
     var touched: Date
 
     static let recentLimit = 48
+}
+
+/// The last running total seen from one source that reports totals (a Codex thread), so the next
+/// total counts only what grew.
+struct UsageRunningTotal: Codable, Sendable, Equatable {
+    var total: UsageTokens
+    /// When that total was reported. A report from before this is one already counted.
+    var at: Date
+}
+
+/// Usage an agent reported itself (a chat driver, a Codex rollout line), not read from a Claude transcript.
+enum UsageReportedAmount: Sendable, Equatable {
+    /// New usage since the last report: one turn (ACP's prompt result, Pi's turn).
+    case delta(UsageTokens)
+    /// The thread's running totals and the last request's own counts (Codex). The ledger counts what grew
+    /// since the last total it saw for the same session and thread; with none, or when the total went
+    /// backwards (a new process that started counting over), it counts `last`.
+    case cumulative(total: UsageTokens, last: UsageTokens)
+}
+
+/// What a chat driver's usage report adds to the ledger (`ChatStreamUsage.ledger`).
+struct DriverLedgerUsage: Sendable, Equatable {
+    var amount: UsageReportedAmount
+    /// The model the driver says ran it. Nil: the session's.
+    var model: String?
+    /// Context size of the request, for the context bands. Nil: what the session's meter says, else the counts'.
+    var context: Int?
 }
 
 /// One request read from a transcript.
@@ -94,6 +126,8 @@ struct UsageLedger: Sendable, Equatable {
     var events: [UsageEvent] = []
     var sessions: [SessionID: UsageSessionInfo] = [:]
     var cursors: [String: UsageFileCursor] = [:]
+    /// Running totals by `runningKey(session:thread:)`.
+    var runningTotals: [String: UsageRunningTotal] = [:]
 
     // MARK: Adding
 
@@ -147,6 +181,66 @@ struct UsageLedger: Sendable, Equatable {
         return true
     }
 
+    static func runningKey(session: SessionID, thread: String?) -> String {
+        session + "/" + (thread ?? "").lowercased()
+    }
+
+    /// Adds usage a non-Claude agent reported (its chat driver, or a Codex rollout line), for `session`
+    /// (recorded as `info`, keeping the files it already has). `context` is the request's context size
+    /// for the context bands; nil: the counted request's own. Returns whether anything was counted.
+    /// Claude Code sessions are refused: their transcripts already count every request.
+    @discardableResult
+    mutating func addReported(_ amount: UsageReportedAmount, session: SessionID, info: UsageSessionInfo, thread: String?,
+                              model: String, context: Int?, at: Date, now: Date) -> Bool {
+        guard info.harness != "claude" else { return false }
+        var merged = info
+        merged.files = sessions[session]?.files ?? info.files
+        sessions[session] = merged
+        let counted: UsageTokens
+        switch amount {
+        case .delta(let t):
+            counted = t
+        case .cumulative(let total, let last):
+            let key = Self.runningKey(session: session, thread: thread)
+            let seen = runningTotals[key]
+            if let seen {
+                let grew = UsageTokens(requests: 0, input: total.input - seen.total.input,
+                                       cacheWrite5m: total.cacheWrite5m - seen.total.cacheWrite5m,
+                                       cacheWrite1h: total.cacheWrite1h - seen.total.cacheWrite1h,
+                                       cacheRead: total.cacheRead - seen.total.cacheRead, output: total.output - seen.total.output)
+                let wentBack = grew.input < 0 || grew.cacheWrite5m < 0 || grew.cacheWrite1h < 0 || grew.cacheRead < 0 || grew.output < 0
+                if wentBack {
+                    // An older line (a rollout read after the driver reported) or a count that started over.
+                    guard at > seen.at else { return false }
+                    counted = last
+                } else {
+                    counted = grew
+                }
+            } else {
+                counted = last
+            }
+            runningTotals[key] = UsageRunningTotal(total: total, at: max(at, seen?.at ?? at))
+        }
+        var t = counted
+        guard t.total > 0 else { return false }
+        if at < now.addingTimeInterval(-Self.retention) { return false }
+        t.requests = max(t.requests, 1)
+        let ctx: Int = {
+            if let context, context > 0 { return context }
+            if case .cumulative(_, let last) = amount { return last.context }
+            return t.context
+        }()
+        let key = UsageBucketKey(hour: Self.hour(at), session: session, role: info.role, project: info.project,
+                                 harness: info.harness, model: model)
+        let band = UsageBand.index(context: ctx)
+        var b = buckets[key] ?? UsageBucket()
+        b.tokens += t
+        b.bands[band] += t
+        b.peakContext = max(b.peakContext, ctx)
+        buckets[key] = b
+        return true
+    }
+
     /// A compaction seen in a main transcript.
     mutating func addCompaction(at: Date, path: String, now: Date) {
         guard let cur = cursors[path], !cur.subagent else { return }
@@ -186,6 +280,7 @@ struct UsageLedger: Sendable, Equatable {
         events.removeAll { $0.at < cutoff }
         let stale = Set(cursors.filter { $0.value.touched < cutoff }.keys)
         cursors = cursors.filter { !stale.contains($0.key) }
+        runningTotals = runningTotals.filter { $0.value.at >= cutoff }
         var used = Set(buckets.keys.map(\.session))
         used.formUnion(events.map(\.session))
         used.formUnion(cursors.values.map(\.session))
@@ -227,39 +322,52 @@ struct UsageLedger: Sendable, Equatable {
         }
         func dayID(_ date: Date) -> String { dayFormat.string(from: date) }
 
-        struct Acc { var tokens = UsageTokens(); var units = 0.0; var estimated = false }
+        struct Acc { var tokens = UsageTokens(); var units = 0.0; var estimated = false; var unpriced = false }
         var total = Acc()
-        var byModel: [String: Acc] = [:], byRole: [String: Acc] = [:], byProject: [String: Acc] = [:]
+        var byModel: [String: Acc] = [:], byRole: [String: Acc] = [:], byProject: [String: Acc] = [:], byAgent: [String: Acc] = [:]
         var byDayModel: [String: [String: Acc]] = [:]
         var bands = Array(repeating: Acc(), count: UsageBand.bounds.count)
-        struct SessionAcc { var tokens = UsageTokens(); var units = 0.0; var peak = 0; var unitsByModel: [String: Double] = [:]; var project: ProjectID = "" }
+        struct SessionAcc {
+            var tokens = UsageTokens(); var units = 0.0; var peak = 0; var unitsByModel: [String: Double] = [:]
+            var tokensByModel: [String: Int] = [:]; var project: ProjectID = ""; var harness: HarnessID = ""
+        }
         var bySession: [SessionID: SessionAcc] = [:]
 
         let fromHour = Self.hour(req.from), toHour = Int((req.to.timeIntervalSince1970 / 3600).rounded(.up))
         for (k, b) in buckets where k.hour >= fromHour && k.hour < toHour {
             let start = Date(timeIntervalSince1970: Double(k.hour) * 3600)
-            let units = UsagePricing.units(b.tokens, model: k.model)
-            let estimated = !UsagePricing.price(for: k.model).known
-            func add(_ a: inout Acc) { a.tokens += b.tokens; a.units += units; a.estimated = a.estimated || estimated }
+            // Other vendors' models get no units: pricing them as Opus would be made up.
+            let priced = UsagePricing.isPriced(model: k.model, harness: k.harness)
+            let units = priced ? UsagePricing.units(b.tokens, model: k.model) : 0
+            let estimated = priced && !UsagePricing.price(for: k.model).known
+            func add(_ a: inout Acc) {
+                a.tokens += b.tokens; a.units += units; a.estimated = a.estimated || estimated; a.unpriced = a.unpriced || !priced
+            }
             add(&total)
             add(&byModel[k.model, default: Acc()])
+            add(&byAgent[k.harness, default: Acc()])
             add(&byRole[k.role, default: Acc()])
             add(&byProject[k.project, default: Acc()])
             add(&byDayModel[dayID(start), default: [:]][k.model, default: Acc()])
             for (i, t) in b.bands.enumerated() where !t.isEmpty {
                 bands[i].tokens += t
-                bands[i].units += UsagePricing.units(t, model: k.model)
+                if priced { bands[i].units += UsagePricing.units(t, model: k.model) }
             }
-            var s = bySession[k.session] ?? SessionAcc(project: k.project)
+            var s = bySession[k.session] ?? SessionAcc(project: k.project, harness: k.harness)
             s.tokens += b.tokens; s.units += units; s.peak = max(s.peak, b.peakContext)
             s.unitsByModel[k.model, default: 0] += units
+            s.tokensByModel[k.model, default: 0] += b.tokens.total
             bySession[k.session] = s
         }
 
         func rows(_ m: [String: Acc], label: (String) -> String) -> [UsageRow] {
             m.map { UsageRow(id: $0.key, label: label($0.key), tokens: $0.value.tokens, units: $0.value.units,
-                             estimated: $0.value.estimated ? true : nil) }
-                .sorted { $0.units != $1.units ? $0.units > $1.units : $0.id < $1.id }
+                             estimated: $0.value.estimated ? true : nil, unpriced: $0.value.unpriced ? true : nil) }
+                .sorted {
+                    if $0.units != $1.units { return $0.units > $1.units }
+                    if $0.tokens.total != $1.tokens.total { return $0.tokens.total > $1.tokens.total }
+                    return $0.id < $1.id
+                }
         }
         for (id, models) in byDayModel where days[id] != nil {
             days[id]?.models = rows(models, label: UsagePricing.displayName)
@@ -280,20 +388,32 @@ struct UsageLedger: Sendable, Equatable {
             }
         }
 
-        let top = bySession.sorted { $0.value.units != $1.value.units ? $0.value.units > $1.value.units : $0.key < $1.key }
+        let top = bySession.sorted {
+            if $0.value.units != $1.value.units { return $0.value.units > $1.value.units }
+            if $0.value.tokens.total != $1.value.tokens.total { return $0.value.tokens.total > $1.value.tokens.total }
+            return $0.key < $1.key
+        }
             .prefix(Self.topSessionLimit)
             .map { sid, s -> UsageSessionRow in
-                let model = s.unitsByModel.max { $0.value != $1.value ? $0.value < $1.value : $0.key > $1.key }?.key ?? ""
+                // The model with most units; for a session with none priced, the one with most tokens.
+                let byUnits = s.unitsByModel.filter { $0.value > 0 }
+                let model = s.units > 0
+                    ? byUnits.max { $0.value != $1.value ? $0.value < $1.value : $0.key > $1.key }?.key ?? ""
+                    : s.tokensByModel.max { $0.value != $1.value ? $0.value < $1.value : $0.key > $1.key }?.key ?? ""
                 let project = sessions[sid]?.project ?? s.project
                 return UsageSessionRow(id: sid, name: name(sid), projectID: project, projectName: projectNames[project],
                                        role: sessions[sid]?.role ?? UsageRole.worker, model: UsagePricing.displayName(model),
-                                       tokens: s.tokens, units: s.units, peakContext: s.peak)
+                                       tokens: s.tokens, units: s.units, peakContext: s.peak,
+                                       agent: UsagePricing.agentName(sessions[sid]?.harness ?? s.harness))
             }
+        let agentRows = rows(byAgent, label: UsagePricing.agentName)
+            .sorted { $0.tokens.total != $1.tokens.total ? $0.tokens.total > $1.tokens.total : $0.id < $1.id }
 
         let roleLabels = [UsageRole.coordinator: "Coordinators", UsageRole.worker: "Workers", UsageRole.subagent: "Subagents"]
         return UsageReport(
             from: req.from, to: req.to, generatedAt: now,
-            totals: UsageRow(id: "total", label: "Total", tokens: total.tokens, units: total.units, estimated: total.estimated ? true : nil),
+            totals: UsageRow(id: "total", label: "Total", tokens: total.tokens, units: total.units, estimated: total.estimated ? true : nil,
+                             unpriced: total.unpriced ? true : nil),
             days: dayOrder.compactMap { days[$0] },
             models: rows(byModel, label: UsagePricing.displayName),
             roles: rows(byRole) { roleLabels[$0] ?? $0 },
@@ -304,7 +424,8 @@ struct UsageLedger: Sendable, Equatable {
             topSessions: Array(top),
             limitStops: stops.sorted { $0.at > $1.at },
             compactions: compactions,
-            coverage: Self.coverage)
+            coverage: Self.coverage,
+            agents: agentRows)
     }
 }
 
@@ -333,6 +454,8 @@ struct UsageLedgerFile: Codable {
     var events: [UsageEvent]
     var sessions: [SessionID: UsageSessionInfo]
     var cursors: [String: UsageFileCursor]
+    /// Running totals of sources that report totals (Codex threads). Missing in files from before them.
+    var totals: [String: UsageRunningTotal]?
 
     static func pack(_ t: UsageTokens) -> [Int] { [t.requests, t.input, t.cacheWrite5m, t.cacheWrite1h, t.cacheRead, t.output] }
     static func unpack(_ a: [Int]) -> UsageTokens {
@@ -348,6 +471,7 @@ struct UsageLedgerFile: Codable {
                        b: b.bands.map { $0.isEmpty ? [] : Self.pack($0) }, k: b.peakContext)
             }
         events = l.events; sessions = l.sessions; cursors = l.cursors
+        totals = l.runningTotals.isEmpty ? nil : l.runningTotals
     }
 
     var ledger: UsageLedger {
@@ -359,6 +483,7 @@ struct UsageLedgerFile: Codable {
             l.buckets[key, default: UsageBucket()] = bucket
         }
         l.events = events; l.sessions = sessions; l.cursors = cursors
+        l.runningTotals = totals ?? [:]
         return l
     }
 }

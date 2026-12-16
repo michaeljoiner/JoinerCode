@@ -26,11 +26,20 @@ public struct HarnessLaunchDefaults: Codable, Sendable, Hashable {
     /// Small model that names this harness's agents from what they are doing. Nil inherits (in the end
     /// `builtinTitleModel`), empty turns automatic naming off for this harness.
     public var titleModel: String?
+    /// Where new sessions of this harness start: `"chat"` or `"terminal"` (`startInChoices`). Nil inherits
+    /// (project, then global, then the daemon's policy). Older daemons ignore it.
+    public var startIn: String?
 
     public init(worker: RoleLaunchDefaults? = nil, coordinator: RoleLaunchDefaults? = nil, scoutModel: String? = nil,
-                titleModel: String? = nil) {
+                titleModel: String? = nil, startIn: String? = nil) {
         self.worker = worker; self.coordinator = coordinator; self.scoutModel = scoutModel; self.titleModel = titleModel
+        self.startIn = startIn
     }
+
+    /// The values `startIn` accepts.
+    public static let startInChat = "chat"
+    public static let startInTerminal = "terminal"
+    public static let startInChoices = [startInChat, startInTerminal]
 
     /// The naming model when nothing is set: each provider's small, cheap one (checked on this Mac
     /// 2026-11-14: `claude --help` aliases, `~/.codex/models_cache.json`, `agy models`). Nil: the harness
@@ -53,6 +62,7 @@ public struct HarnessLaunchDefaults: Codable, Sendable, Hashable {
 
     public var isEmpty: Bool {
         (worker?.isEmpty ?? true) && (coordinator?.isEmpty ?? true) && scoutModel == nil && titleModel == nil
+            && startIn == nil
     }
 
     /// What JoinerCode uses when nothing else is set. Only Claude has built-in choices.
@@ -78,6 +88,7 @@ public struct HarnessLaunchDefaults: Codable, Sendable, Hashable {
         }
         if let m = scoutModel, !m.isEmpty, !ModelChoice.isValidID(m) { return "not a model id: \(m)" }
         if let m = titleModel, !m.isEmpty, !ModelChoice.isValidID(m) { return "not a model id: \(m)" }
+        if let s = startIn, !s.isEmpty, !Self.startInChoices.contains(s) { return "start in must be chat or terminal" }
         return nil
     }
 
@@ -127,6 +138,15 @@ public enum LaunchDefaultsResolver {
     public static func titleModel(harness: HarnessID, project: HarnessLaunchDefaults?, global: HarnessLaunchDefaults?) -> String? {
         let chosen = [project, global].lazy.compactMap { $0?.titleModel }.first ?? HarnessLaunchDefaults.builtinTitleModel(harness)
         guard let chosen, !chosen.isEmpty, ModelChoice.isValidID(chosen) else { return nil }
+        return chosen
+    }
+
+    /// Where a new session of the harness starts by the owner's choice: the project's `startIn`, then the
+    /// global one. Nil when neither is set, or the first one set is empty (an explicit "use the policy") or
+    /// unknown: the daemon's policy decides.
+    public static func startIn(project: HarnessLaunchDefaults?, global: HarnessLaunchDefaults?) -> String? {
+        guard let chosen = [project, global].lazy.compactMap({ $0?.startIn }).first,
+              HarnessLaunchDefaults.startInChoices.contains(chosen) else { return nil }
         return chosen
     }
 }

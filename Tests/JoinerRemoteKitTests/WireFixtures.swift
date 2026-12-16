@@ -65,8 +65,78 @@ enum WireFixtures {
         a.risk = .high
         return a
     }
+    static var chatSession: Session {
+        var s = s1
+        s.driverCapabilities = SessionDriverCapabilities(streaming: true, thinking: true, approvals: true, questions: true, planning: true,
+                                                         subagents: true, checkpoints: true, interrupt: true, resume: true, steer: true,
+                                                         canHandoffToTerminal: true, permissionModes: ["default", "acceptEdits", "plan"])
+        s.cacheHitRate = 0.92
+        s.permissionMode = "plan"
+        s.queuedMessages = [QueuedUserMessage(id: "q1", text: "also add tests", mode: .queue, queuedAt: t0),
+                            QueuedUserMessage(id: "q2", text: "use the new API", mode: .steer, queuedAt: t0.addingTimeInterval(5))]
+        return s
+    }
+    /// A chat session with one background command running and one that failed.
+    static var backgroundSession: Session {
+        var s = s1
+        s.chatMode = true
+        s.backgroundTasks = [
+            SessionBackgroundTask(id: "toolu_1", taskID: "b42", kind: .shell, title: "Run the full test suite", command: "swift test",
+                                  status: .running, startedAt: t0, hasOutput: true),
+            SessionBackgroundTask(id: "toolu_2", taskID: "b43", kind: .shell, title: "npm run build", command: "npm run build",
+                                  status: .failed, startedAt: t0, endedAt: t0.addingTimeInterval(42), exitCode: 1,
+                                  summary: "Background command failed with exit code 1", hasOutput: true),
+        ]
+        return s
+    }
+    static var planAttention: Attention {
+        var a = Attention(id: "at4", sessionID: "s1", kind: .permission, title: "Ready to code?", options: [
+            AttentionOption(id: "allow", label: "Approve", keystrokes: "", isPrimary: true, role: .allow),
+            AttentionOption(id: "deny", label: "Keep planning", keystrokes: "", role: .deny)], createdAt: t0)
+        a.responseCapability = "live"
+        a.planMarkdown = "## Plan\n1. Add the wire types\n2. Wire the store"
+        return a
+    }
+    static var tournamentRun: TournamentRunSummary {
+        TournamentRunSummary(
+            prompt: "Fix the flaky parser test",
+            ranked: [TournamentCandidateSummary(slot: tournamentRequest.slots[0], worktreePath: "/x/.joiner/worktrees/t1", branch: "tournament/slot1",
+                                                diffBytes: 812, testPassed: true, elapsedSeconds: 94.5, estimatedCostUSD: 0.42, judgeScore: 88, judgeNotes: "Smallest fix."),
+                     TournamentCandidateSummary(slot: tournamentRequest.slots[1], worktreePath: "/x/.joiner/worktrees/t2", branch: "tournament/slot2",
+                                                diffBytes: 0, testPassed: false, failureReason: "Candidate produced an empty diff.")],
+            winnerID: "slot1", judgeInvokedCount: 1, cleanedWorktrees: ["/x/.joiner/worktrees/t2"],
+            runID: "run1", status: "done", projectID: "p1")
+    }
+    static var telemetry: TelemetryReport {
+        TelemetryReport(rows: [
+            TelemetryReportRow(key: "s1", kind: "session", harnessID: "claude", cacheHitPercent: 92.5, harnessTaxPercent: 6.1, costUSD: 1.25,
+                               passes: 5, costPerPass: 0.25, meanTurnLatencyMs: 2300, turns: 12, inputTokens: 1200, outputTokens: 800, cacheReadTokens: 15000),
+            TelemetryReportRow(key: "codex", kind: "harness", cacheHitPercent: 40)], since: t0)
+    }
+    static let tournamentRequest = TournamentRequest(
+        projectID: "p1", prompt: "Fix the flaky parser test",
+        slots: [TournamentSlot(id: "slot1", harnessID: "claude", model: "opus", effort: "high"), TournamentSlot(id: "slot2", harnessID: "codex")],
+        maxParallel: 2, cleanupLosers: true)
+    static let checkpoint = TurnCheckpointSummary(sessionID: "s1", turn: 2, refName: "refs/joiner/turns/s1/000002", commitSHA: "9fceb02d0ae598e95dc970b74767f19372d61af8",
+                                                  treeSHA: "4b825dc642cb6eb9a060e54bf8d69288fbee4904", createdAt: t0, filesChanged: 3, additions: 40, deletions: 7)
     static let harness = HarnessInfo(id: "claude", displayName: "Claude Code", glyph: "sparkle", colorHex: "#D97757", installed: true,
                                      installedVersion: "2.1.0", statusStrategy: .hooks, supportsAccounts: true)
+    static var chatHarness: HarnessInfo {
+        var h = HarnessInfo(id: "agy", displayName: "Antigravity", glyph: "a.circle", colorHex: "#4285F4", installed: true,
+                            installedVersion: "1.4.2", statusStrategy: .hooks, supportsAccounts: false)
+        h.chatDriver = "acp"
+        h.startsInChat = true
+        h.launchDefaults = HarnessLaunchDefaults(startIn: "chat")
+        return h
+    }
+    static var failureCard: Attention {
+        var a = Attention(id: "auth-a1", sessionID: "s1", kind: .error, title: "Max is not logged in", detail: "2 agents are waiting",
+                          options: [AttentionOption(id: ChatFailure.retryOption, label: "Retry", keystrokes: "", isPrimary: true, role: .other),
+                                    AttentionOption(id: ChatFailure.dismissOption, label: "Dismiss", keystrokes: "", role: .other)],
+                          createdAt: t0, version: 2)
+        a.failure = ChatFailure(kind: ChatFailure.auth, accountID: "a1", detail: "Invalid API key. Please run /login")
+        return a
+    }
     static let account = Account(id: "a1", harnessID: "claude", label: "Max", colorHex: "#D97757")
     static var proposal: Proposal {
         Proposal(id: "pr1", projectID: "p1", sessionID: "s2", kind: .idea, title: "Start two workers", body: "Why",
@@ -356,6 +426,31 @@ enum WireFixtures {
             ("setBuildRouting", .setBuildRouting(projectID: "p1", routing: routing)),
             ("setBuildRoutingDefault", .setBuildRouting(projectID: "p1", routing: nil)),
             ("cleanBuildHostMirrors", .cleanBuildHostMirrors(name: "studio")),
+            // Reader v2.
+            ("interruptSession", .interruptSession(id: "s1")),
+            ("messageWithMode", .messageWithMode(sessionID: "s1", text: "also add tests", mode: .steer)),
+            ("editQueuedMessage", .editQueuedMessage(sessionID: "s1", messageID: "q1", text: "also add docs")),
+            ("editQueuedMessageCancel", .editQueuedMessage(sessionID: "s1", messageID: "q1", text: nil)),
+            ("handoffSession", .handoffSession(id: "s1", toChatMode: false)),
+            ("listCheckpoints", .listCheckpoints(sessionID: "s1")),
+            ("checkpointDiff", .checkpointDiff(sessionID: "s1", fromRef: "refs/joiner/turns/s1/000001", toRef: "refs/joiner/turns/s1/000002")),
+            ("checkpointDiffToWorktree", .checkpointDiff(sessionID: "s1", fromRef: "refs/joiner/turns/s1/000001", toRef: nil)),
+            ("restoreCheckpoint", .restoreCheckpoint(sessionID: "s1", refName: "refs/joiner/turns/s1/000001")),
+            ("startTournament", .startTournament(tournamentRequest)),
+            ("telemetryReport", .telemetryReport(sessionID: "s1")),
+            ("telemetryReportAll", .telemetryReport(sessionID: nil)),
+            ("listTournaments", .listTournaments),
+            ("mergeTournamentWinner", .mergeTournamentWinner(runID: "run1", candidateID: "slot1")),
+            ("setPermissionMode", .setPermissionMode(sessionID: "s1", mode: "plan")),
+            ("forkFromCheckpoint", .forkFromCheckpoint(sessionID: "s1", refName: "refs/joiner/turns/s1/000002")),
+            // Chat first: false asks for a terminal; nil (the older line) leaves it to the daemon.
+            ("newSession.terminal", .newSession(NewSessionRequest(projectID: "p1", harnessID: "codex", initialPrompt: "go", chatMode: false))),
+            // A phone's first page, capped at 50 turns (the cap rides in the delta cursor's `since` slot).
+            ("readableTurnsFirstLimited", .readableTurns(sessionID: "s1", after: ReadableCursor.delta(since: nil, after: nil, limit: 50))),
+            ("backgroundTaskOutput", .backgroundTaskOutput(sessionID: "s1", taskID: "b42", maxBytes: 65536)),
+            ("listPages", .listPages),
+            ("readPage", .readPage(id: "pg1")),
+            ("removePage", .removePage(id: "pg1")),
         ]
         return cmds.enumerated().map { i, c in ("command." + c.0, CommandEnvelope(requestID: "c\(i + 1)", command: c.1)) }
     }
@@ -366,6 +461,14 @@ enum WireFixtures {
         let ev: [(String, ServerEvent)] = [
             ("welcome", .welcome(wireVersion: 1, daemonVersion: "1.4.0", features: [DaemonFeature.visibility])),
             ("welcomeOld", .welcome(wireVersion: 1, daemonVersion: "1.0.0")),
+            ("welcomeV2", .welcome(wireVersion: 1, daemonVersion: "1.5.0",
+                                   features: [DaemonFeature.visibility, DaemonFeature.readerDeltaPush, DaemonFeature.chatDriversV2])),
+            ("readerDelta", .readerDelta(sessionID: "s1", seq: 12, page: ReadableTurnsPage(
+                available: true, turns: [ReadableTurn(id: "a1", kind: .agent, text: " world", at: t0, streaming: true, textFrom: 5)],
+                cursor: "a1", revision: "e.12", order: ["u1", "a1"]))),
+            ("sessionUpsertedChatV2", .sessionUpserted(chatSession)),
+            ("attentionRaisedPlan", .attentionRaised(planAttention)),
+            ("tournamentUpdated", .tournamentUpdated(tournamentRun)),
             ("snapshotHost", .snapshot(FullState(projects: [routed], host: host, buildHosts: [hostState], remoteJobs: [job, queuedJob]))),
             ("projectUpserted", .projectUpserted(routed)),
             ("projectRemoved", .projectRemoved(id: "p1")),
@@ -393,6 +496,7 @@ enum WireFixtures {
             ("remoteJobUpserted", .remoteJobUpserted(job: job)),
             ("remoteJobUpsertedQueued", .remoteJobUpserted(job: queuedJob)),
             ("remoteJobOutput", .remoteJobOutput(jobID: "job1", data: Data("   Compiling jc-protocol v0.1.0\n".utf8).base64EncodedString())),
+            ("sessionUpsertedBackgroundTasks", .sessionUpserted(backgroundSession)),
         ]
         return ev.map { ("event." + $0.0, $0.1) }
     }
@@ -403,6 +507,8 @@ enum WireFixtures {
             ("detach", .detach(sessionID: "s1")),
             ("registerPush", .registerPush(token: Data([0xde, 0xad, 0xbe, 0xef, 0x01, 0x02]), environment: "production")),
             ("pushRegistered", .pushRegistered),
+            ("welcomeFeatures", .welcome(RemoteWelcome(runID: "run1", resumed: true, readOnly: false,
+                                                       features: [DaemonFeature.visibility, DaemonFeature.readerDeltaPush, DaemonFeature.chatDriversV2]))),
             ("error", .error("too many devices")),
             ("eventUnsequenced", .event(seq: 0, event: .reply(requestID: "r1", ok: true, error: nil))),
             ("eventBuildHosts", .event(seq: 8, event: .buildHosts(hosts: [hostState]))),
@@ -418,6 +524,10 @@ enum WireFixtures {
         var windowsPC = legacyMac
         windowsPC.platform = HostInfo.windows
         return [
+            json("model.SavedPage", [SavedPage(id: "pg1", title: "Launch report", path: "/Users/o/Code/app/report.html", kind: .html, size: 48_210,
+                                               createdAt: t0, updatedAt: t0, projectID: "p1", projectName: "app", agentTitle: "Reader"),
+                                     SavedPage(id: "pg2", title: "notes.md", path: "/tmp/notes.md", kind: .markdown, size: 900,
+                                               createdAt: t0, updatedAt: t0)]),
             json("model.HostInfo", host),
             json("model.HostInfo.windows", HostInfo(os: HostInfo.windows, osVersion: "10.0.26100", name: "STUDIO-PC", arch: "x86_64")),
             json("model.ClientHello", ClientHello(client: .android, clientVersion: "1.4.0", live: false)),
@@ -482,7 +592,28 @@ enum WireFixtures {
                                               BuildHostCheckStep(id: "tools", title: "Find build tools", ok: false, detail: "cargo not found")]),
             json("model.BuildHostKey", BuildHostKey(keyPath: "~/.ssh/joinercode_buildhost",
                                                     publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample joinercode")),
+            // Reader v2.
+            json("model.SessionDriverCapabilities", chatSession.driverCapabilities),
+            json("model.QueuedUserMessage", chatSession.queuedMessages),
+            json("model.MessageMode", MessageMode.allCases),
+            json("model.MessageWithModeReply", MessageWithModeReply(delivery: "queued", deliveryID: "d1", queuedMessageID: "q1")),
+            json("model.HandoffResult", HandoffResult(chatMode: false)),
+            json("model.TurnCheckpointSummary", [checkpoint]),
+            json("model.CheckpointDiffReply", CheckpointDiffReply(diff: "diff --git a/x b/x\n+hi\n", truncated: false)),
+            json("model.CheckpointRestoreResult", CheckpointRestoreResult(filesRestored: true, conversationRolledBack: false, note: "Claude can't roll back the conversation.")),
+            json("model.TournamentRequest", tournamentRequest),
+            json("model.TournamentRunSummary", tournamentRun),
+            json("model.TournamentMergeResult", TournamentMergeResult(merged: true, branch: "tournament/slot1", note: "Merged cleanly.")),
+            json("model.ForkResult", ForkResult(sessionID: "s9")),
+            json("model.TelemetryReport", telemetry),
             json("model.RemoteJobLogChunk", RemoteJobLogChunk(text: "   Compiling jc-protocol\n", nextByte: 4120, done: false)),
+            // Chat first.
+            json("model.HarnessInfo.chat", chatHarness),
+            json("model.HarnessLaunchDefaults.startIn", HarnessLaunchDefaults(worker: RoleLaunchDefaults(model: "gpt-6-astra"), startIn: "terminal")),
+            json("model.Attention.failure", failureCard),
+            json("model.SessionDriverCapabilities.chatFirst", SessionDriverCapabilities(
+                streaming: true, approvals: true, questions: true, interrupt: true, resume: true, canHandoffToTerminal: true,
+                permissionModes: ["default", "plan"], compact: true, liveModel: true, images: true)),
         ]
     }
 

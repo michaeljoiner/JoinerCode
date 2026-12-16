@@ -52,7 +52,7 @@ private struct FolderPage: View {
     @State private var newName = ""
 
     private var title: String {
-        guard let path else { return "Add Project" }
+        guard let path else { return "Add project" }
         let name = ComputerPath.lastComponent(path, os: computer?.store.host?.os)
         return listing?.parent == nil && listing != nil ? "Home" : name
     }

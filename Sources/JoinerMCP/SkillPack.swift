@@ -79,6 +79,13 @@ public enum SkillPack {
         - Prefer the accessibility tree (`ui_tree`, `browser_snapshot`) over screenshots for reading screens.
           Take a screenshot when you need to judge layout or color.
 
+        ## Which browser
+        - A site you are building or running locally (a dev server, localhost, a preview URL): use JoinerCode's
+          headless browser (`preview_verify`, `browser_*`, skill joiner-browser). It has its own context per
+          agent, reads console errors and failed requests, and doesn't touch the user's Chrome.
+        - A signed-in site (App Store Connect, Play Console, Google Ads, a live admin page): use the user's
+          Chrome (Claude in Chrome), which has their logins. Close the tabs you opened when you are done.
+
         ## Share the machine
         1. Call `system_status` once before simulator or emulator boots and heavy work. Do not call it
            again to watch the build slot: the tools below wait for it.
@@ -104,6 +111,11 @@ public enum SkillPack {
         ## Reach the user
         - `notify_user` for a finished long job or a result they are waiting on. Never for progress.
         - `ask_user` when only the user can decide. It blocks until they answer from the Mac or phone.
+        - `page_save` with the path of an HTML or Markdown file whenever they ask for a page, report,
+          mockup or "artifact". It keeps a copy they can open on their phone at any time, so use it
+          instead of a Claude artifact. Pictures, CSS and scripts next to the file are included. Give the
+          page a title and make it fit a phone screen. Save again after every change, and name the file's
+          path in your reply.
 
         ## When a tool fails
         Read the error text: it names the fix (a missing install, a busy device and who holds it, a bad
@@ -129,6 +141,12 @@ public enum SkillPack {
            `sim_mode` with `mode` stock switches it.
         4. `sim_install` with the `.app` path from `xcode_build`, then `sim_launch` with the bundle id
            (`terminateRunning` true to restart a running app).
+
+        ## Project files
+        - With a `project.yml` (XcodeGen), it is the source of truth: the `.xcodeproj` is generated, so
+          never edit it by hand. After adding, removing or moving files run `xcodegen generate` (or the
+          project's build script), unless the spec lists those sources as `type: syncedFolder`.
+        - Don't switch a project to another generator (Tuist, a checked-in project) or add one unasked.
 
         ## Drive the UI
         - `ui_tree` returns compact lines with refs (e1, e2...). Tap with `ui_tap` by `ref`, `id`
@@ -173,6 +191,10 @@ public enum SkillPack {
            after, even when it fails.
         2. `emu_list` shows AVDs and running emulators. Reuse a running one. Otherwise `emu_boot` with the
            AVD name (headless by default; it waits for boot to complete, 20 to 90 seconds).
+           For a quick look at a screen or flow, `emu_run_apk` with the APK path is lighter: no emulator
+           (about 0.3 GB, a few seconds), and the ui_ and emu_ tools take its apksim: serial. It has no
+           Play Services or camera and isn't a real device, so use the emulator for those, for store
+           screenshots, and to confirm anything that looks wrong. Skip step 3 there; call it again after a rebuild.
         3. `emu_animations` off for steady timing. `emu_install` with the APK path (`grantPermissions` true
            skips runtime permission prompts), then `emu_launch` with the package name.
         4. Drive it with `ui_tree`, `ui_tap`, `ui_type` and `ui_wait_for`. They find the running emulator
@@ -182,6 +204,9 @@ public enum SkillPack {
         6. `app_logs` with the package name returns the app's own errors. `raw` true returns logcat itself.
         7. `emu_snapshot` save after reaching a hard state (signed in), load to get back in a second.
         8. `emu_shutdown` when finished so the device lease frees up for other agents.
+
+        Project files: keep Gradle in Kotlin DSL. Put new dependency versions in `gradle/libs.versions.toml`
+        when the project has one. Don't add modules, plugins or another build system unasked.
         """)
 
     public static let realPhone = Skill(

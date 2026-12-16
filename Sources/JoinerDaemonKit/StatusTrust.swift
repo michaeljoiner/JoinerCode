@@ -36,7 +36,10 @@ extension Daemon {
         if s.worktree != nil, let project = projects[s.projectID], claudeTrusts(project.rootPath, session: s) {
             log("session \(s.id): trusting worktree of trusted project \(project.name)")
             let sid = s.id
-            queue.asyncAfter(deadline: .now() + Self.trustSettle) { [weak self] in self?.autoTrust(sid, attempt: 1) }
+            queue.asyncAfter(deadline: .now() + Self.trustSettle) { [weak self, weak l] in
+                guard let self, let l, self.live[sid] === l else { return }
+                self.autoTrust(sid, attempt: 1)
+            }
             return
         }
         raiseTrustCard(s)
@@ -49,9 +52,11 @@ extension Daemon {
         if status.sessions[sid]?.sawOSC == true { return }
         let menu = trustMenu(l)
         if menu.readable, !menu.onScreen { return }
-        typePromptKeys(Self.trustKeys(yes: true, selection: menu.yesSelected), into: l)
-        queue.asyncAfter(deadline: .now() + Self.trustCheck) { [weak self] in
-            guard let self, let l = self.live[sid], !l.exited, self.status.sessions[sid]?.sawOSC != true else { return }
+        if !config.terminalFirst || menu.yesSelected != nil {
+            typePromptKeys(Self.trustKeys(yes: true, selection: menu.yesSelected), into: l, trustSelection: true)
+        }
+        queue.asyncAfter(deadline: .now() + Self.trustCheck) { [weak self, weak l] in
+            guard let self, let l, self.live[sid] === l, !l.exited, self.status.sessions[sid]?.sawOSC != true else { return }
             let now = self.trustMenu(l)
             // Still on the menu (or can't tell): once more, then the person decides.
             guard !now.readable || now.onScreen else { return }
@@ -63,7 +68,8 @@ extension Daemon {
         }
     }
 
-    private func raiseTrustCard(_ s: Session) {
+    func raiseTrustCard(_ s: Session) {
+        if attention.values.contains(where: { $0.sessionID == s.id && isClaudeTrustCard($0) }) { return }
         let question = Attention(sessionID: s.id, kind: .permission, title: "Trust this folder?",
                                  detail: "Claude Code asks before working in \(s.cwd). It can read, edit and run files there.",
                                  options: [AttentionOption(id: "yes", label: "Trust", keystrokes: Self.trustYesKeys, isPrimary: true, role: .allow),
@@ -107,12 +113,16 @@ extension Daemon {
             resolveAttention(a.id, by: .hook)
             return "The trust question is no longer on the agent's screen."
         }
+        if config.terminalFirst, menu.yesSelected == nil {
+            return "Can't verify which folder trust option is selected. Check the terminal."
+        }
         resolveAttention(a.id, by: kind)
         if var s = sessions[a.sessionID], s.state == .needsInput { s.state = .working; commit(s) }
         // After the bookkeeping: typed first, the card going and the state changing counted as the
         // prompt changing, and the Return that follows the arrow was dropped (the cursor moved to
         // "Yes, I trust this folder" and stayed there).
-        typePromptKeys(Self.trustKeys(yes: optionID != "no", selection: menu.yesSelected), into: l)
+        typePromptKeys(Self.trustKeys(yes: optionID != "no", selection: menu.yesSelected), into: l,
+                       trustSelection: optionID != "no")
         return nil
     }
 

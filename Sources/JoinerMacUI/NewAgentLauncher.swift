@@ -14,6 +14,21 @@ struct NewAgentLauncher: View {
     @State private var chosenModel: String?
     @State private var chosenEffort: String?
     @State private var worktreeOverride: Bool?
+    /// The Options toggle that flips where this agent starts ("Start in the terminal" or "Start in chat").
+    /// Off sends no `chatMode`, so the daemon's policy decides.
+    @State private var flipStart = false
+    /// Project, harness and account open as rows instead of the one summary line.
+    @State private var showPicks = false
+
+    private var chatChoice: LauncherChatChoice {
+        LauncherChatChoice(harness: model.harness(harnessID), harnessID: harnessID,
+                           chatFirst: model.has(DaemonFeature.chatFirst),
+                           chatDriversV2: model.has(DaemonFeature.chatDriversV2),
+                           coordinator: coordinatorMode, tournament: tournamentMode)
+    }
+    private static let maxTournamentSlots = 6
+    @State private var tournamentMode = false
+    @State private var tournamentHarnesses: Set<HarnessID> = []
     @State private var showOptions = false
     @FocusState private var focus: Bool
 
@@ -24,8 +39,10 @@ struct NewAgentLauncher: View {
     }
     private var claudeInstalled: Bool { harnesses.first { $0.id == "claude" }?.installed ?? false }
     /// Another agent already works in the project, so this one gets its own checkout by default.
+    /// Its own worktree whenever another agent is live in the project, the coordinator included: a
+    /// coordinator merges its workers' branches into the main folder, and an agent editing there blocks that.
     private var autoWorktree: Bool {
-        projectID.map { id in model.store.sessions(in: id).contains { !$0.isCoordinator && $0.state != .exited } } ?? false
+        projectID.map { id in model.store.sessions(in: id).contains { $0.state != .exited } } ?? false
     }
     private var accounts: [Account] { model.store.accounts.filter { $0.harnessID == harnessID } }
     private var selectedAccount: Account? { accountID.flatMap { id in accounts.first { $0.id == id } } }
@@ -34,19 +51,38 @@ struct NewAgentLauncher: View {
     /// The one-off choice: no code project. The daemon makes the General project on first use.
     private var isGeneral: Bool { projectID == Project.generalID }
     private var canStart: Bool {
-        (project != nil || isGeneral) && accountProblem == nil && !(coordinatorMode && (coordinatorBlocked || isGeneral))
+        if let task = model.launcherTask {
+            guard task.projectID == projectID, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  model.store.tasks.contains(task) else { return false }
+        }
+        return (project != nil || isGeneral) && accountProblem == nil && !(coordinatorMode && (coordinatorBlocked || isGeneral))
     }
-    private var startTitle: String { coordinatorMode ? "Start coordinator" : "Start agent" }
+    private var startTitle: String {
+        if coordinatorMode { return "Start coordinator" }
+        if tournamentMode && tournamentHarnesses.count >= 2 { return "Start tournament (\(tournamentHarnesses.count))" }
+        return "Start agent"
+    }
 
     var body: some View {
         ZStack(alignment: .top) {
-            Color.black.opacity(0.35).ignoresSafeArea()
+            QI.scrim.opacity(0.35).ignoresSafeArea()
                 .onTapGesture { model.closeLauncher() }
             VStack(alignment: .leading, spacing: 14) {
-                kindChoice
-                projectRow
-                if !coordinatorMode { harnessRow } else { coordinatorHarnessNote }
-                accountRow
+                if let task = model.launcherTask {
+                    Text("Assign #\(task.number) · \(task.title)").font(QI.Typo.title).lineLimit(2)
+                    if !model.store.tasks.contains(task) {
+                        Text("This task changed. Reopen it on the board.").foregroundStyle(QI.attentionText)
+                    }
+                } else {
+                    kindChoice
+                }
+                if showPicks || needsPicks {
+                    if model.launcherTask == nil { projectRow }
+                    if !coordinatorMode { harnessRow } else { coordinatorHarnessNote }
+                    accountRow
+                } else {
+                    picksSummary
+                }
                 promptField
                 optionsSection
                 buttons
@@ -54,7 +90,7 @@ struct NewAgentLauncher: View {
             .padding(18)
             .frame(width: 560)
             .glassSurface(.overlay, cornerRadius: JC.Radius.overlay)
-            .shadow(color: .black.opacity(0.5), radius: 35, y: 24)
+            .shadow(color: QI.scrim.opacity(0.5), radius: 35, y: 24)
             .padding(.top, 90)
         }
         .onAppear(perform: setup)
@@ -91,7 +127,7 @@ struct NewAgentLauncher: View {
     private func defaultAccount(for harness: HarnessID) -> AccountID? { accountPick(for: harness).account?.id }
 
     private func setHarness(_ id: HarnessID) {
-        harnessID = id; accountID = defaultAccount(for: id); loadModelChoice()
+        harnessID = id; accountID = defaultAccount(for: id); flipStart = false; loadModelChoice()
     }
 
     private func setCoordinatorMode(_ on: Bool) {
@@ -108,6 +144,30 @@ struct NewAgentLauncher: View {
     }
 
     // MARK: Rows
+
+    /// The rows stay open while something in them needs a choice: no project yet, an account that
+    /// can't be used here, or a coordinator already running.
+    private var needsPicks: Bool { (project == nil && !isGeneral) || accountProblem != nil || existingCoordinator != nil }
+
+    /// "tennis · Claude Code · Seat 4": project, harness and account on one line; a click opens the rows.
+    private var picksSummary: some View {
+        let parts = [isGeneral ? "General" : project?.name,
+                     coordinatorMode ? model.harness("claude")?.displayName : model.harness(harnessID)?.displayName,
+                     accounts.isEmpty ? nil : (selectedAccount ?? accounts.first)?.label]
+        return Button {
+            withAnimation(.smooth(duration: 0.2)) { showPicks = true }
+        } label: {
+            HStack(spacing: 5) {
+                DisclosureChevron(open: false)
+                Text(parts.compactMap { $0 }.joined(separator: " · ")).font(JC.ui(JC.Size.body))
+                    .lineLimit(1).truncationMode(.middle)
+            }
+            .foregroundStyle(JC.secondary)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Change the project, harness or account")
+    }
 
     private var kindChoice: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -140,11 +200,11 @@ struct NewAgentLauncher: View {
             .frame(maxWidth: .infinity, minHeight: 64, alignment: .topLeading)
             .padding(12)
             .opacity(off ? 0.5 : 1)
-            .background { if on { RoundedRectangle(cornerRadius: JC.Radius.card, style: .continuous).fill((tint ?? .white).opacity(0.13)) } }
+            .background { if on { RoundedRectangle(cornerRadius: JC.Radius.card, style: .continuous).fill((tint ?? QI.text).opacity(0.13)) } }
             .glassSurface(.pill, cornerRadius: JC.Radius.card)
             .overlay {
                 RoundedRectangle(cornerRadius: JC.Radius.card, style: .continuous)
-                    .strokeBorder(on ? (tint ?? .white).opacity(0.55) : .clear, lineWidth: 1)
+                    .strokeBorder(on ? (tint ?? QI.text).opacity(0.55) : .clear, lineWidth: 1)
             }
             .contentShape(RoundedRectangle(cornerRadius: JC.Radius.card, style: .continuous))
         }
@@ -235,7 +295,7 @@ struct NewAgentLauncher: View {
                     .help("Which account it uses")
                 }
                 if let why = accountProblem {
-                    note(why, color: .orange)
+                    note(why, color: JC.amberText)
                 } else if let n = pick.note, accountID == pick.account?.id {
                     note(n)
                 }
@@ -281,6 +341,42 @@ struct NewAgentLauncher: View {
                             .toggleStyle(.checkbox)
                             .help("Works in a separate checkout so it doesn't collide with other agents. On by default when another agent is already running here.")
                     }
+                    if let title = chatChoice.toggleTitle {
+                        Toggle(title, isOn: $flipStart)
+                            .toggleStyle(.checkbox)
+                            .help(chatChoice.startsInChat
+                                  ? "Runs this agent in a terminal instead of the Reader. Settings > Agents sets it for every agent."
+                                  : "Runs this agent in the Reader instead of a terminal.")
+                    }
+                    if !coordinatorMode && !isGeneral {
+                        let available = harnesses.filter { $0.installed && $0.id != "generic" }
+                        if available.count >= 2 && model.launcherTask == nil {
+                            Toggle("Compare agents (Best of N)", isOn: $tournamentMode)
+                                .toggleStyle(.checkbox)
+                                .help("Runs the task on several harnesses at once, each in its own worktree, and ranks the results on the Board.")
+                                .onChange(of: tournamentMode) { _, on in
+                                    if on && tournamentHarnesses.isEmpty {
+                                        tournamentHarnesses = Set(available.prefix(2).map(\.id))
+                                    }
+                                }
+                            if tournamentMode {
+                                HStack(spacing: 8) {
+                                    ForEach(available, id: \.id) { h in
+                                        let picked = tournamentHarnesses.contains(h.id)
+                                        Button {
+                                            if picked { tournamentHarnesses.remove(h.id) } else if tournamentHarnesses.count < Self.maxTournamentSlots { tournamentHarnesses.insert(h.id) }
+                                        } label: {
+                                            Text(h.displayName)
+                                                .font(JC.ui(JC.Size.small, weight: picked ? .semibold : .regular))
+                                        }
+                                        .buttonStyle(PillButtonStyle(height: 24, horizontal: 10))
+                                        .opacity(picked ? 1 : 0.55)
+                                    }
+                                }
+                                .padding(.leading, 18)
+                            }
+                        }
+                    }
                 }
                 .font(JC.ui(JC.Size.body))
                 .padding(.leading, 15)
@@ -291,7 +387,7 @@ struct NewAgentLauncher: View {
 
     private var optionsSummary: String {
         if coordinatorMode { return "model and effort" }
-        return "model, worktree" + (harnessID == "claude" ? ", chat mode" : "")
+        return "model, worktree, compare" + (chatChoice.toggleTitle == nil ? "" : chatChoice.startsInChat ? ", terminal" : ", chat")
     }
 
     private var buttons: some View {
@@ -311,6 +407,36 @@ struct NewAgentLauncher: View {
         // A second Return (key repeat, a double press during the close animation) must not start another.
         guard canStart, !model.launching, let pid = project?.id ?? (isGeneral ? Project.generalID : nil) else { return }
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !coordinatorMode && !isGeneral && tournamentMode && tournamentHarnesses.count >= 2 {
+            let ordered = harnesses.filter { tournamentHarnesses.contains($0.id) }
+            if model.has(DaemonFeature.chatDriversV2), !text.isEmpty {
+                // The daemon runs it: one worktree per contender, tests, a judge, and a ranked result on the Board.
+                let slots = ordered.prefix(Self.maxTournamentSlots).map { h in
+                    TournamentSlot(harnessID: h.id, model: h.id == harnessID ? chosenModel : nil,
+                                   effort: h.id == harnessID ? chosenEffort : nil)
+                }
+                if model.startTournament(TournamentRequest(projectID: pid, prompt: text, slots: Array(slots))) {
+                    prompt = ""
+                    model.closeLauncher()
+                    model.select(.project(pid))
+                    model.panels[pid] = .board
+                }
+                return
+            }
+            var launched = false
+            for h in ordered {
+                let req = NewSessionRequest(
+                    projectID: pid, harnessID: h.id, accountID: defaultAccount(for: h.id),
+                    title: "Tournament · \(h.displayName)",
+                    initialPrompt: text.isEmpty ? nil : text,
+                    tools: ToolKind.allCases,
+                    useWorktree: true
+                )
+                if model.launch(req) { launched = true }
+            }
+            if launched { prompt = "" }
+            return
+        }
         let harness: HarnessID = coordinatorMode ? "claude" : harnessID
         model.rememberModel(chosenModel, effort: chosenEffort, for: harness, role: coordinatorMode ? .coordinator : nil)
         let request = coordinatorMode
@@ -319,11 +445,45 @@ struct NewAgentLauncher: View {
                 initialPrompt: text.isEmpty ? nil : text, useWorktree: false, role: .coordinator)
             : NewSessionRequest(
                 projectID: pid, harnessID: harness, accountID: accountID,
-                title: nil, initialPrompt: text.isEmpty ? nil : text,
+                title: model.launcherTask?.title, initialPrompt: text.isEmpty ? nil : text,
                 tools: ToolKind.allCases,
-                useWorktree: isGeneral ? false : (worktreeOverride ?? autoWorktree))
+                useWorktree: isGeneral ? false : (worktreeOverride ?? autoWorktree),
+                role: model.launcherTask == nil ? nil : .worker, taskID: model.launcherTask?.id,
+                chatMode: chatChoice.chatMode(toggleOn: flipStart))
         // Not sent (daemon down): the launcher stays open with the text, and the banner says why.
         if model.launch(request) { prompt = "" }
+    }
+}
+
+/// Where a new agent starts, as the launcher offers and sends it (design 5.3.8 and 3.2). Against a
+/// daemon with `chatFirst` the harness says whether it has a chat driver and where it starts; the toggle
+/// flips that for one agent. Against an older daemon the launcher keeps its old rule (Claude, or any
+/// harness but generic once the daemon has drivers v2) and the toggle asks for chat.
+struct LauncherChatChoice: Equatable {
+    /// The Options toggle's title, or nil when the launcher shows none.
+    let toggleTitle: String?
+    /// Where the agent starts with the toggle off.
+    let startsInChat: Bool
+
+    init(harness: HarnessInfo?, harnessID: HarnessID, chatFirst: Bool, chatDriversV2: Bool,
+         coordinator: Bool, tournament: Bool) {
+        let hasDriver: Bool
+        if chatFirst {
+            hasDriver = harness?.chatDriver != nil
+            startsInChat = hasDriver && (harness?.startsInChat ?? true)
+        } else {
+            hasDriver = harnessID == "claude" || (harnessID != "generic" && chatDriversV2)
+            startsInChat = false
+        }
+        // Coordinators follow the daemon's own rule, and tournament entrants are not sessions.
+        toggleTitle = !hasDriver || coordinator || tournament ? nil
+            : startsInChat ? "Start in the terminal" : "Start in chat"
+    }
+
+    /// `NewSessionRequest.chatMode`: nil (the daemon's policy) unless the toggle is on.
+    func chatMode(toggleOn: Bool) -> Bool? {
+        guard toggleTitle != nil, toggleOn else { return nil }
+        return !startsInChat
     }
 }
 

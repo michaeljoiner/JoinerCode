@@ -29,10 +29,16 @@ extension Daemon {
         }
     }
 
+    /// Agents of the harness an update would hurt: terminal ones by their state, chat ones (driven by the
+    /// daemon, not in `live`) by their state or a turn still running.
     func workingSessionCount(_ harnessID: HarnessID) -> Int {
-        live.values.filter { l in
+        let terminal = live.values.filter { l in
             !l.exited && sessions[l.id].map { $0.harnessID == harnessID && Self.isBusyForUpdate($0.state) } ?? false
         }.count
+        let driven = chat.sessions.filter { id, st in
+            sessions[id].map { $0.harnessID == harnessID && Self.chatIsBusy(st, $0) } ?? false
+        }.count
+        return terminal + driven
     }
 
     private func waitNote(_ n: Int) -> String {
@@ -45,6 +51,10 @@ extension Daemon {
         return infos.map { i in
             var i = i
             i.updateState = nil; i.updateNote = nil
+            // Chat-first (DaemonFeature.chatFirst): what can run as a chat, and where a new agent starts.
+            let driver = config.terminalFirst ? nil : ChatDriverKind.forHarness(i.id)
+            i.chatDriver = driver?.rawValue
+            i.startsInChat = driver != nil && ChatModePolicy.startsInChat(harness: i.id, project: nil, global: i.launchDefaults)
             if t.running.contains(i.id) {
                 i.updateState = .updating
             } else if let note = t.queued[i.id] {
@@ -216,6 +226,20 @@ extension Daemon {
     /// Agents still on the old version: idle ones restart now, working ones when they next go idle.
     func restartSessionsOntoNewVersion(_ id: HarnessID) {
         for s in sessions.values where s.harnessID == id && s.updateWaiting == true && s.state != .exited {
+            if let st = chat.sessions[s.id] {
+                // A chat agent: the same rule, through the driver's restart.
+                guard !st.handingOff else { continue }
+                if !Self.chatIsBusy(st, s) {
+                    let sid = s.id
+                    chatRestartNow(sid) { [weak self] problem in
+                        if let problem { self?.log("session \(sid.prefix(8)): restart onto the new version failed: \(problem)") }
+                    }
+                } else if !st.restartWhenIdle || s.restartPending != true {
+                    st.restartWhenIdle = true
+                    if s.restartPending != true { var t = s; t.restartPending = true; commit(t) }
+                }
+                continue
+            }
             guard let l = live[s.id], !l.exited else { continue }
             if Self.isIdle(s.state) {
                 restartNow(l)

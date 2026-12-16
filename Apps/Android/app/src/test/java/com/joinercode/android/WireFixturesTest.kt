@@ -3,7 +3,22 @@ package com.joinercode.android
 import com.joinercode.android.protocol.Account
 import com.joinercode.android.protocol.AgentFile
 import com.joinercode.android.protocol.AttachmentUpload
+import com.joinercode.android.protocol.CheckpointDiffReply
+import com.joinercode.android.protocol.CheckpointRestoreResult
+import com.joinercode.android.protocol.HandoffResult
+import com.joinercode.android.protocol.MessageMode
+import com.joinercode.android.protocol.MessageWithModeReply
+import com.joinercode.android.protocol.QueuedUserMessage
+import com.joinercode.android.protocol.SessionDriverCapabilities
+import com.joinercode.android.protocol.ForkResult
+import com.joinercode.android.protocol.TelemetryReport
+import com.joinercode.android.protocol.TournamentMergeResult
+import com.joinercode.android.protocol.TournamentRequest
+import com.joinercode.android.protocol.TournamentRunSummary
+import com.joinercode.android.protocol.TournamentSlot
+import com.joinercode.android.protocol.TurnCheckpointSummary
 import com.joinercode.android.protocol.Attention
+import com.joinercode.android.protocol.ChatFailure
 import com.joinercode.android.protocol.BuildHost
 import com.joinercode.android.protocol.BuildHostCheckStep
 import com.joinercode.android.protocol.BuildHostHealth
@@ -16,6 +31,7 @@ import com.joinercode.android.protocol.Command
 import com.joinercode.android.protocol.CommandEnvelope
 import com.joinercode.android.protocol.FilePreview
 import com.joinercode.android.protocol.FolderListing
+import com.joinercode.android.protocol.BoardTask
 import com.joinercode.android.protocol.FullState
 import com.joinercode.android.protocol.HarnessInfo
 import com.joinercode.android.protocol.HostInfo
@@ -160,6 +176,9 @@ class WireFixturesTest {
         cmd("command.readableImage", Command.ReadableImageCmd("s1", null, "img1"))
         cmd("command.readFile", Command.ReadFile("s1", "out/index.html"))
         cmd("command.listAgentFiles", Command.ListAgentFiles("s1"))
+        cmd("command.listPages", Command.ListPages)
+        cmd("command.readPage", Command.ReadPage("pg1"))
+        cmd("command.removePage", Command.RemovePage("pg1"))
         cmd("command.resolveProposal", Command.ResolveProposal("pr1", true))
         cmd("command.stopSession", Command.StopSession("s1"))
         cmd("command.stopSessionAgain", Command.StopSession("s2"))
@@ -179,6 +198,28 @@ class WireFixturesTest {
         cmd("command.remoteJobLogStart", Command.RemoteJobLog("job1", null))
         cmd("command.watchRemoteJob", Command.WatchRemoteJob("job1", true))
         cmd("command.cancelRemoteJob", Command.CancelRemoteJob("job1"))
+        cmd("command.interruptSession", Command.InterruptSession("s1"))
+        cmd("command.messageWithMode", Command.MessageWithMode("s1", "also add tests", MessageMode.STEER))
+        cmd("command.editQueuedMessage", Command.EditQueuedMessage("s1", "q1", "also add docs"))
+        cmd("command.editQueuedMessageCancel", Command.EditQueuedMessage("s1", "q1", null))
+        cmd("command.handoffSession", Command.HandoffSession("s1", false))
+        cmd("command.listCheckpoints", Command.ListCheckpoints("s1"))
+        cmd("command.checkpointDiff", Command.CheckpointDiff("s1", "refs/joiner/turns/s1/000001", "refs/joiner/turns/s1/000002"))
+        cmd("command.checkpointDiffToWorktree", Command.CheckpointDiff("s1", "refs/joiner/turns/s1/000001", null))
+        cmd("command.restoreCheckpoint", Command.RestoreCheckpoint("s1", "refs/joiner/turns/s1/000001"))
+        cmd("command.startTournament", Command.StartTournament(TournamentRequest("p1", "Fix the flaky parser test",
+            listOf(TournamentSlot("slot1", "claude", "opus", "high"), TournamentSlot("slot2", "codex")), maxParallel = 2, cleanupLosers = true)))
+
+        cmd("command.telemetryReport", Command.TelemetryReportCmd("s1"))
+        cmd("command.telemetryReportAll", Command.TelemetryReportCmd(null))
+        cmd("command.listTournaments", Command.ListTournaments)
+        cmd("command.mergeTournamentWinner", Command.MergeTournamentWinner("run1", "slot1"))
+        cmd("command.setPermissionMode", Command.SetPermissionMode("s1", "plan"))
+        cmd("command.forkFromCheckpoint", Command.ForkFromCheckpoint("s1", "refs/joiner/turns/s1/000002"))
+        cmd("command.backgroundTaskOutput", Command.BackgroundTaskOutputCmd("s1", "b42", 65536))
+        cmd("command.setSessionModel", Command.SetSessionModel("s1", "opus", "high"))
+        cmd("command.newSession.terminal", Command.NewSession(NewSessionRequest("p1", "codex", initialPrompt = "go", chatMode = false)))
+        cmd("command.readableTurnsFirstLimited", Command.ReadableTurns("s1", ReadableCursor.delta(null, null, 50)))
 
         // Events: decode to the right case, and their models agree with the Swift JSON.
         fun ev(name: String, check: (ServerEvent) -> Unit) = put(name) { check(event(name)) }
@@ -186,7 +227,45 @@ class WireFixturesTest {
             payload(n, body(n)["_0"], FullState.serializer(), (it as ServerEvent.Snapshot).state)
         }
         ev("event.sessionUpserted") { payload("event.sessionUpserted", body("event.sessionUpserted")["_0"], Session.serializer(), (it as ServerEvent.SessionUpserted).session) }
+        ev("event.sessionUpsertedChatV2") {
+            val sess = (it as ServerEvent.SessionUpserted).session
+            payload("event.sessionUpsertedChatV2", body("event.sessionUpsertedChatV2")["_0"], Session.serializer(), sess)
+            assertTrue(sess.driverCapabilities!!.steer); assertEquals(0.92, sess.cacheHitRate!!, 0.0001)
+            assertEquals(2, sess.queuedMessages!!.size)
+            assertEquals("plan", sess.permissionMode); assertEquals(listOf("default", "acceptEdits", "plan"), sess.driverCapabilities.permissionModes)
+        }
+        ev("event.sessionUpsertedBackgroundTasks") {
+            val sess = (it as ServerEvent.SessionUpserted).session
+            payload("event.sessionUpsertedBackgroundTasks", body("event.sessionUpsertedBackgroundTasks")["_0"], Session.serializer(), sess)
+            val tasks = sess.backgroundTasks!!
+            assertEquals(2, tasks.size)
+            assertTrue(tasks[0].isRunning); assertEquals("b42", tasks[0].taskID); assertEquals(true, tasks[0].hasOutput)
+            assertEquals("failed", tasks[1].taskStatus); assertEquals(1, tasks[1].exitCode); assertNotNull(tasks[1].endedAt)
+        }
+        ev("event.tournamentUpdated") {
+            val run = (it as ServerEvent.TournamentUpdated).run
+            payload("event.tournamentUpdated", body("event.tournamentUpdated")["_0"], TournamentRunSummary.serializer(), run, strict = true)
+            assertEquals("run1", run.runID); assertEquals("slot1", run.winnerID); assertFalse(run.running)
+        }
+        ev("event.welcome") { assertEquals(ServerEvent.Welcome("1.4.0", 1, listOf("visibility")), it) }
+        ev("event.welcomeOld") { assertEquals(ServerEvent.Welcome("1.0.0", 1, null), it) }
+        ev("event.welcomeV2") { assertEquals(listOf("visibility", "readerDeltaPush", "chatDriversV2"), (it as ServerEvent.Welcome).features) }
+        ev("event.readerDelta") {
+            val d = it as ServerEvent.ReaderDelta
+            assertEquals("s1", d.sessionID); assertEquals(12, d.seq); assertEquals("e.12", d.page.revision)
+        }
+        ev("event.attentionRaisedPlan") {
+            val a = (it as ServerEvent.AttentionRaised).attention
+            payload("event.attentionRaisedPlan", body("event.attentionRaisedPlan")["_0"], Attention.serializer(), a)
+            assertEquals("live", a.responseCapability); assertTrue(a.planMarkdown!!.startsWith("## Plan"))
+        }
         ev("event.sessionRemoved") { assertEquals(ServerEvent.SessionRemoved("s2"), it) }
+        // Task snapshots: the agent screen shows the worker's note and the verifier's result.
+        ev("event.taskUpserted") {
+            val t = (it as ServerEvent.TaskUpserted).task
+            assertEquals("t1", t.id); assertEquals(4, t.number)
+        }
+        ev("event.taskRemoved") { assertEquals(ServerEvent.TaskRemoved("t1"), it) }
         for (n in listOf("event.attentionRaised", "event.hookPermission", "event.hookQuestion")) ev(n) {
             payload(n, body(n)["_0"], Attention.serializer(), (it as ServerEvent.AttentionRaised).attention)
         }
@@ -242,6 +321,7 @@ class WireFixturesTest {
         m("model.HostInfo") { assertEquals("mac", model("model.HostInfo", HostInfo.serializer(), strict = true).os) }
         m("model.HostInfo.windows") { assertEquals("windows", model("model.HostInfo.windows", HostInfo.serializer(), strict = true).os) }
         m("model.FullState") { model("model.FullState", FullState.serializer()) }
+        m("model.BoardTask") { assertEquals("t1", model("model.BoardTask", BoardTask.serializer()).id) }
         m("model.AgentFile") {
             val files = model("model.AgentFile", ListSerializer(AgentFile.serializer()), strict = true)
             assertEquals(listOf("html", "image"), files.map { it.kind })
@@ -259,6 +339,10 @@ class WireFixturesTest {
         m("model.Account") { model("model.Account", Account.serializer()) }
         m("model.HarnessInfo") { model("model.HarnessInfo", HarnessInfo.serializer()) }
         m("model.Proposal") { model("model.Proposal", Proposal.serializer()) }
+        m("model.SavedPage") {
+            val pages = model("model.SavedPage", ListSerializer(com.joinercode.android.protocol.SavedPage.serializer()), strict = true)
+            assertEquals("Launch report", pages.first().title)
+        }
         m("model.FolderListing") { model("model.FolderListing", FolderListing.serializer(), strict = true) }
         m("model.AttachmentUpload") { model("model.AttachmentUpload", AttachmentUpload.serializer(), strict = true) }
         m("model.PushContent") { model("model.PushContent", PushContent.serializer(), strict = true) }
@@ -294,6 +378,38 @@ class WireFixturesTest {
         m("model.BuildHostKey") { model("model.BuildHostKey", BuildHostKey.serializer(), strict = true) }
         m("model.RemoteJobLogChunk") { assertEquals(4120, model("model.RemoteJobLogChunk", RemoteJobLogChunk.serializer(), strict = true).nextByte) }
 
+        m("model.SessionDriverCapabilities") { model("model.SessionDriverCapabilities", SessionDriverCapabilities.serializer(), strict = true) }
+        // Chat first.
+        m("model.SessionDriverCapabilities.chatFirst") {
+            val c = model("model.SessionDriverCapabilities.chatFirst", SessionDriverCapabilities.serializer(), strict = true)
+            assertTrue(c.compact == true && c.liveModel == true && c.images == true)
+        }
+        m("model.HarnessInfo.chat") {
+            val h = model("model.HarnessInfo.chat", HarnessInfo.serializer())
+            assertEquals("acp", h.chatDriver); assertEquals(true, h.startsInChat)
+        }
+        m("model.Attention.failure") {
+            val a = model("model.Attention.failure", Attention.serializer(), strict = true)
+            assertTrue(a.isFailure); assertFalse(a.asksOwner)
+            assertEquals(ChatFailure.AUTH, a.failure?.kind); assertEquals("a1", a.failure?.accountID)
+            assertEquals(ChatFailure.RETRY_OPTION, a.options.first().id)
+        }
+        m("model.QueuedUserMessage") { model("model.QueuedUserMessage", ListSerializer(QueuedUserMessage.serializer()), strict = true) }
+        m("model.MessageMode") {
+            val raws = json.decodeFromJsonElement(ListSerializer(String.serializer()), Fixtures.json("model.MessageMode"))
+            assertEquals(listOf(MessageMode.QUEUE, MessageMode.STEER), raws)
+        }
+        m("model.MessageWithModeReply") { model("model.MessageWithModeReply", MessageWithModeReply.serializer(), strict = true) }
+        m("model.HandoffResult") { model("model.HandoffResult", HandoffResult.serializer(), strict = true) }
+        m("model.TurnCheckpointSummary") { model("model.TurnCheckpointSummary", ListSerializer(TurnCheckpointSummary.serializer()), strict = true) }
+        m("model.CheckpointDiffReply") { model("model.CheckpointDiffReply", CheckpointDiffReply.serializer(), strict = true) }
+        m("model.CheckpointRestoreResult") { model("model.CheckpointRestoreResult", CheckpointRestoreResult.serializer(), strict = true) }
+        m("model.TournamentRequest") { model("model.TournamentRequest", TournamentRequest.serializer(), strict = true) }
+        m("model.TournamentMergeResult") { model("model.TournamentMergeResult", TournamentMergeResult.serializer(), strict = true) }
+        m("model.ForkResult") { model("model.ForkResult", ForkResult.serializer(), strict = true) }
+        m("model.TelemetryReport") { model("model.TelemetryReport", TelemetryReport.serializer(), strict = true) }
+        m("model.TournamentRunSummary") { model("model.TournamentRunSummary", TournamentRunSummary.serializer(), strict = true) }
+
         // Remote messages: what the phone sends must match exactly; what it receives must decode.
         put("remote.hello") { sends("remote.hello", RemoteMessage.Hello("1.1.0", RemoteResume("run1", 7))) }
         put("remote.helloFresh") { sends("remote.helloFresh", RemoteMessage.Hello("1.1.0", null)) }
@@ -307,6 +423,7 @@ class WireFixturesTest {
         }
         put("remote.welcome") { receives("remote.welcome", RemoteMessage.Welcome("run1", resumed = false, readOnly = false, wireVersion = 1)) }
         put("remote.welcomeReadOnly") { receives("remote.welcomeReadOnly", RemoteMessage.Welcome("run1", resumed = true, readOnly = true, wireVersion = 1)) }
+        put("remote.welcomeFeatures") { receives("remote.welcomeFeatures", RemoteMessage.Welcome("run1", resumed = true, readOnly = false, wireVersion = 1, features = listOf("visibility", "readerDeltaPush", "chatDriversV2"))) }
         put("remote.notPaired") { receives("remote.notPaired", RemoteMessage.Error(RemoteMessage.NOT_PAIRED)) }
         put("remote.error") { receives("remote.error", RemoteMessage.Error("too many devices")) }
         put("remote.pairingAccepted") { receives("remote.pairingAccepted", RemoteMessage.PairingAccepted("dev1", pushKey)) }
@@ -363,7 +480,7 @@ class WireFixturesTest {
         val macOnly = "Mac app only; the gateway refuses it from a phone and the phone never sends it"
         listOf(
             "upsertProject", "removeProject", "backgroundWork", "upsertAccount", "removeAccount", "removeSession",
-            "setSessionAutoTitle", "setSessionModel", "createPairingOffer", "confirmPairing", "listDevices", "setDeviceReadOnly",
+            "setSessionAutoTitle", "createPairingOffer", "confirmPairing", "listDevices", "setDeviceReadOnly",
             "remoteNetworkStatus", "setVisibility", "checkHarnessUpdates", "updateHarness", "harnessReleaseNotes",
             "setHarnessAutoUpdate", "setHarnessLaunchDefaults", "setAdmissionPolicy", "heavyJobAction", "callTool", "toolResponse",
             "upsertTask", "removeTask", "editProposal", "listChanges", "fileDiff", "sendReview", "prAction", "instructionStack",
@@ -377,18 +494,17 @@ class WireFixturesTest {
         put("command.helloWindows", "Local socket handshake; a phone says hello with remote.hello")
 
         val unread = "Not a phone event: decodes as Unknown and is skipped (checked below)"
-        listOf("system", "policy", "toolRequest", "toolResult", "taskUpserted", "taskRemoved", "claims", "claimsSome", "devices",
+        listOf("system", "policy", "toolRequest", "toolResult", "claims", "claimsSome", "devices",
             "pairingRequest", "pairingResolved", "remoteNetwork", "localNetwork", "daemonAccess").forEach { put("event.$it", unread) }
-        put("event.welcome", "Local socket handshake; the gateway answers a phone with remote.welcome")
-        put("event.welcomeOld", "Local socket handshake; the gateway answers a phone with remote.welcome")
         put("event.output", "Terminal bytes reach a phone as 0x02 frames, not as this event")
 
         val notOnPhone = "No phone screen reads it; it isn't part of any reply or event the phone handles"
-        listOf("ClientHello", "SystemSnapshot", "AdmissionPolicy", "BoardTask", "FileClaim", "FileChange", "InstructionStack", "LintFinding",
+        listOf("ClientHello", "SystemSnapshot", "AdmissionPolicy", "FileClaim", "FileChange", "InstructionStack", "LintFinding",
             "InstructionVersion", "TranscriptSummary", "TranscriptCheckpoint", "HarnessReleaseNotes", "PairingOffer", "RemoteNetworkStatus",
             "UsageReport", "ConversationSearchResult").forEach { put("model.$it", notOnPhone) }
         put("model.DeviceInfo", "The Mac's device list; the phone only sends its own name and model while pairing")
         put("model.BuildHostsFile", "The Mac's saved build computer file on disk, never on the wire")
+        put("model.HarnessLaunchDefaults.startIn", "Launch defaults are set from the Mac's settings; the phone neither reads nor sends them")
     }
 
     // ---- tests ---------------------------------------------------------------------------------------

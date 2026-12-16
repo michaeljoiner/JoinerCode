@@ -11,6 +11,18 @@ import JoinerProtocol
         #expect(WorktreeManager.slug(from: "***") == "session")
     }
 
+    @Test func xcodeGenOnlyWhenTheProjectIsMissing() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("xcg-\(UUID().uuidString)").path
+        try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(atPath: dir) }
+        #expect(!WorktreeManager.needsXcodeGen(dir))
+        fm.createFile(atPath: dir + "/project.yml", contents: Data("name: X\n".utf8))
+        #expect(WorktreeManager.needsXcodeGen(dir))
+        try fm.createDirectory(atPath: dir + "/X.xcodeproj", withIntermediateDirectories: true)
+        #expect(!WorktreeManager.needsXcodeGen(dir))
+    }
+
     @Test func nonRepoReturnsNil() async throws {
         let dir = tempDir("plain")
         #expect(try await mgr.create(rootPath: dir, sessionID: "s1", title: "x") == nil)

@@ -25,8 +25,10 @@ public enum BuildHostRouting {
             || dest.contains("platform=tvos") || dest.contains("platform=visionos") {
             if !dest.contains("simulator") { return "device builds need this Mac's signing and devices" }
         }
-        if words.contains("gradle") || words.contains("./gradlew") || words.contains("gradlew") || lower.contains("gradlew ") {
-            return "Gradle builds need the Android SDK, which build Macs don't have set up"
+        // Gradle tasks that install on or test against a device need the device here.
+        if isGradle(words, lower), let t = words.first(where: { $0.hasPrefix("install") || $0.hasPrefix("connected")
+            || $0.hasPrefix(":app:install") || $0.contains(":connected") || $0.contains(":install") }) {
+            return "\(t) needs a device on this Mac"
         }
         if ["ffmpeg", "remotion", "whisper", "llama-cli"].contains(where: words.contains) { return "encodes and local models stay here" }
         return nil
@@ -73,8 +75,16 @@ public enum BuildHostRouting {
         if words.contains("go") { out.insert(.tool("go")) }
         if !words.isDisjoint(with: ["npm", "npx", "node", "pnpm", "yarn"]) { out.insert(.tool("node")) }
         if words.contains("docker") { out.insert(.tool("docker")) }
+        if isGradle(words, lower) { out.insert(.tool("java")); out.insert(.tool("android")) }
         return out
     }
+
+    static func isGradle(_ words: Set<String>, _ lower: String) -> Bool {
+        !words.isDisjoint(with: ["gradle", "gradlew", "./gradlew", "gradlew.bat"]) || lower.contains("gradlew ")
+    }
+
+    /// Tools a host must be known to have: without them a job only fails after the copy.
+    static let mustBeKnown: Set<String> = ["java", "android"]
 
     /// Why `host` can't run `command`, or nil when it can (or when its tools haven't been read yet).
     public static func cannotRunReason(_ command: String, host: BuildHost, health: BuildHostHealth) -> String? {
@@ -87,24 +97,41 @@ public enum BuildHostRouting {
             case .tool(let t):
                 // A Mac always has `swift` when it has Xcode's command line tools; the probe says either way.
                 if let tools = health.tools, health.reachable, tools[t] == nil, !(t == "swift" && health.xcodeVersion != nil) {
-                    return "\(t) isn't installed on \(host.name)"
+                    return t == "android" ? "\(host.name) has no Android SDK set up" : "\(t) isn't installed on \(host.name)"
+                }
+                if mustBeKnown.contains(t), health.tools?[t] == nil {
+                    return t == "android" ? "\(host.name) has no Android SDK set up" : "\(t) isn't installed on \(host.name)"
                 }
             }
         }
         return nil
     }
 
-    /// The build computer to offer: enabled, reachable, healthy and idle, able to run `command`, with the
-    /// most free memory.
-    public static func pick(_ candidates: [(host: BuildHost, health: BuildHostHealth)], command: String? = nil) -> (host: BuildHost, health: BuildHostHealth)? {
-        candidates.filter { $0.host.enabled && $0.health.idle && fits($0, command) }
-            .max { ($0.health.memoryFreePercent ?? 0) < ($1.health.memoryFreePercent ?? 0) }
+    /// How good a place for a build a computer is right now, worst first: one with room in memory before one
+    /// without, one at full speed before one slowed by heat, then more cores, then more free memory, then
+    /// more free disk. Free memory is in bytes: a percentage favors a small machine that sits idle.
+    static func strength(_ h: BuildHostHealth) -> [UInt64] {
+        let free = h.memoryTotalBytes.map { $0 / 100 * UInt64(max(0, h.memoryFreePercent ?? 0)) } ?? 0
+        let tight = h.memoryTotalBytes != nil && h.memoryFreePercent != nil && free < 2 * 1_073_741_824
+        // Memory in whole GB, so a passing few hundred MB doesn't decide it over disk space.
+        return [tight ? 0 : 1, h.thermal == "throttled" ? 0 : 1, UInt64(max(0, h.cpuCount ?? 0)), free / 1_073_741_824,
+                UInt64(max(0, h.memoryFreePercent ?? 0)) / 10, h.freeDiskBytes ?? 0]
     }
 
-    /// The build computer to run on when the caller didn't name one: idle first, else healthy but busy (the
-    /// job waits for its lock there).
+    private static func strongest(_ c: [(host: BuildHost, health: BuildHostHealth)]) -> (host: BuildHost, health: BuildHostHealth)? {
+        c.max { strength($0.health).lexicographicallyPrecedes(strength($1.health)) }
+    }
+
+    /// The build computer to offer: enabled, reachable, healthy and idle, able to run `command`, the
+    /// strongest of those (`strength`).
+    public static func pick(_ candidates: [(host: BuildHost, health: BuildHostHealth)], command: String? = nil) -> (host: BuildHost, health: BuildHostHealth)? {
+        strongest(candidates.filter { $0.host.enabled && $0.health.idle && fits($0, command) })
+    }
+
+    /// The build computer to run on when the caller didn't name one: idle first, else the strongest busy
+    /// one (the job waits for its lock there, and moves if another frees up first).
     public static func choose(_ candidates: [(host: BuildHost, health: BuildHostHealth)], command: String? = nil) -> (host: BuildHost, health: BuildHostHealth)? {
-        pick(candidates, command: command) ?? candidates.first { $0.host.enabled && $0.health.healthy && fits($0, command) }
+        pick(candidates, command: command) ?? strongest(candidates.filter { $0.host.enabled && $0.health.healthy && fits($0, command) })
     }
 
     static func fits(_ c: (host: BuildHost, health: BuildHostHealth), _ command: String?) -> Bool {
@@ -152,11 +179,18 @@ public enum BuildHostRouting {
             + "Run this command there instead (\(health.summary)):\n"
             + remoteCommand(for: command, host: host.name) + "\n"
             + "It copies the project's files to \(host.name), runs the command in the same folder, streams its output and exits with its exit code. "
-            + "Add --pull <path> (before --) to copy results back. " + warningsNote(health)
+            + "Add --pull <path> (before --) to copy results back. " + gradleNote(command) + warningsNote(health)
             + "To run it here anyway, run the same command again."
     }
 
     /// The remote command an agent can paste: its own command line, quoted as one argument.
+    /// For a Gradle build: where its APK or AAB lands, to pull back.
+    static func gradleNote(_ command: String) -> String {
+        let lower = command.lowercased()
+        let words = Set(lower.split(whereSeparator: { " \t\n;&|()'\"".contains($0) }).map(String.init))
+        return isGradle(words, lower) ? "For a Gradle build, pull the module's outputs by their path from the project root, such as --pull app/build/outputs. " : ""
+    }
+
     public static func remoteCommand(for command: String, host: String? = nil, cli: String = "\"$JOINER_CLI\"") -> String {
         cli + " remote run" + (host.map { " --host " + ShellQuote.quote($0) } ?? "") + " -- " + ShellQuote.quote(command)
     }
@@ -167,7 +201,7 @@ public enum BuildHostRouting {
         return "\(why) Build Mac \(host.name) is free (\(health.summary)). Instead of waiting, run this command there:\n"
             + remoteCommand(for: command, host: host.name) + "\n"
             + "It copies the project's files (git ls-files) to \(host.name), runs the command in the same folder, streams its output and exits with its exit code. "
-            + "Add --pull <path> (before --) to copy results back, such as a built .app, an .xcresult or a log. "
+            + "Add --pull <path> (before --) to copy results back, such as a built .app, an .xcresult or a log. " + gradleNote(command)
             + warningsNote(health)
             + "Archives, signing, uploads, simulator boots and device installs stay on this Mac. "
             + "To wait for the slot here instead, run the same command again."
@@ -176,7 +210,7 @@ public enum BuildHostRouting {
     /// A line for heavy_job_begin's queued reply, where the job is only a label.
     public static func queuedNote(host: BuildHost, health: BuildHostHealth) -> String {
         "Build Mac \(host.name) is free (\(health.summary)). If this job is a build or test that needs no signing, simulator or device, "
-            + "you can run it there now instead of waiting (Gradle and other Android builds stay here): call heavy_job_end with the waitId to leave the line, then run "
+            + "you can run it there now instead of waiting (Gradle only goes to one with the Android SDK; device installs stay here): call heavy_job_end with the waitId to leave the line, then run "
             + "\"$JOINER_CLI\" remote run --host \(host.name) -- '<command>' (or the remote_run tool). " + warningsNote(health)
     }
 

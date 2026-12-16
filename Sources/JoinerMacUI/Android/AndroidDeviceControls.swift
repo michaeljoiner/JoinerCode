@@ -20,22 +20,43 @@ enum AndroidPostureMemory {
     static var current: [String: AndroidPosture] = [:]
 }
 
-/// The Android buttons in a device tile: a fold menu for foldable AVDs, and a menu with the keys a phone
-/// has (Back, Recent apps, Power, volume) plus shutting the emulator down. Keys go over the live stream
+/// An Android tile's "..." menu: the tile's own actions, a fold submenu for foldable AVDs, the keys a
+/// phone has (Back, Recent apps, Power, volume) and shutting the emulator down. Keys go over the live stream
 /// when there is one, else through the emu_key tool.
-struct AndroidTileControls: View {
+struct AndroidTileControls<Shared: View>: View {
     @Environment(AppModel.self) private var model
     let lease: DeviceLease
     let flash: (String) -> Void
     let nudge: () -> Void
+    /// The tile's own actions (home, rotate, screenshot, record), first in the menu.
+    @ViewBuilder let shared: Shared
     @State private var avd: AndroidAVD?
     @State private var posture: AndroidPosture?
 
     var body: some View {
-        HStack(spacing: 2) {
+        Menu {
+            shared
+            Divider()
             if let avd, avd.foldable, !avd.postures.isEmpty { postureMenu(avd) }
-            keysMenu
+            Button("Back") { press(.back) }
+            Button("Recent apps") { press(.appSwitch) }
+            Divider()
+            Button("Power") { press(.power) }
+            Button("Volume up") { press(.volumeUp) }
+            Button("Volume down") { press(.volumeDown) }
+            if isEmulator {
+                Divider()
+                Button("Shut down emulator") { shutDown() }
+            }
+        } label: {
+            Image(systemName: "ellipsis").font(JC.ui(JC.Size.bodySmall)).frame(width: 28, height: 28)
         }
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
+        .buttonStyle(QuietButtonStyle())
+        .fixedSize()
+        .help("Home, rotate, screenshot, record, and the phone's buttons")
+        .accessibilityLabel("More")
         .task(id: lease.id) { await loadAVD() }
     }
 
@@ -51,44 +72,13 @@ struct AndroidTileControls: View {
     }
 
     private func postureMenu(_ avd: AndroidAVD) -> some View {
-        Menu {
+        Menu(posture.map { "Fold: \($0.title.lowercased())" } ?? "Fold") {
             ForEach(avd.postures, id: \.self) { p in
                 Button { setPosture(p) } label: {
                     if p == posture { Label(p.title, systemImage: "checkmark") } else { Text(p.title) }
                 }
             }
-        } label: {
-            Image(systemName: "rectangle.split.2x1").font(JC.ui(12.5)).frame(width: 28, height: 28)
         }
-        .menuStyle(.button)
-        .menuIndicator(.hidden)
-        .buttonStyle(QuietButtonStyle())
-        .fixedSize()
-        .help(posture.map { "Fold: \($0.title.lowercased()). Open or close" } ?? "Open or close")
-        .accessibilityLabel("Fold")
-    }
-
-    private var keysMenu: some View {
-        Menu {
-            Button("Back") { press(.back) }
-            Button("Recent apps") { press(.appSwitch) }
-            Divider()
-            Button("Power") { press(.power) }
-            Button("Volume up") { press(.volumeUp) }
-            Button("Volume down") { press(.volumeDown) }
-            if isEmulator {
-                Divider()
-                Button("Shut down emulator") { shutDown() }
-            }
-        } label: {
-            Image(systemName: "ellipsis").font(JC.ui(12.5)).frame(width: 28, height: 28)
-        }
-        .menuStyle(.button)
-        .menuIndicator(.hidden)
-        .buttonStyle(QuietButtonStyle())
-        .fixedSize()
-        .help("Back, recent apps, power and volume")
-        .accessibilityLabel("More buttons")
     }
 
     private func press(_ key: AndroidKey) {

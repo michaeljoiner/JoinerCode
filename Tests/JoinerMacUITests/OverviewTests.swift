@@ -5,6 +5,8 @@ import JoinerProtocol
 
 @MainActor
 @Suite struct OverviewTests {
+    /// `NeedsYouOrder`: questions and permissions, then proposals, then failures, then idle prompts and
+    /// go-aheads; oldest first in each group.
     @Test func needsYouOrdersPromptsThenSpawnsThenGoAheads() {
         let snap = OverviewFixtures.snapshot()
         let ids = snap.needs.map(\.id)
@@ -16,12 +18,36 @@ import JoinerProtocol
         } else { Issue.record("expected spawns") }
     }
 
+    @Test func needsYouMixesProposalsInTheSharedOrder() {
+        var failure = Attention(id: "att-fail", sessionID: "t-gameplay", kind: .error, title: "Claude is not logged in",
+                                createdAt: OverviewFixtures.ago(30))
+        failure.failure = ChatFailure(kind: ChatFailure.auth)
+        let idle = Attention(id: "att-idle", sessionID: "t-sessions", kind: .idle, title: "Waiting for you",
+                             createdAt: OverviewFixtures.ago(40))
+        let olderQuestion = Attention(id: "att-q", sessionID: "b-reader", kind: .question, title: "Which?",
+                                      createdAt: OverviewFixtures.ago(2))
+        let ship = Proposal(id: "ship", projectID: "tennis", sessionID: "t-coord", kind: .ship, title: "Ship it",
+                            createdAt: OverviewFixtures.ago(10))
+        let snap = OverviewFixtures.snapshot(attention: OverviewFixtures.attention + [failure, idle, olderQuestion],
+                                             proposals: OverviewFixtures.proposals + [ship])
+        // The older question first; the ship proposal (10 min) before the spawns (4 min); the failure even
+        // though it is older than both proposals; the idle prompt (40 min) and the go-ahead last, oldest first.
+        #expect(snap.needs.map(\.id) == ["a:att-q", "a:att-ring", "p:ship", "s:bible:b-coord", "a:att-fail", "a:att-idle", "w:b-agent1"])
+    }
+
+    /// The Inbox's summary line reads like the phones': "2 waiting, 3 working".
+    @Test func summaryLineCountsWaitingAndWorking() {
+        let snap = OverviewFixtures.snapshot()
+        let body = OverviewBody(snapshot: snap, working: 3, actions: .none, live: OverviewFixtures.live(OverviewFixtures.sessions))
+        #expect(body.summary == "3 waiting, 3 working")
+        #expect(OverviewBody(snapshot: .empty, actions: .none, live: OverviewFixtures.live([])).summary == "0 waiting, 0 working")
+    }
+
     @Test func dismissedGoAheadStaysHiddenUntilANewMessage() throws {
         let agent = try #require(OverviewFixtures.sessions.first { $0.id == "b-agent1" })
         let said = try #require(agent.lastMessage)
         let hidden = OverviewFixtures.snapshot(waitingDismissed: ["b-agent1": said])
         #expect(!hidden.needs.contains { $0.id == "w:b-agent1" })
-        #expect(hidden.resting.contains { $0.id == "b-agent1" })
         let back = OverviewFixtures.snapshot(waitingDismissed: ["b-agent1": "an older message"])
         #expect(back.needs.contains { $0.id == "w:b-agent1" })
     }
@@ -29,34 +55,20 @@ import JoinerProtocol
     @Test func coordinatorAskingForSpawnsIsNotAlsoAGoAhead() {
         let snap = OverviewFixtures.snapshot()
         #expect(!snap.needs.contains { if case .waiting(let a, _) = $0 { a.id == "b-coord" } else { false } })
-        #expect(snap.resting.contains { $0.id == "b-coord" })
     }
 
-    @Test func sectionsSplitByState() {
-        let snap = OverviewFixtures.snapshot()
-        #expect(snap.working.map(\.id) == ["b-reader", "t-coord", "t-sessions", "t-gameplay"])
-        // Rate limited sits with the idle ones, newest first; never in needs.
-        #expect(snap.resting.map(\.id) == ["b-coord", "t-depth", "b-audio", "m-coord"])
-        #expect(snap.ended.map(\.id) == ["b-old1", "b-old2", "t-old"])
-        #expect(!snap.needs.contains { $0.id.contains("t-depth") })
-    }
-
-    @Test func onlyAccountsInUseAreListed() {
-        let snap = OverviewFixtures.snapshot()
-        #expect(snap.accounts.map(\.id) == ["seat1", "seat2"])
-        #expect(snap.idleAccounts == 4)
-    }
-
-    @Test func busyProjectsComeFirst() {
-        let snap = OverviewFixtures.snapshot()
-        #expect(snap.projects.map(\.id) == ["bible", "tennis", "mow", "walkie", "jobs"])
-        #expect(snap.projects.last?.summary == "Last run 2 days ago")
-        #expect(snap.projects.first { $0.id == "tennis" }?.summary == "3 working \u{00B7} 1 at limit")
+    /// The sidebar badge counts these cards (`AppModel.inboxCount`), idle prompts included.
+    @Test func cardsAreEverythingWaiting() {
+        let idle = Attention(id: "att-idle", sessionID: "t-sessions", kind: .idle, title: "Waiting for you",
+                             createdAt: OverviewFixtures.ago(40))
+        let snap = OverviewFixtures.snapshot(attention: OverviewFixtures.attention + [idle])
+        // Idle prompts are cards (the old badge skipped them), spawns from one coordinator are one card.
+        #expect(snap.needs.count == 4)
     }
 
     @Test func emptyHasNothing() {
-        let snap = OverviewFixtures.snapshot(projects: [], sessions: [], attention: [], proposals: [], accounts: [])
-        #expect(snap.needs.isEmpty && snap.working.isEmpty && !snap.hasProjects)
+        let snap = OverviewFixtures.snapshot(projects: [], sessions: [], attention: [], proposals: [])
+        #expect(snap.needs.isEmpty)
     }
 
     @Test func goAheadWording() {

@@ -81,6 +81,17 @@ public enum ReadableFeedMerge {
         return e.message.contains("did not answer in time") || e.message.contains("Lost the connection")
     }
 
+    /// The gateway remembered the request ID across a restart, so it refused to forward it again
+    /// because the original message may already have reached the agent.
+    public static func isAmbiguousReceipt(_ message: String) -> Bool {
+        message.lowercased().contains("may already have arrived")
+    }
+
+    public static func deliveryReceiptUncertain(_ error: any Error) -> Bool {
+        guard let e = error as? ClientStore.RequestError else { return false }
+        return isAmbiguousReceipt(e.message)
+    }
+
     /// What the send call said about a message.
     public enum SendResult: Sendable, Equatable {
         /// Typed into the agent's terminal (or handed to its API).

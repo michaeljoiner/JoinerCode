@@ -15,15 +15,31 @@ extension JoinerToolRouter {
     /// Without a serial: the emulator the calling session holds, else the only running one nobody else holds.
     func resolveSerial(_ a: ToolArgs, arg: String = "serial") async throws -> String {
         if let s = try a.optString("serial"), !s.isEmpty { try await checkHolder(s, a); return try await adbSerial(s) }
-        let up = try await adb.devices().filter { $0.isEmulator && $0.state == "device" }
-        return try await pickOwnDevice(up.map { ($0.serial, $0.serial) }, what: "emulator", arg: arg, boot: "emu_boot",
-                                       none: "No emulator is running. Start one with emu_boot (names from emu_list) or pass \(arg).")
+        var up = try await adb.devices().filter { $0.isEmulator && $0.state == "device" }
+        // apksim apps hold no device lease: the session that started one owns it, and other agents
+        // pass its serial to use it.
+        let runs = apkSims
+        var mineSim: [String] = []
+        for d in up where d.isApkSim {
+            let owner = await runs.owner(d.serial)
+            if owner != nil, owner == ToolCaller.session { mineSim.append(d.serial) }
+            else if owner != nil { up.removeAll { $0.serial == d.serial } }
+        }
+        if mineSim.count == 1, await admission.leases(heldBy: ToolCaller.session).allSatisfy({ $0.platform != .android }) {
+            await runs.touch(mineSim[0])
+            return mineSim[0]
+        }
+        let picked = try await pickOwnDevice(up.map { ($0.serial, $0.serial) }, what: "emulator", arg: arg, boot: "emu_boot",
+                                             none: "No emulator is running. Start one with emu_boot (names from emu_list) or pass \(arg).")
+        if ApkSim.isApkSim(picked) { await runs.touch(picked) }
+        return picked
     }
 
     /// The adb serial for a device reference. The device list shows an emulator booted through a lease as
     /// `avd:<name>` (the Mac panel passes that back), which adb doesn't know: it is looked up among the
     /// running emulators. Anything else is already a serial.
     func adbSerial(_ ref: String) async throws -> String {
+        if ApkSim.isApkSim(ref) { await apkSims.touch(ref); return ref }
         guard ref.hasPrefix("avd:") else { return ref }
         let avd = String(ref.dropFirst(4))
         for em in await state.allEmulators() {
@@ -66,6 +82,11 @@ extension JoinerToolRouter {
             lines.append("AVDs: unavailable (\(e.description))")
         }
         let devices = try await adb.devices()
+        if !ApkSim.isInstalled {
+            lines.append("apksim: not installed (emu_run_apk needs the Android CLI)")
+        } else {
+            lines.append("apksim: available. emu_run_apk runs an APK without an emulator (about 0.3 GB, opens in seconds)")
+        }
         if devices.isEmpty { lines.append("Running: none") }
         else {
             lines.append("Running (serial | state | model):")
@@ -100,6 +121,10 @@ extension JoinerToolRouter {
 
     func emuShutdown(_ a: ToolArgs, _ session: SessionID?) async throws -> ToolOutput {
         let serial = try await resolveSerial(a)
+        if ApkSim.isApkSim(serial) {
+            let stopped = await shutDownApkSim(serial)
+            return .text(stopped ? "Stopped the apksim app \(serial)." : "\(serial) was not running.")
+        }
         for em in await state.allEmulators() {
             if let r = await em.allRunning().first(where: { $0.serial == serial }) {
                 try await em.kill(avd: r.avd)
@@ -112,6 +137,21 @@ extension JoinerToolRouter {
         _ = try? await adbRun(serial, ["emu", "kill"], timeout: 15)
         if let name, !name.isEmpty { await admission.releaseDevice(id: "avd:" + name) }
         return .text("Sent kill to \(serial).")
+    }
+
+    /// Runs an APK under apksim: no emulator, no lease, the app alone in its own process.
+    func emuRunApk(_ a: ToolArgs, _ session: SessionID?) async throws -> ToolOutput {
+        let apk = (try a.string("apkPath") as NSString).expandingTildeInPath
+        guard FileManager.default.fileExists(atPath: apk) else { throw ToolError("No file at \(apk).") }
+        let opts = ApkSim.Start(instance: try a.optString("instance"), window: try a.bool("window", default: false),
+                                fresh: try a.bool("fresh", default: false), profile: try a.optString("profile"))
+        let (serial, process) = try await ApkSim(runner: runner).start(apkPath: apk, options: opts)
+        await apkSims.add(serial, process: process, owner: session)
+        await armIdleSweep()
+        return .structured("Running \((apk as NSString).lastPathComponent) under apksim as \(serial). The emu_* and ui_* tools take it as "
+                           + "serial or device (it is yours, so they pick it by default). It has no Play Services, camera or "
+                           + "window blur; if the app needs those, or for store screenshots, use emu_boot. Stop it with emu_shutdown.",
+                           ["serial": serial])
     }
 
     func emuInstall(_ a: ToolArgs) async throws -> ToolOutput {
@@ -164,6 +204,9 @@ extension JoinerToolRouter {
     }
 
     func emuScreenSize(_ serial: String) async throws -> (w: Int, h: Int) {
+        if ApkSim.isApkSim(serial), let b = try await adb.dumpUI(serial).first?.bounds {
+            return (Int(b.width), Int(b.height))
+        }
         let out = try await adbRun(serial, ["shell", "wm", "size"]).out
         // "Physical size: 1080x2400" (an "Override size" line wins when present)
         let line = out.split(whereSeparator: \.isNewline).map(String.init).last { $0.contains("size:") } ?? ""
@@ -247,6 +290,21 @@ extension JoinerToolRouter {
     func androidLogLines(_ a: ToolArgs) async throws -> ToolOutput {
         let serial = try await resolveSerial(a)
         let maxLines = max(1, try a.int("maxLines", default: 200))
+        if ApkSim.isApkSim(serial) {
+            // The app's own in-process buffer: no pid to filter on and nothing else in it.
+            let prio = try a.optString("minPriority") ?? "V"
+            guard ["V", "D", "I", "W", "E", "F", "S"].contains(prio) else { throw ToolError("Argument 'minPriority' must be one of V, D, I, W, E, F, S.") }
+            var filter = ["*:" + prio]
+            if let tag = try a.optString("tag") {
+                guard tag.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "._-".contains($0)) }) else {
+                    throw ToolError("Argument 'tag' may hold only letters, digits, dots, dashes and underscores.")
+                }
+                filter = ["\(tag):\(prio)", "*:S"]
+            }
+            let text = try await ApkSim(runner: runner).logcat(serial, lines: min(maxLines, 1_000_000), filter: filter)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return .text(text.isEmpty ? "(no matching log lines)" : TextTools.lastLines(text, maxLines))
+        }
         var args = ["logcat", "-d", "-v", "threadtime"]
         // adb joins these into a command line for the device's shell.
         if let pkg = try a.optString("package") { try Self.requirePackage(pkg) }

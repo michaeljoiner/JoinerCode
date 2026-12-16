@@ -136,4 +136,22 @@ import JoinerProtocol
         #expect(list[0].updatedAt > Date(timeIntervalSince1970: 1_700_000_000))
         #expect(AgyTranscript.summaries(roots: ["/work/app"], directory: dir.path + "/nope").isEmpty)
     }
+
+    /// Codex's terminal UI has no hooks: turn starts and ends come from its rollout (codex-cli 0.177.3 lines).
+    @Test func readsCodexTurnsFromTheRollout() {
+        func ev(_ s: String) -> CodexSubagentWatcher.TurnEvent? { CodexSubagentWatcher.turnEvent(Data(s.utf8)) }
+        #expect(ev(#"{"timestamp":"2026-12-12T04:19:51.070Z","ordinal":1,"type":"event_msg","payload":{"type":"task_started","turn_id":"t1","model_context_window":258400}}"#) == .started)
+        #expect(ev(#"{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"  I've reworked all four difficulty levels.\n\nDetails follow.  "}}"#)
+                == .finished(message: "I've reworked all four difficulty levels.\n\nDetails follow."))
+        #expect(ev(#"{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":null}}"#) == .finished(message: nil))
+        #expect(ev(#"{"type":"event_msg","payload":{"type":"turn_aborted","reason":"interrupted"}}"#) == .finished(message: nil))
+        // Text that merely mentions an event, and other lines, are not turns.
+        #expect(ev(#"{"type":"response_item","payload":{"type":"message","content":[{"text":"wrote \"task_complete\" to the log"}]}}"#) == nil)
+        #expect(ev(#"{"type":"event_msg","payload":{"type":"token_count"}}"#) == nil)
+        #expect(ev("not json task_started") == nil)
+        let long = String(repeating: "a", count: 400)
+        if case .finished(let m) = ev(#"{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"\#(long)"}}"#) {
+            #expect(m?.count == 280 && m?.hasSuffix("…") == true)
+        } else { Issue.record("long message not read") }
+    }
 }

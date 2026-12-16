@@ -569,14 +569,18 @@ func runLs() -> Never {
 
 func runNew(_ rest: [String]) -> Never {
     guard let project = option("--project", in: rest), let harness = option("--harness", in: rest) else {
-        fail("usage: joiner new --project <id> --harness <id> [--title T] [--prompt P]")
+        fail("usage: joiner new --project <id> --harness <id> [--title T] [--prompt P] [--chat | --terminal]")
     }
+    // Neither flag: the daemon decides from the harness and the owner's "Start in" setting.
+    let chat = rest.contains("--chat"), terminal = rest.contains("--terminal")
+    if chat && terminal { fail("joiner new: pick one of --chat and --terminal") }
+    let chatMode: Bool? = chat ? true : (terminal ? false : nil)
     var c = ControlClient(connectOrExit: ())
     requestHello(&c)
     var created: String?
     c.send(.newSession(NewSessionRequest(projectID: project, harnessID: harness,
                                          title: option("--title", in: rest),
-                                         initialPrompt: option("--prompt", in: rest))), id: "new")
+                                         initialPrompt: option("--prompt", in: rest), chatMode: chatMode)), id: "new")
     var error: String?
     let got = c.read(timeout: 30) { e in
         guard case .reply(let id, let ok, let err, let payload) = e, id == "new" else { return false }
@@ -915,7 +919,7 @@ case "mcp":
     let rest = Array(args.dropFirst())
     var profile: ToolProfile?
     if let p = option("--profile", in: rest) {
-        guard let parsed = ToolProfile(rawValue: p) else { fail("joiner mcp: --profile must be full or core") }
+        guard let parsed = ToolProfile(rawValue: p) else { fail("joiner mcp: --profile must be full, core or nano") }
         profile = parsed
     }
     let code = await MCPEntry.runStdio(sessionID: option("--session", in: rest) ?? ProcessInfo.processInfo.environment["JOINER_SESSION_ID"],
@@ -939,7 +943,7 @@ default:
       hook <EventName> --session <id> [--dir <session folder>]
       statusline --session <id> [--dir <session folder>]
       ls
-      new --project <id> --harness <id> [--title T] [--prompt P]
+      new --project <id> --harness <id> [--title T] [--prompt P] [--chat | --terminal]
       send <session> <text> [--no-enter]
       sim boot|mode <udid> [--mode slim|stock|auto] [--keep cat,cat] | sim shutdown <udid>
       sim fold <udid> closed|half-open|open|toggle [--angle N] | sim fold <udid> --status

@@ -85,7 +85,7 @@ public struct ProcessRunner: CommandRunner {
         // versions keep replacing each other's server, which can leave an emulator unauthorized.
         self.searchPaths = extraSearchPaths + [
             "/usr/bin", sdk + "/platform-tools", sdk + "/emulator", sdk + "/cmdline-tools/latest/bin",
-            "/opt/homebrew/bin", "/usr/local/bin", home + "/.maestro/bin",
+            "/opt/homebrew/bin", "/usr/local/bin", home + "/.maestro/bin", home + "/.local/bin",
         ] + envPath
     }
 
@@ -98,6 +98,7 @@ public struct ProcessRunner: CommandRunner {
         "maestro": MaestroTool.installHint,
         "ffmpeg": "Install with: brew install ffmpeg",
         "simslim": SimSlim.installHint,
+        "android": ApkSim.installHint,
     ]
 
     func resolve(_ name: String) throws -> String {

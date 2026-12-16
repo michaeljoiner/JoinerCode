@@ -11,7 +11,6 @@ struct RootView: View {
 
     var body: some View {
         let minWidth = PaneLayout.windowMinWidth(scale: UIScale.shared.factor)
-        let backdrop = columnBackdrop
         ZStack {
             if model.popDeviceArg != nil { PopDeviceOpener() }
             HStack(spacing: 0) {
@@ -25,13 +24,12 @@ struct RootView: View {
                         HStack(spacing: 0) {
                             Color.clear.frame(width: 78)
                             SidebarToggleButton()
-                            ComputerMenu().padding(.leading, 6)
+                            ComputerMenu().padding(.leading, 6).layoutPriority(1)
                             Spacer(minLength: 0)
                         }
                         .frame(height: 38)
-                        .background { if let backdrop { backdrop } }
                     }
-                    mainPane(backdrop)
+                    mainPane
                 }
                 // Takes the width left beside the sidebar, never its content's, so nothing in the main
                 // pane can push the sidebar (or the window) sideways.
@@ -62,9 +60,10 @@ struct RootView: View {
         .task { if !model.isDemo { crashes.checkOnce() } }
         .glassSurface(.window, in: Rectangle())
         .background(StoreWatchers())
-        // Closing the palette or the launcher hands the keyboard back to the terminal on screen.
-        .onChange(of: model.showPalette) { _, open in if !open { TerminalPool.shared.requestFocus() } }
-        .onChange(of: model.showLauncher) { _, open in if !open { TerminalPool.shared.requestFocus() } }
+        // Closing the palette or the launcher hands the keyboard back to the agent on screen: its
+        // composer for a chat session, its terminal otherwise.
+        .onChange(of: model.showPalette) { _, open in if !open { model.focusAgentInput() } }
+        .onChange(of: model.showLauncher) { _, open in if !open { model.focusAgentInput() } }
         .background(WindowConfigurator(minWidth: minWidth))
         .frame(minWidth: minWidth, minHeight: 640)
         .preferredColorScheme(.dark)
@@ -72,15 +71,8 @@ struct RootView: View {
         .ignoresSafeArea()
     }
 
-    /// The terminal style's color when an agent's column is on screen (`TerminalBackdrop`).
-    private var columnBackdrop: Color? {
-        let page: ProjectPage? = if case .project(let id) = model.selection { model.pages[id] } else { nil }
-        guard TerminalBackdrop.showsColumn(model.selection, page: page) else { return nil }
-        return TerminalBackdrop.current
-    }
-
     @ViewBuilder
-    private func mainPane(_ backdrop: Color?) -> some View {
+    private var mainPane: some View {
         Group {
             switch model.selection {
             case .overview: OverviewView()
@@ -91,8 +83,6 @@ struct RootView: View {
             }
         }
         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-        // Over the pane's shade, so OLED's black stays true black.
-        .background { if let backdrop { backdrop } }
         .glassSurface(.content, in: Rectangle())
         // Over the content rather than above it, so the page doesn't shift when it comes and goes.
         .overlay(alignment: .top) { ConnectionBanner() }

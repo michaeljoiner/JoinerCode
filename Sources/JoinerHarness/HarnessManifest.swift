@@ -278,7 +278,7 @@ public struct ConversationSpec: Codable, Sendable, Hashable {
 public enum BuiltinManifests {
     /// What JoinerCode offers. OpenCode 1.x (`opencode`) is retired in favour of OpenCode 2; its manifest
     /// stays for tests and old transcripts, and `HarnessRetirement` moves its accounts over.
-    public static let all: [HarnessManifest] = [claude, codex, opencode2, agy, pi, generic]
+    public static let all: [HarnessManifest] = [claude, codex, opencode2, agy, pi, gemini, generic]
 
     public static let claude = HarnessManifest(
         id: "claude", displayName: "Claude Code", glyph: "sparkle", colorHex: "#D97757",
@@ -347,7 +347,9 @@ public enum BuiltinManifests {
                                        forkCommand: ["fork", "{conversationID}"]),
         // `model_reasoning_effort` is a config.toml key (codex-cli on this Mac; the levels are its
         // ReasoningEffort values). A -c value that parses as TOML is used as TOML, so the string is quoted.
+        // `codex debug models` prints the model catalog as JSON (codex-cli 0.177.3, 2026-12-11).
         modelOptions: ModelOptions(modelArgs: ["-m", "{model}"], effortArgs: ["-c", "model_reasoning_effort=\"{effort}\""],
+                                   modelsCommand: ["debug", "models"],
                                    effortLevels: ["minimal", "low", "medium", "high", "xhigh"]),
         instructions: .codexDeveloperInstructions, toolProfile: "full"
     )
@@ -385,6 +387,10 @@ public enum BuiltinManifests {
     /// standalone server accepts the `mcp.servers`, `skills` and `instructions` document and lists it as a
     /// config source. Not checked live: that the TUI connects the server and loads the skills (no model
     /// credentials were available to run a turn).
+    /// Chat mode runs `opencode2 acp` (and `opencode acp` for 1.x) with the same environment. Checked live on
+    /// beta-19271 and 1.19.5 (2026-12-09): `acp` reads `OPENCODE_CONFIG_CONTENT` (it started the MCP server
+    /// listed there, and the config's `model` became the session's model), so chat gets the JoinerCode server,
+    /// skills, instructions and model from the config document, with nothing passed in ACP's `mcpServers`.
     public static let opencode2 = HarnessManifest(
         id: "opencode2", displayName: "OpenCode 2", glyph: "chevron.left.forwardslash.chevron.right",
         colorHex: "#2F80ED",
@@ -398,6 +404,9 @@ public enum BuiltinManifests {
         latest: LatestSource(kind: .npm, value: "@opencode-ai/cli"),
         updateMethods: [UpdateMethod(id: "self", command: ["{exe}", "upgrade"])],
         hooks: .none, mcp: .opencode2ConfigContent,
+        // `--session <id>` continues a session (opencode2 --help, 2026-12-08). The id is the one `opencode2 acp`
+        // reports as its sessionId, which is what lets a chat session move to a terminal.
+        conversation: ConversationSpec(resumeArgs: ["--session", "{conversationID}"]),
         // The TUI has no --model flag, but the config document's `model` takes "provider/model#variant"
         // (variant is effort; checked live on beta-19242, 2026-11-08). `opencode2 models` prints one
         // "provider/model" per line. Variants differ by model; these are the common ones.
@@ -411,6 +420,10 @@ public enum BuiltinManifests {
     /// including the login (`antigravity-oauth-token`), lives under `$HOME/.gemini/antigravity-cli`. An
     /// account sets HOME to its own folder (checked live: a fresh HOME asks for a new Google login). That
     /// folder links the rest of the real home, and shares the settings, MCP config, plugins and GEMINI.md.
+    /// Chat mode runs `agy acp` (`ChatDriverKind.acpArguments`, checked on agy 1.5.27): only `--add-dir` and
+    /// `--log-file` carry over from these arguments; model, thought level and mode go over ACP, the JoinerCode
+    /// MCP server goes in `session/new` unless the plugin is installed, and the HOME above is kept. The ACP
+    /// session id is the conversation id `--conversation` takes, so a chat session can move to a terminal.
     public static let agy = HarnessManifest(
         id: "agy", displayName: "Antigravity", glyph: "arrow.up.right.circle", colorHex: "#7C5CFF",
         executables: ["agy"],
@@ -485,6 +498,25 @@ public enum BuiltinManifests {
                                    effortLevels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"])
     )
 
+    /// Google's Gemini CLI (0.40.0 checked 2026-12-08: `gemini --help`, `gemini --acp`). Terminal sessions
+    /// are plain TUI sessions with heuristic status. Chat mode runs `gemini --acp` (Agent Client Protocol);
+    /// a login (`gemini` once in a terminal, or GEMINI_API_KEY) must exist, as ACP answers "Gemini API key is
+    /// missing or not configured." without one. Resume by id is only offered through ACP (`session/load`).
+    public static let gemini = HarnessManifest(
+        id: "gemini", displayName: "Gemini CLI", glyph: "diamond", colorHex: "#4285F4",
+        executables: ["gemini"],
+        args: ["-i", "{initialPrompt}"],
+        statusStrategy: .heuristic, supportsAccounts: false,
+        version: VersionSpec(args: ["--version"], regex: #"(\d+\.\d+\.\d+)"#),
+        latest: LatestSource(kind: .npm, value: "@google/gemini-cli"),
+        updateMethods: [
+            UpdateMethod(id: "brew", detectPathContains: ["/Cellar/", "/Caskroom/"], command: ["brew", "upgrade", "gemini-cli"]),
+            UpdateMethod(id: "npm", detectPathContains: ["node_modules"], command: ["npm", "install", "-g", "@google/gemini-cli@latest"]),
+        ],
+        hooks: .none, mcp: .none,
+        modelOptions: ModelOptions(modelArgs: ["--model", "{model}"])
+    )
+
     public static let generic = HarnessManifest(
         id: "generic", displayName: "Shell", glyph: "terminal", colorHex: "#8E8E93",
         executables: ["zsh", "bash", "sh"], args: ["-l"],
@@ -544,12 +576,28 @@ public struct ModelOptions: Codable, Sendable, Hashable {
     public static func isValidModelID(_ s: String) -> Bool { ModelChoice.isValidID(s) }
 
     /// Parses `modelsCommand` output. Lines that aren't an id (progress text, blanks) are skipped.
+    /// A JSON catalog (`{"models": [{"slug", "display_name", "visibility"}]}`, Codex's) is read too;
+    /// models it hides from its own picker are left out.
     public static func parseModelList(_ text: String) -> [ModelChoice] {
+        if let catalog = parseModelCatalog(text) { return catalog }
         var seen: Set<String> = []
         return text.split(whereSeparator: \.isNewline).compactMap { line in
             let cols = line.split(separator: "\t", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
             guard let id = cols.first, isValidModelID(id), seen.insert(id).inserted else { return nil }
             let label = cols.count > 1 && !cols[1].isEmpty ? cols[1] : id
+            return ModelChoice(id: id, label: label)
+        }
+    }
+
+    private static func parseModelCatalog(_ text: String) -> [ModelChoice]? {
+        guard text.drop(while: \.isWhitespace).first == "{",
+              let root = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+              let models = root["models"] as? [[String: Any]] else { return nil }
+        var seen: Set<String> = []
+        return models.compactMap { m in
+            guard let id = m["slug"] as? String, isValidModelID(id), seen.insert(id).inserted else { return nil }
+            if let visibility = m["visibility"] as? String, visibility != "list" { return nil }
+            let label = (m["display_name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? id
             return ModelChoice(id: id, label: label)
         }
     }

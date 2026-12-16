@@ -147,7 +147,7 @@ class Notifier(private val context: Context, private val model: AppModel) {
     private fun postAttention(c: Computer, a: Attention, state: StoreState) {
         if (!allowed) return
         val s = state.session(a.sessionID)
-        val title = listOfNotNull(s?.let { state.project(it.projectID)?.name }, s?.title).joinToString(" · ").ifEmpty { "An agent" }
+        val title = listOfNotNull(s?.let { state.project(it.projectID)?.name }, s?.displayTitle).joinToString(" · ").ifEmpty { "An agent" }
         val summary = RequestSummary.of(a)
         val body = listOfNotNull(summary.verb + ":", summary.title, shadeText(summary.body)).joinToString(" ")
         val b = Notification.Builder(context, CH_NEEDS)
@@ -169,7 +169,7 @@ class Notifier(private val context: Context, private val model: AppModel) {
     private fun postAgentNotification(c: Computer, n: AgentNotification, state: StoreState) {
         if (!allowed) return
         val s = state.session(n.sessionID)
-        val title = n.title?.takeIf { it.isNotBlank() } ?: s?.title ?: "An agent"
+        val title = n.title?.takeIf { it.isNotBlank() } ?: s?.displayTitle ?: "An agent"
         val b = Notification.Builder(context, CH_AGENT)
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle(title)
@@ -177,7 +177,7 @@ class Notifier(private val context: Context, private val model: AppModel) {
             .setStyle(Notification.BigTextStyle().bigText(n.body))
             .setAutoCancel(true)
             .setContentIntent(openIntent(c.id, n.sessionID, null, null, tag(c.id, n.sessionID).hashCode()))
-        val sub = listOfNotNull(computerLabel(c), s?.title?.takeIf { n.title != null }).joinToString(" · ")
+        val sub = listOfNotNull(computerLabel(c), s?.displayTitle?.takeIf { n.title != null }).joinToString(" · ")
         if (sub.isNotEmpty()) b.setSubText(sub)
         manager.notify(tag(c.id, n.sessionID), ID_AGENT, b.build())
     }
@@ -203,11 +203,19 @@ class Notifier(private val context: Context, private val model: AppModel) {
     }
 
     /** The ongoing notification of Stay connected: the one computer by name, or how many. */
-    fun linkNotification(names: List<String>): Notification =
+    fun linkNotification(names: List<String>, running: Int = 0, needing: Int = 0, topTitle: String? = null): Notification =
         Notification.Builder(context, CH_LINK)
             .setSmallIcon(R.drawable.ic_stat)
-            .setContentTitle(when (names.size) { 0 -> "Stay connected"; 1 -> "Connected to ${names[0]}"; else -> "Connected to ${names.size} computers" })
-            .setContentText("Tells you when an agent needs you. Turn off in Settings.")
+            .setContentTitle(when {
+                needing > 0 -> if (needing == 1) "1 agent needs you" else "$needing agents need you"
+                running > 0 -> if (running == 1) "1 agent running" else "$running agents running"
+                else -> when (names.size) { 0 -> "Stay connected"; 1 -> "Connected to ${names[0]}"; else -> "Connected to ${names.size} computers" }
+            })
+            .setContentText(when {
+                needing > 0 && topTitle != null -> topTitle
+                running > 0 || needing > 0 -> when (names.size) { 1 -> "On ${names[0]}"; else -> "On ${names.size} computers" }
+                else -> "Tells you when an agent needs you. Turn off in Settings."
+            })
             .setContentIntent(openIntent(null, null, null, null, 0))
             .setOngoing(true)
             .build()

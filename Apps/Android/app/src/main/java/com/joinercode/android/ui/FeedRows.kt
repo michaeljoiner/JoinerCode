@@ -40,7 +40,11 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -88,6 +92,7 @@ fun FeedRow(item: FeedItem, run: PeerRun?, stamp: Instant?, isLast: Boolean, ctx
             is FeedItem.Proposal -> PlanProposalRow(item.turn)
             is FeedItem.Event -> EventRow(item.turn)
             is FeedItem.Peer -> PeerCard(item.turn, run ?: PeerRun())
+            is FeedItem.Thinking -> LiveThinking(item.turn)
         }
     }
 }
@@ -126,7 +131,7 @@ fun Bubble(outgoing: Boolean, tail: Boolean, modifier: Modifier = Modifier, cont
 @Composable
 private fun BubbleText(text: String, outgoing: Boolean) {
     val c = JC.c
-    MarkdownText(text, color = if (outgoing) Color.White else c.text)
+    MarkdownText(text, color = if (outgoing) c.onAccent else c.text)
 }
 
 @Composable
@@ -214,9 +219,10 @@ fun PendingBubble(p: PendingMessage, feed: FeedModel) {
 }
 
 private fun peerColor(name: String, c: JCColors): Color {
-    if (name.lowercase() == "coordinator") return Color(0xFFBF8CFF)
-    if (name == "subagent") return Color(0xFF5E9EFF)
-    val palette = listOf(c.accent, c.green, c.amber, Color(0xFFFF8A66), Color(0xFFF06192), Color(0xFF4DD1E0))
+    // Identity, drawn only at glyph size (the avatar), never as text.
+    if (name.lowercase() == "coordinator") return c.qi.coordinator
+    if (name == "subagent") return c.accent
+    val palette = listOf(c.accent, c.qi.coordinator, c.qi.textMuted)
     val n = name.fold(0) { acc, ch -> (acc * 31 + ch.code) and 0xFFFF }
     return palette[n % palette.size]
 }
@@ -258,7 +264,7 @@ private fun PeerCard(turn: ReadableTurn, run: PeerRun) {
                         if (run.last) {
                             Box(Modifier.size(26.dp).clip(if (isReport) RoundedCornerShape(8.dp) else CircleShape).background(peerColor(if (isReport) "subagent" else name, c)),
                                 contentAlignment = Alignment.Center) {
-                                Text(if (isReport) "↳" else name.take(1).uppercase(), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text(if (isReport) "↳" else name.take(1).uppercase(), color = c.onAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
                         } else Spacer(Modifier.width(26.dp))
                         Spacer(Modifier.width(6.dp))
@@ -267,7 +273,7 @@ private fun PeerCard(turn: ReadableTurn, run: PeerRun) {
                         Column {
                             BubbleText(shown, outgoing)
                             if (long) Text(if (open) "Show less" else "Show more", Modifier.padding(top = 4.dp),
-                                color = if (outgoing) Color.White else c.link, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                color = if (outgoing) c.onAccent else c.link, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                     if (failed) Icon(Icons.Filled.Warning, "Not delivered", Modifier.padding(start = 6.dp).size(20.dp), tint = c.red)
@@ -330,13 +336,18 @@ private fun TaskBrief(turn: ReadableTurn) {
 @Composable
 private fun ToolGroup(turns: List<ReadableTurn>, isLast: Boolean, ctx: FeedContext, clean: Boolean) {
     val c = JC.c
-    var open by rememberSaveable(turns.first().id) { mutableStateOf(false) }
     val failures = turns.count { it.failed }
+    // A failed step stands open in the shorter views, so the error is in view.
+    var open by rememberSaveable(turns.first().id) { mutableStateOf(failures > 0 && clean) }
     val images = turns.flatMap { it.images ?: emptyList() }
+    // A group whose newest step is still running turns, with how long it has run, instead of showing it is done.
+    val running = turns.lastOrNull()?.takeIf { it.streaming == true }
     Column(Modifier.fillMaxWidth().animateContentSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.clickable { open = !open }.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (running != null) { SpinningRing(c.accent, 12.dp); Spacer(Modifier.width(6.dp)) }
             Text(if (clean) ToolInfo.label(turns) else "${turns.size} ${if (turns.size == 1) "step" else "steps"}: " + ToolInfo.label(turns),
                 Modifier.weight(1f, fill = false), color = c.text2, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (running != null) { Spacer(Modifier.width(6.dp)); ElapsedText(running.at) }
             if (failures > 0) Text("  $failures failed", color = c.red, fontSize = 13.sp)
             Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.size(18.dp).rotate(if (open) 0f else -90f), tint = c.text2)
         }
@@ -360,20 +371,54 @@ private fun ToolLine(t: ReadableTurn, ctx: FeedContext) {
     val call = shown.call
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.clickable { open = !open }.padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(toolGlyph(t.tool), Modifier.width(22.dp), color = c.text2, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+            if (t.streaming == true) Box(Modifier.width(22.dp)) { SpinningRing(c.accent, 12.dp) }
+            else Text(toolGlyph(t.tool), Modifier.width(22.dp), color = c.text2, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
             Text(ToolInfo.line(t), Modifier.weight(1f), color = if (t.failed) c.red else c.text, fontSize = 14.sp, maxLines = if (open) 6 else 1, overflow = TextOverflow.Ellipsis)
+            if (t.streaming == true) { Spacer(Modifier.width(8.dp)); ElapsedText(t.at) }
         }
         if (open) {
             Column(Modifier.padding(start = 22.dp, top = 4.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 call?.input?.takeIf { it.isNotBlank() && ReadableToolName.kind(t.tool) == ToolKind.COMMAND }?.let { CodeBox("$ $it", maxLines = 12) }
                 call?.path?.let { Text(it, color = c.text2, fontSize = 12.sp, fontFamily = FontFamily.Monospace) }
                 call?.patch?.takeIf { it.isNotEmpty() }?.let { DiffBox(it, maxLines = 200) }
-                (call?.output ?: t.detail)?.takeIf { it.isNotBlank() }?.let { CodeBox(it, maxLines = 40) }
+                (call?.output ?: t.detail)?.takeIf { it.isNotBlank() }?.let { ToolOutput(it, maxLines = 40) }
                 if (call?.outputCut == true && full == null) {
                     TextButton({ scope.launch { full = ctx.feed.fullOutput(t.id) } }) { Text("Show all output", color = c.accent) }
                 }
             }
         }
+    }
+}
+
+/** Marks a line of tool output as the daemon's doom-loop warning (DoomLoopDetector.swift). */
+const val LOOP_DETECTOR_PREFIX = "[JoinerCode loop detector]"
+
+/** Tool output as a code box; loop detector warnings are set apart in the warning colours so a stuck agent stands out. */
+@Composable
+fun ToolOutput(text: String, modifier: Modifier = Modifier, maxLines: Int = Int.MAX_VALUE) {
+    if (!text.contains(LOOP_DETECTOR_PREFIX)) { CodeBox(text, modifier, maxLines); return }
+    val c = JC.c
+    val styled = remember(text, c.amber) {
+        buildAnnotatedString {
+            text.lines().forEachIndexed { i, line ->
+                if (i > 0) append('\n')
+                if (line.trimStart().startsWith(LOOP_DETECTOR_PREFIX)) {
+                    withStyle(SpanStyle(color = c.amber, fontWeight = FontWeight.SemiBold, background = c.amber.copy(alpha = 0.12f))) { append(line) }
+                } else append(line)
+            }
+        }
+    }
+    Text(styled, modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.codeFill).padding(12.dp),
+        color = c.text, fontFamily = FontFamily.Monospace, fontSize = 13.sp, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
+}
+
+/** The agent's thinking as it streams: one updating line, not folded into a finished run until it ends. */
+@Composable
+private fun LiveThinking(turn: ReadableTurn) {
+    val c = JC.c
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        SpinningRing(c.text2)
+        Text(turn.text.ifBlank { "Thinking" }, color = c.text2, fontSize = 13.sp, fontStyle = FontStyle.Italic, maxLines = 3, overflow = TextOverflow.Ellipsis)
     }
 }
 

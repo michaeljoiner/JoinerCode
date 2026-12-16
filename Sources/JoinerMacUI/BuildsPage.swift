@@ -51,7 +51,7 @@ struct BuildsSections: View {
         return VStack(alignment: .leading, spacing: JC.Space.s) {
             BuildsSectionHeader(title: "Build computers", count: builds.availability == .ready ? cards.count : nil) {
                 if builds.availability == .ready, !cards.isEmpty {
-                    Button("Check All") { Task { await builds.checkAll() } }
+                    Button("Check all") { Task { await builds.checkAll() } }
                         .buttonStyle(RectButtonStyle(kind: .quiet, height: 24))
                         .disabled(!builds.busyHosts.isEmpty)
                     Button("Add…") { openEditor(.add) }.buttonStyle(RectButtonStyle(kind: .outline, height: 24))
@@ -85,11 +85,12 @@ struct BuildsSections: View {
         let lists = RemoteJobLists.build(
             jobs: builds.jobs, project: { model.store.project($0)?.name },
             agent: { id in model.store.session(id).map { model.displayTitle($0) } })
-        if !lists.isEmpty {
+        // Live ones are at the top of the page, under Running and Waiting.
+        if !lists.recent.isEmpty {
             VStack(alignment: .leading, spacing: JC.Space.s) {
-                BuildsSectionHeader(title: "Jobs on build computers", count: lists.live.count + lists.recent.count) { EmptyView() }
+                BuildsSectionHeader(title: "Finished on build computers", count: lists.recent.count) { EmptyView() }
                 VStack(alignment: .leading, spacing: 2) {
-                    ForEach(lists.live + lists.recent.prefix(30)) { row in
+                    ForEach(lists.recent.prefix(30)) { row in
                         RemoteJobRowView(row: row, selected: builds.selectedJobID == row.id,
                                          cancelling: builds.cancelling.contains(row.id),
                                          open: { Task { await builds.openLog(row.id) } },

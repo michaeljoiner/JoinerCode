@@ -24,6 +24,7 @@ private let commands: [Command] = [
     .writeInstructionFile(projectID: "p", path: "CLAUDE.md", content: "x"), .instructionHistory(projectID: "p", path: "CLAUDE.md"),
     .readableTurns(sessionID: "s", after: nil), .subagentTurns(sessionID: "s", subagentID: "a", after: nil),
     .readableImage(sessionID: "s", subagentID: nil, imageID: "i"), .readFile(sessionID: "s", path: "a.md"),
+    .listPages, .readPage(id: "p"), .removePage(id: "p"),
     .uploadAttachment(name: "a.jpg", base64: "AA=="),
     .listTranscripts(projectID: "p", query: nil), .transcriptTurns(projectID: "p", transcriptID: "t", after: nil),
     .openTranscript(projectID: "p", transcriptID: "t", fork: false), .transcriptCheckpoints(projectID: "p", transcriptID: "t"),

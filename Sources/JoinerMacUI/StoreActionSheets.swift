@@ -23,9 +23,9 @@ private struct NotConfiguredCard: View {
     var body: some View {
         StudioCard(tint: JC.amber) {
             Text("\(what) is not set up").font(JC.ui(JC.Size.bodySmall, weight: .semibold))
-            Text("Add the key in Settings › App Store Connect. It is stored in your Keychain.").font(JC.ui(JC.Size.label)).foregroundStyle(JC.secondary)
+            Text("Add the key in Settings > Advanced, under App Store Connect. It is stored in your Keychain.").font(JC.ui(JC.Size.label)).foregroundStyle(JC.secondary)
             StudioButton(title: "Open Settings") {
-                UserDefaults.standard.set("appStore", forKey: "settingsPage")
+                UserDefaults.standard.set(SettingsView.Page.advanced.rawValue, forKey: "settingsPage")
                 openSettings()
             }
         }

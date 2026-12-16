@@ -78,7 +78,7 @@ struct SettingsView: View {
                             .foregroundStyle(TerminalMirror.foreground)
                             .lineLimit(1).minimumScaleFactor(0.5)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(10).background(Color.black, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .padding(10).background(TerminalMirror.background, in: RoundedRectangle(cornerRadius: QI.Metric.radiusButton, style: .continuous))
                     }
                     .hairlineRow()
                     Button("Reset to \(Int(TerminalFont.defaultSize)) pt") { terminalSize = TerminalFont.defaultSize }
@@ -125,8 +125,13 @@ private struct ComputerRow: View {
                 Image(systemName: "bell.slash").font(.footnote).foregroundStyle(JC.text2)
                     .accessibilityLabel("Notifications off")
             }
-            Circle().fill(computer.isReachable ? JC.green : JC.red).frame(width: 8, height: 8)
-                .accessibilityLabel(computer.isReachable ? "Connected" : "Unreachable")
+            // Color only when something is wrong.
+            if computer.isReachable {
+                Text("Connected").font(QI.Typo.secondary).foregroundStyle(QI.textMuted)
+            } else {
+                Circle().fill(QI.error).frame(width: QI.Metric.markDot, height: QI.Metric.markDot)
+                    .accessibilityLabel("Unreachable")
+            }
         }
         .accessibilityElement(children: .combine)
     }
@@ -145,6 +150,8 @@ struct ComputerSettingsView: View {
         let computer = model.computers.first { $0.id == computerID }
         List {
             if let computer {
+                // What was the computer tab: health, simulators, usage and build computers.
+                ComputerStatusSections().environment(computer)
                 Section {
                     TextField(computer.link.macName, text: $name)
                         .focused($naming)
@@ -176,7 +183,8 @@ struct ComputerSettingsView: View {
             }
         }
         .hairlineList()
-        .navigationTitle(computer?.name ?? "Computer")
+        .refreshable { await computer?.reconnect() }
+        .navigationTitle(computer.map(ComputerTitle.of) ?? "Computer")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { name = computer?.name ?? "" }
         .onChange(of: naming) { _, focused in if !focused { model.rename(computerID, to: name) } }

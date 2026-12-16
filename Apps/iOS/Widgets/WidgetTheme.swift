@@ -1,11 +1,11 @@
 import SwiftUI
 import JoinerProtocol
 
-/// The widgets use the app's palette and state words (`Shared/Palette.swift`).
+/// The widgets use the app's tokens (`Shared/Tokens.swift`) and state words (`Shared/Palette.swift`).
 typealias WT = JC
 
 extension JC {
     static func color(_ state: SessionState, needs: Bool = false) -> Color {
-        needs ? amber : state.color
+        needs ? QI.attention : state.color
     }
 }

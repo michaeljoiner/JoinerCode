@@ -58,7 +58,7 @@ struct DeviceWindow: View {
         .onChange(of: window) { applyLevel() }
         .onChange(of: onTop) { applyLevel() }
         .frame(minWidth: 220, minHeight: 320)
-        .background(Color(hex: "#151518"))
+        .background(QI.sidebar)
         .preferredColorScheme(.dark)
         .navigationTitle(lease?.name ?? "Device")
         .onAppear { if let key { model.poppedDevices.insert(key.udid) } }

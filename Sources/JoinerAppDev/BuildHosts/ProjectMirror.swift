@@ -5,7 +5,10 @@ import Foundation
 public enum ProjectMirror {
     /// Folders never copied from a project that isn't a git repository (build output and dependency caches).
     public static let fallbackExcludes: Set<String> = [".build", "DerivedData", "build", "node_modules", ".gradle", ".git",
-                                                       ".swiftpm", "Pods", ".DS_Store", ".joiner-sync"]
+                                                       ".swiftpm", "Pods", ".DS_Store", ".joiner-sync", "local.properties"]
+    /// Files never copied, wherever they are: they describe this Mac (local.properties names its Android
+    /// SDK folder, which a build computer finds through ANDROID_HOME instead).
+    public static let machineFiles: Set<String> = ["local.properties"]
     /// More files than this is not a project folder (a home folder, a disk); refuse it.
     public static let maxFiles = 200_000
 
@@ -214,6 +217,7 @@ public enum ProjectMirror {
         var seen = Set<String>()
         for n in names where !n.isEmpty && seen.insert(n).inserted {
             guard isSafeRelative(n) else { skipped.append(n); continue }
+            if machineFiles.contains(String(n.split(separator: "/").last ?? "")) { continue }
             var st = stat()
             guard lstat(root.appending(path: n).path, &st) == 0 else { skipped.append(n); continue }
             if (st.st_mode & S_IFMT) == S_IFDIR { continue }   // a submodule's folder

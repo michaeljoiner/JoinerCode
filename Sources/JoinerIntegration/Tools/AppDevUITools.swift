@@ -36,7 +36,7 @@ extension JoinerToolRouter {
         throw ToolError("No simulator or emulator is running. Boot one with sim_boot or emu_boot, or pass device.")
     }
 
-    /// A simulator udid is a UUID; emulator serials look like emulator-5554 or host:port.
+    /// A simulator udid is a UUID; emulator serials look like emulator-5554, host:port or apksim:<instance>.
     static func platform(forDevice d: String) -> JoinerAppDev.DevicePlatform { UUID(uuidString: d) != nil ? .ios : .android }
 
     /// The `device` argument (refused when another agent holds it, unless force), else the device the
@@ -276,6 +276,12 @@ extension JoinerToolRouter {
             let proc = await iosExecutableName(udid: device, bundleID: target)
             raw = try await runner.runChecked(AppLogs.iosCommand(udid: device, subsystem: target, process: proc, level: level, sinceSeconds: since)).out
             header = "iOS \(target)" + (proc.map { " (process \($0))" } ?? "")
+        case .android where ApkSim.isApkSim(device):
+            // apksim's log buffer is the app's own process, so it needs no pid filter.
+            try Self.requirePackage(target)
+            let prio = ["error": "E", "warning": "W", "info": "I", "debug": "D"][levelRaw] ?? "E"
+            raw = try await ApkSim(runner: runner).logcat(device, lines: 5000, filter: ["*:" + prio])
+            header = "Android \(target) (apksim)"
         case .android:
             try Self.requirePackage(target)
             let pid = (try? await adbRun(device, ["shell", "pidof", "-s", target], timeout: 10))?.out.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

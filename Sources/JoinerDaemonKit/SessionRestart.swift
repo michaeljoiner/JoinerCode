@@ -17,6 +17,7 @@ extension Daemon {
 
     func handleRestart(_ c: Connection, _ rid: String, _ id: SessionID, whenIdle: Bool) {
         guard var s = sessions[id] else { reply(c, rid, false, "no such session"); return }
+        if chat.sessions[id] != nil { chatRestart(c, rid, id, whenIdle: whenIdle); return }
         guard let l = live[id], !l.exited else {
             // Not running: restarting is resuming.
             handleResume(c, rid, id); return

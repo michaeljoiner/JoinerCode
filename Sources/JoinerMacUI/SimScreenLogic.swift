@@ -480,8 +480,8 @@ enum SimButton: String, Sendable, CaseIterable {
         switch self {
         case .home: "Home"
         case .lock: "Lock"
-        case .volumeUp: "Volume Up"
-        case .volumeDown: "Volume Down"
+        case .volumeUp: "Volume up"
+        case .volumeDown: "Volume down"
         case .shake: "Shake"
         }
     }

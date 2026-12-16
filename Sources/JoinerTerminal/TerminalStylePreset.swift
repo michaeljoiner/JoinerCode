@@ -113,7 +113,9 @@ public struct TerminalStyle: Codable, Hashable, Sendable {
             TerminalStyle(preset: .oled, fontSize: 14, lineHeight: 22, paddingX: 22, paddingY: 16,
                           cursor: .bar, cursorBlink: false,
                           light: seeds.paper.palette(dark: false), dark: seeds.oled.palette(dark: true),
-                          backgroundOpacity: 1)
+                          // Clear: the window paints the black under it, at the Glass slider's
+                          // opacity, so terminal, header, message box and sidebar match.
+                          backgroundOpacity: 0)
         case .glass:
             TerminalStyle(preset: .glass, fontSize: 13.5, lineHeight: 12, paddingX: 14, paddingY: 10,
                           cursor: .bar, cursorBlink: false,
@@ -122,7 +124,7 @@ public struct TerminalStyle: Codable, Hashable, Sendable {
         }
     }
 
-    /// The default for a new install: the calm one, closest to the old Reader.
+    /// The one style the app offers. Classic and Glass remain only so older saved choices decode.
     public static let defaultPreset: Preset = .oled
 }
 

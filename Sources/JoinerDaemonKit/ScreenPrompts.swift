@@ -73,9 +73,16 @@ public struct ScreenPrompt: Equatable, Sendable {
         self.step = step; self.steps = steps
     }
 
-    /// What identifies the prompt across redraws: the cursor moving or a tick changing keeps it.
+    /// Cursor movement changes the keys, not the question. Commands, target paths,
+    /// choices, selection state and question numbers all affect what an answer means.
     public var signature: String {
-        ([kind.rawValue, title] + options.filter { !$0.isDone }.map(\.label)).joined(separator: "\u{1f}")
+        var fields = [kind.rawValue, title, detail ?? "", String(step ?? 0), String(steps ?? 0),
+                      String(multiSelect), String(textBefore != nil)]
+        for option in options {
+            fields += [option.label, option.detail ?? "", String(option.isDone),
+                       option.checked.map { String($0) } ?? "", option.role(in: kind).rawValue]
+        }
+        return fields.map { "\($0.utf8.count):\($0)" }.joined()
     }
 
     /// Keys for a typed answer, or nil when the menu takes none.

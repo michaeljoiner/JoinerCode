@@ -4,7 +4,7 @@ import Network
 import SystemConfiguration
 import JoinerProtocol
 
-/// Settings > Resources > Build Macs: other Macs that run builds and tests over SSH when this Mac's build
+/// Settings > Advanced > Build Macs: other Macs that run builds and tests over SSH when this Mac's build
 /// slot is busy. The list is `<supportRoot>/build-hosts.json` (`BuildHostsFile`), which joinerd and
 /// `joiner remote` read too; health comes from joinerd (`build_hosts`), the only side that holds the SSH
 /// connections.

@@ -217,6 +217,45 @@ import JoinerProtocol
         let obj = (try? JSONSerialization.jsonObject(with: m)) as? [String: Any]
         #expect(obj?["type"] as? String == "user")
     }
+
+    @Test func thinkingDeltasControlRequestsAndCacheUsageAreParsed() throws {
+        var p = ChatStreamParser()
+        _ = p.feed(ev(["type": "message_start", "message": [
+            "id": "msg_t",
+            "usage": ["input_tokens": 100, "cache_read_input_tokens": 900, "cache_creation_input_tokens": 0],
+        ]]))
+        _ = p.feed(ev(["type": "content_block_start", "index": 0, "content_block": ["type": "thinking", "thinking": ""]]))
+        let changed = p.feed(ev(["type": "content_block_delta", "index": 0, "delta": ["type": "thinking_delta", "thinking": "Checking plan"]]))
+        #expect(changed)
+        #expect(p.turns.count == 1)
+        #expect(p.turns[0].tool == ReadableThinking.tool)
+        #expect(p.turns[0].call?.output == "Checking plan")
+        #expect(p.turns[0].streaming == true)
+
+        _ = p.feed(ev(["type": "message_delta", "usage": ["output_tokens": 42]]))
+        #expect(p.lastUsage.outputTokens == 42)
+        #expect(p.lastUsage.cacheReadTokens == 900)
+        #expect(abs((p.lastUsage.cacheHitRate ?? 0) - 0.9) < 0.001)
+
+        var reqLine = try JSONSerialization.data(withJSONObject: [
+            "type": "control_request",
+            "request_id": "req_1",
+            "request": ["subtype": "can_use_tool", "tool_name": "Bash", "input": ["command": "swift test"], "decision_reason": "shell"],
+        ])
+        reqLine.append(0x0A)
+        _ = p.feed(reqLine)
+        let reqs = p.takeControlRequests()
+        #expect(reqs.count == 1)
+        #expect(reqs[0].requestID == "req_1" && reqs[0].toolName == "Bash" && reqs[0].inputJSON == #"{"command":"swift test"}"#)
+        #expect(p.takeControlRequests().isEmpty)
+
+        let reply = ChatStreamParser.permissionResponse(requestID: "req_1", allow: true)
+        let replyObj = try #require(JSONSerialization.jsonObject(with: reply) as? [String: Any])
+        let inner = try #require(replyObj["response"] as? [String: Any])
+        #expect(replyObj["type"] as? String == "control_response")
+        #expect(inner["request_id"] as? String == "req_1")
+        #expect((inner["response"] as? [String: Any])?["behavior"] as? String == "allow")
+    }
 }
 
 /// Runs only with JOINER_LIVE_CODEX_SOCKET, _THREAD and _OUT set (a manual check against a real

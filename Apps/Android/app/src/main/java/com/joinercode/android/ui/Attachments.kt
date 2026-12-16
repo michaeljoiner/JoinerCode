@@ -286,9 +286,9 @@ private fun AttachmentChip(a: OutgoingAttachment, owner: OutgoingAttachments) {
                 Text(a.name, color = if (failed) c.red else c.text, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        Box(Modifier.align(Alignment.TopEnd).padding(3.dp).size(20.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
+        Box(Modifier.align(Alignment.TopEnd).padding(3.dp).size(20.dp).clip(CircleShape).background(QI.Dark.bg.copy(alpha = 0.55f))
             .clickable { owner.remove(a) }, contentAlignment = Alignment.Center) {
-            Icon(Icons.Filled.Close, "Remove", Modifier.size(13.dp), tint = Color.White)
+            Icon(Icons.Filled.Close, "Remove", Modifier.size(13.dp), tint = QI.Dark.text)
         }
     }
 }
@@ -296,11 +296,11 @@ private fun AttachmentChip(a: OutgoingAttachment, owner: OutgoingAttachments) {
 @Composable
 private fun Overlay(status: OutgoingAttachment.Status) {
     when (status) {
-        is OutgoingAttachment.Status.Uploading -> Box(Modifier.size(64.dp).background(Color.Black.copy(alpha = 0.4f)), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = Color.White)
+        is OutgoingAttachment.Status.Uploading -> Box(Modifier.size(64.dp).background(QI.Dark.bg.copy(alpha = 0.4f)), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = QI.Dark.text)
         }
-        is OutgoingAttachment.Status.Failed -> Box(Modifier.size(64.dp).background(Color.Black.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {
-            Icon(Icons.Filled.Refresh, "Try again", Modifier.size(24.dp), tint = Color.White)
+        is OutgoingAttachment.Status.Failed -> Box(Modifier.size(64.dp).background(QI.Dark.bg.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {
+            Icon(Icons.Filled.Refresh, "Try again", Modifier.size(24.dp), tint = QI.Dark.text)
         }
         else -> {}
     }

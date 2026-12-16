@@ -237,7 +237,7 @@ struct MacStatusWidgetView: View {
     private func ring(_ title: String, _ fraction: Double, _ value: String) -> some View {
         VStack(spacing: 4) {
             ZStack {
-                Circle().stroke(Color.white.opacity(0.14), lineWidth: 5)
+                Circle().stroke(QI.control, lineWidth: 5)
                 Circle().trim(from: 0, to: min(max(fraction, 0.005), 1))
                     .stroke(WT.text, style: StrokeStyle(lineWidth: 5, lineCap: .round)).rotationEffect(.degrees(-90))
                 Text(value).font(.caption.weight(.semibold)).foregroundStyle(WT.text).monospacedDigit()

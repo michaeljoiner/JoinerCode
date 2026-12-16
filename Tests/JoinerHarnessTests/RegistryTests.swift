@@ -11,7 +11,7 @@ import JoinerProtocol
     @Test func builtinsAndInfos() {
         let r = registry(bins: ["claude"])
         let infos = r.infos()
-        #expect(infos.map(\.id) == ["claude", "codex", "opencode2", "agy", "pi", "generic"])
+        #expect(infos.map(\.id) == ["claude", "codex", "opencode2", "agy", "pi", "gemini", "generic"])
         #expect(infos.first { $0.id == "claude" }?.installed == true)
         #expect(infos.first { $0.id == "pi" }?.installed == false)
         #expect(infos.first { $0.id == "opencode" } == nil)   // retired; OpenCode 2 takes its accounts
@@ -83,7 +83,7 @@ import JoinerProtocol
         #expect(r.manifest("aider")?.displayName == "Aider")
         #expect(r.manifest("aider")?.statusStrategy == .heuristic)
         #expect(r.manifest("agy")?.displayName == "Agy Custom")
-        #expect(r.manifests.count == 7)
+        #expect(r.manifests.count == 8)
     }
 
     @Test func claudeLaunchWritesSettingsAndMCP() throws {

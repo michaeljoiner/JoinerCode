@@ -193,7 +193,7 @@ actor PushNotifier {
 
     private func projectName(for sessionID: SessionID) -> (name: String, id: String?) {
         guard let s = sessions[sessionID] else { return ("An agent", nil) }
-        return (projects[s.projectID]?.name ?? s.title, s.projectID)
+        return (projects[s.projectID]?.name ?? s.displayTitle, s.projectID)
     }
 
     private func pushAttention(_ a: Attention) async {
@@ -210,10 +210,10 @@ actor PushNotifier {
     }
 
     private func pushFinished(_ s: Session, category: String) async {
-        let name = projects[s.projectID]?.name ?? s.title
+        let name = projects[s.projectID]?.name ?? s.displayTitle
         let done = category == "DONE"
         let content = PushContent(title: done ? "\(name) finished" : "\(name) hit an error",
-                                  body: s.lastMessage ?? s.title, threadID: s.projectID, category: category, sessionID: s.id)
+                                  body: s.lastMessage ?? s.displayTitle, threadID: s.projectID, category: category, sessionID: s.id)
         await deliver(content, level: "active", priority: 5, collapseID: String("s-\(s.id)".prefix(64)), ttl: 3600)
     }
 

@@ -197,6 +197,40 @@ struct GatewayTests {
         #expect(await waitFor { phone.attention.isEmpty })
     }
 
+    @Test func messageReservationsSurviveRestartAndExpire() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let now = Date()
+        var first = MessageReceipts(directory: dir)
+        #expect(first.reserve("phone|1", now: now) == .forward)
+        var next = MessageReceipts(directory: dir)
+        #expect(next.reserve("phone|1", now: now) == .uncertain)
+        #expect(next.reserve("tablet|1", now: now) == .forward)
+        #expect(next.reserve("phone|1", now: now.addingTimeInterval(86_401)) == .forward)
+        try Data("broken".utf8).write(to: dir.appending(path: "message-receipts.json"))
+        var damaged = MessageReceipts(directory: dir)
+        #expect(damaged.reserve("phone|2", now: now) == .unavailable)
+    }
+
+    @Test func messageReservationsEvictOldestAndReleaseUnsent() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let now = Date()
+        var receipts = MessageReceipts(directory: dir, capacity: 2)
+        #expect(receipts.reserve("phone|1", now: now) == .forward)
+        #expect(receipts.reserve("phone|2", now: now.addingTimeInterval(1)) == .forward)
+        // Full: the oldest is forgotten rather than refusing the new message.
+        #expect(receipts.reserve("phone|3", now: now.addingTimeInterval(2)) == .forward)
+        #expect(receipts.reserve("phone|2", now: now.addingTimeInterval(3)) == .uncertain)
+        #expect(receipts.reserve("phone|1", now: now.addingTimeInterval(3)) == .forward)
+        // A send that never reached the daemon can be retried under the same ID.
+        receipts.release("phone|3")
+        var reopened = MessageReceipts(directory: dir, capacity: 2)
+        #expect(reopened.reserve("phone|3", now: now.addingTimeInterval(4)) == .forward)
+    }
+
     @Test func repeatedRequestIDIsNotRunTwice() async throws {
         let rig = try await Rig()
         defer { Task { await rig.shutdown() } }
@@ -213,6 +247,36 @@ struct GatewayTests {
         // A new request id works.
         try await transport.send(CommandEnvelope(requestID: "other", command: .renameSession(id: sid, title: "Third")))
         #expect(await waitFor { rig.mac.session(sid)?.title == "Third" })
+    }
+
+    @Test func explicitRequestIDDistinguishesRetryFromDeliberateResend() async throws {
+        let rig = try await Rig()
+        defer { Task { await rig.shutdown() } }
+        let keys = InMemoryDeviceKeyStore()
+        let sid = try await rig.newSession()
+        let paired = try await rig.pair(keys: keys)
+        let (_, phone) = rig.connect(paired, keys: keys)
+        #expect(await waitFor { phone.connected && phone.sessions.contains { $0.id == sid } })
+
+        // First send with an explicit requestID.
+        _ = try await phone.request(.renameSession(id: sid, title: "First"), requestID: "req-same")
+        #expect(await waitFor { rig.mac.session(sid)?.title == "First" })
+
+        // Same-request retry reuses the requestID: gateway replays the cached outcome without re-running.
+        _ = try await phone.request(.renameSession(id: sid, title: "ShouldNotOverwrite"), requestID: "req-same")
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(rig.mac.session(sid)?.title == "First")
+
+        // Deliberate resend omits requestID (mints a new id) and executes.
+        _ = try await phone.request(.renameSession(id: sid, title: "Deliberate"))
+        #expect(await waitFor { rig.mac.session(sid)?.title == "Deliberate" })
+
+        // Ambiguous gateway receipt error is classified separately from definitive refusal.
+        let ambiguous = ClientStore.RequestError(message: "This message may already have arrived. Check the terminal before sending again.")
+        #expect(ReadableFeedMerge.deliveryReceiptUncertain(ambiguous))
+        #expect(!ReadableFeedMerge.deliveryUncertain(ambiguous))
+        let refused = ClientStore.RequestError(message: "The Mac couldn't record the request. Nothing was sent.")
+        #expect(!ReadableFeedMerge.deliveryReceiptUncertain(refused))
     }
 
     @Test func reconnectReplaysMissedEventsWithoutASnapshot() async throws {

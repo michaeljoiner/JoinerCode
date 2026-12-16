@@ -6,7 +6,7 @@ import JoinerProtocol
 // A usage limit is information, not a demand: the daemon no longer raises an item for it (the state
 // is `.rateLimited` and rows show the reset quietly), and items an older daemon still raises with
 // kind `.limit` are not shown, counted or notified. What a limited or failed agent still raises (an
-// error, a menu in the terminal) can be dismissed from the Overview, the project banner and the
+// error, a menu in the terminal) can be dismissed from the Inbox, the project banner and the
 // notification; the dismissal holds until the session's state changes.
 
 extension AppModel {
@@ -61,17 +61,10 @@ extension AppModel {
         notifications.setBadge(attentionCount)
     }
 
-    /// Text for a card that takes none of its own: typed into the agent's terminal as it is, then
-    /// Return. The prompt on screen decides what it means.
-    func typeIntoTerminal(_ a: Attention, text: String) {
-        send(sequence: [.sendInput(sessionID: a.sessionID, text: text), .sendInput(sessionID: a.sessionID, text: "\r")])
-    }
-
     /// Drops dismissals whose item went away or whose session moved to another state.
     func pruneDismissals() {
-        if cardFocus != nil || !collapsedAttention.isEmpty {
+        if !collapsedAttention.isEmpty {
             let open = Set(store.attention.map(\.id))
-            if let f = cardFocus, !open.contains(f) { cardFocus = nil }
             if !collapsedAttention.isSubset(of: open) { collapsedAttention.formIntersection(open) }
         }
         guard !dismissedAttention.isEmpty else { return }

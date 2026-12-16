@@ -7,6 +7,46 @@ import JoinerCore
 // Tool steps in the phone's Readable view: runs of tool calls fold into one card, each step expands to
 // its command, output, diff or plan, and thinking shows as a quiet "Thought" row.
 
+/// How much of the work between messages the Readable view shows. Stored under its own key; until
+/// it is set, the old "Show every step" switch (`readerDetailed`) decides.
+enum ReadableVisibility: String, CaseIterable, Identifiable {
+    /// Every step, thought and CLI note.
+    case showAll
+    /// The clean view: steps folded to one line between messages, thinking and CLI chatter left out.
+    case hideSuccessful
+    /// The conversation only: your messages, replies, failed steps, questions, plans to approve and errors.
+    case zen
+
+    static let key = "readerVisibility"
+    static let legacyKey = "readerDetailed"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .showAll: "Show all"
+        case .hideSuccessful: "Hide successful"
+        case .zen: "Zen"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .showAll: "list.bullet.indent"
+        case .hideSuccessful: "list.bullet"
+        case .zen: "text.bubble"
+        }
+    }
+
+    /// The saved choice, or what the old switch meant when nothing is saved yet.
+    static var stored: ReadableVisibility { stored(in: .standard) }
+
+    static func stored(in defaults: UserDefaults) -> ReadableVisibility {
+        if let raw = defaults.string(forKey: key), let v = ReadableVisibility(rawValue: raw) { return v }
+        return defaults.bool(forKey: legacyKey) ? .showAll : .hideSuccessful
+    }
+}
+
 /// One entry of the conversation as laid out on screen. Built once per change of turns.
 enum ReadableItem: Identifiable {
     case brief(ReadableTurn)
@@ -22,10 +62,14 @@ enum ReadableItem: Identifiable {
     case event(ReadableTurn)
     /// A message from another agent, or one this agent sent to another.
     case peer(ReadableTurn)
+    /// Thinking still being written (chat mode streams it). A live row of its own until it ends; then it
+    /// folds in with the steps around it like any thought.
+    case thinking(ReadableTurn)
 
     var id: String {
         switch self {
-        case .brief(let t), .owner(let t), .agent(let t), .plan(let t), .question(let t), .proposal(let t), .event(let t), .peer(let t): t.id
+        case .brief(let t), .owner(let t), .agent(let t), .plan(let t), .question(let t), .proposal(let t), .event(let t), .peer(let t),
+             .thinking(let t): t.id
         case .tools(let ts): "tools:" + (ts.first?.id ?? "")
         }
     }
@@ -35,7 +79,8 @@ enum ReadableItem: Identifiable {
     /// The turns this row shows, for find. A peer card split from one message ("<id>#peer1") finds its turn.
     var turnIDs: [String] {
         switch self {
-        case .brief(let t), .owner(let t), .agent(let t), .plan(let t), .question(let t), .proposal(let t), .event(let t): [t.id]
+        case .brief(let t), .owner(let t), .agent(let t), .plan(let t), .question(let t), .proposal(let t), .event(let t),
+             .thinking(let t): [t.id]
         case .peer(let t): [t.id.range(of: "#peer").map { String(t.id[..<$0.lowerBound]) } ?? t.id]
         case .tools(let ts): ts.map(\.id)
         }
@@ -48,8 +93,12 @@ enum ReadableItem: Identifiable {
     static let thinkingTool = "Thinking"
 
     /// Consecutive tool calls (and thinking) fold into one group; only the newest plan gets a card of its own.
-    /// The clean view (`detailed` false) leaves out thinking and the CLI's chatter, as the Mac does.
-    static func build(_ turns: [ReadableTurn], isSubagent: Bool, detailed: Bool = true) -> [ReadableItem] {
+    /// Hide successful leaves out thinking and the CLI's chatter, as the Mac does; Zen also leaves out the
+    /// steps that worked, the plan card and every CLI line but warnings, errors and interrupts. Thinking
+    /// still being written shows as a live row in every mode.
+    static func build(_ rawTurns: [ReadableTurn], isSubagent: Bool, visibility: ReadableVisibility = .showAll) -> [ReadableItem] {
+        // One Thought row per run of thinking blocks, however many the model sent.
+        let turns = ReadableThinking.merged(rawTurns)
         var out: [ReadableItem] = []
         var run: [ReadableTurn] = []
         let lastPlan = turns.last { isPlanTool($0.tool) && $0.call?.todos?.isEmpty == false }?.id
@@ -57,9 +106,16 @@ enum ReadableItem: Identifiable {
         // Picture paths the owner's messages attached so far (`ReadableAttachments`).
         var owned = Set<String>()
         for t in turns {
-            if !detailed {
+            if t.kind == .tool, t.tool == thinkingTool, t.streaming == true {
+                flush(); out.append(.thinking(t)); continue
+            }
+            if visibility != .showAll {
                 if t.kind == .event, !cleanShows(t.event?.style ?? .info) { continue }
                 if t.tool == thinkingTool { continue }
+            }
+            if visibility == .zen {
+                if t.kind == .event, !zenShows(t.event?.style ?? .info) { continue }
+                if t.kind == .tool, !t.failed, standalone(t) == nil, t.call?.peer == nil { continue }
             }
             switch t.kind {
             case .owner:
@@ -82,7 +138,7 @@ enum ReadableItem: Identifiable {
             case .tool:
                 // Questions and proposed plans read as rows of their own, not as one more folded step.
                 if let own = standalone(t) { flush(); out.append(own) }
-                else if t.id == lastPlan { flush(); out.append(.plan(t)) }
+                else if t.id == lastPlan, !t.failed { flush(); out.append(.plan(t)) }
                 else if t.call?.peer != nil { flush(); out.append(.peer(t)) }
                 // A step that read the owner's picture: the picture shows on their bubble, not here.
                 else { run.append(ReadableAttachments.hidingOwnerImages(t, owned: owned)) }
@@ -112,9 +168,77 @@ extension ReadableItem {
         case .duration, .model, .mode, .hook, .recap, .notification, .info, .notice: false
         }
     }
+
+    /// CLI lines Zen keeps: only what went wrong, what stopped the turn, and messages between agents.
+    static func zenShows(_ style: ReadableEvent.Style) -> Bool {
+        switch style {
+        case .warning, .error, .interrupt, .peer: true
+        default: false
+        }
+    }
+}
+
+/// Thinking blocks as the Reader shows them: one row for a run of thought (the Mac does the same).
+enum ReadableThinking {
+    static func isThinking(_ t: ReadableTurn) -> Bool { t.kind == .tool && t.tool == ReadableItem.thinkingTool }
+
+    /// Consecutive thinking turns folded into the first, which keeps its id so the row stays put as more
+    /// thought arrives. It streams only while the newest block does; the thoughts are joined.
+    static func merged(_ turns: [ReadableTurn]) -> [ReadableTurn] {
+        guard turns.contains(where: isThinking) else { return turns }
+        var out: [ReadableTurn] = []
+        out.reserveCapacity(turns.count)
+        for t in turns {
+            guard isThinking(t), let last = out.last, isThinking(last) else { out.append(t); continue }
+            out[out.count - 1] = fold(last, t)
+        }
+        return out
+    }
+
+    private static func fold(_ a: ReadableTurn, _ b: ReadableTurn) -> ReadableTurn {
+        var m = a
+        m.streaming = b.streaming
+        m.failed = a.failed || b.failed
+        m.text = label(a.text, b.text)
+        let parts = [a.call?.output, b.call?.output].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if parts.isEmpty { m.call = a.call ?? b.call } else {
+            var call = a.call ?? b.call ?? ReadableToolCall()
+            call.output = parts.joined(separator: "\n\n")
+            if b.call?.truncated == true { call.truncated = true }
+            m.call = call
+        }
+        return m
+    }
+
+    /// "Thought for 4s" when only one block says how long it took, else "Thought".
+    private static func label(_ a: String, _ b: String) -> String {
+        if a == b { return a }
+        let timed = [a, b].filter { $0.hasPrefix("Thought for") }
+        return timed.count == 1 ? timed[0] : "Thought"
+    }
 }
 
 enum ReadableToolInfo {
+    /// A tool's name as people read it: `mcp__claude-in-chrome__browser_batch` is "claude-in-chrome: browser_batch".
+    static func displayName(_ tool: String) -> String {
+        guard tool.hasPrefix("mcp__") else { return tool }
+        let parts = tool.dropFirst(5).components(separatedBy: "__")
+        guard parts.count >= 2 else { return String(tool.dropFirst(5)) }
+        return parts[0] + ": " + parts.dropFirst().joined(separator: "__")
+    }
+
+    /// What the working line says: the newest turn while it streams, else what the harness reported, else nil ("Working").
+    static func workingActivity(_ turns: [ReadableTurn], session: String?) -> String? {
+        if let t = turns.last, t.streaming == true {
+            if ReadableThinking.isThinking(t) { return "Thinking" }
+            if t.kind == .agent { return "Writing" }
+            if let tool = t.tool, !tool.isEmpty { return "Running " + displayName(tool) }
+        }
+        let s = (session ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return s.isEmpty ? nil : s
+    }
+
     static func icon(_ tool: String?) -> String {
         let t = tool ?? ""
         switch t {
@@ -215,7 +339,14 @@ enum ReadableToolInfo {
     }
 
     /// A step in one line: the agent's own description of a command, else the tool line.
-    static func line(_ t: ReadableTurn) -> String { t.call?.summary ?? t.text }
+    static func line(_ t: ReadableTurn) -> String { t.call?.summary ?? shortened(t.text) }
+
+    /// A step's text with a leading MCP tool name shortened ("mcp__github__create_issue #4" reads "github: create_issue #4").
+    static func shortened(_ text: String) -> String {
+        guard text.hasPrefix("mcp__") else { return text }
+        let name = text.prefix { !$0.isWhitespace }
+        return displayName(String(name)) + text.dropFirst(name.count)
+    }
 
     /// The first line with words in it, without Markdown emphasis ("**Checking the timer**").
     static func firstLine(_ s: String) -> String {
@@ -243,6 +374,9 @@ struct ReadableToolGroup: View {
     var clean = false
     static let visible = 8
 
+    /// The newest step, when it is still running.
+    private var running: ReadableTurn? { turns.last.flatMap { $0.streaming == true ? $0 : nil } }
+
     var body: some View {
         if clean { cleanBody } else { cardBody }
     }
@@ -258,8 +392,11 @@ struct ReadableToolGroup: View {
                 withAnimation(.snappy(duration: 0.22)) { readable.toggle(key) }
             } label: {
                 HStack(spacing: 6) {
+                    // A group whose newest step is still running turns instead of showing it is done.
+                    if running != nil { SpinningRing(color: JC.accent, size: 12) }
                     Text(ReadableRowCache.toolLabel(turns)).font(.footnote).foregroundStyle(JC.text2)
                         .lineLimit(2).multilineTextAlignment(.leading)
+                    if let running { RunningElapsed(since: running.at).font(.caption).monospacedDigit().foregroundStyle(JC.text2) }
                     if failures > 0 { Text("\(failures) failed").font(.footnote).foregroundStyle(JC.red) }
                     Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(JC.text2.opacity(0.7))
                         .rotationEffect(.degrees(open ? 90 : 0))
@@ -294,8 +431,12 @@ struct ReadableToolGroup: View {
                         withAnimation(.snappy(duration: 0.22)) { readable.toggle(key) }
                     } label: {
                         HStack(spacing: 8) {
-                            Image(systemName: "chevron.right").font(.caption2.weight(.bold)).frame(width: 14)
-                                .rotationEffect(.degrees(open ? 90 : 0))
+                            if running != nil {
+                                SpinningRing(color: JC.accent, size: 12).frame(width: 14)
+                            } else {
+                                Image(systemName: "chevron.right").font(.caption2.weight(.bold)).frame(width: 14)
+                                    .rotationEffect(.degrees(open ? 90 : 0))
+                            }
                             Text("\(turns.count) steps").font(.footnote.weight(.semibold))
                             Text(ReadableToolInfo.summary(turns)).font(.footnote).lineLimit(1)
                             if failures > 0 { Text("\(failures) failed").font(.footnote).foregroundStyle(JC.red) }
@@ -375,20 +516,28 @@ struct ReadableToolRow: View {
                 withAnimation(.snappy(duration: 0.22)) { readable.toggle(turn.id) }
             } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 9) {
-                    Image(systemName: ReadableToolInfo.icon(turn.tool)).font(.caption).frame(width: 16)
-                        .foregroundStyle(turn.failed ? JC.red : JC.text2)
+                    if turn.streaming == true {
+                        SpinningRing(color: JC.accent, size: 12).frame(width: 16)
+                    } else {
+                        Image(systemName: ReadableToolInfo.icon(turn.tool)).font(.caption).frame(width: 16)
+                            .foregroundStyle(turn.failed ? JC.red : JC.text2)
+                    }
                     // A command the agent described reads as that description; the command shows when expanded.
                     if let summary = turn.call?.summary, !summary.isEmpty {
                         Text(summary + (turn.failed ? ", failed" : ""))
                             .font(.footnote).lineLimit(2)
                             .foregroundStyle(turn.failed ? JC.red : JC.text.opacity(0.85))
                     } else {
-                        Text(turn.text)
+                        Text(ReadableToolInfo.shortened(turn.text))
                             .font(.system(.footnote, design: .monospaced)).lineLimit(2)
                             .foregroundStyle(turn.failed ? JC.red : JC.text2)
                     }
                     if let p = turn.call?.patch, !p.isEmpty, !turn.text.contains(" +") { patchCounts(p) }
                     Spacer(minLength: 4)
+                    // How long a running step has gone. The system draws the clock: nothing of ours ticks.
+                    if turn.streaming == true {
+                        RunningElapsed(since: turn.at).font(.caption).monospacedDigit().foregroundStyle(JC.text2)
+                    }
                     if hasDetail {
                         Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
                             .foregroundStyle(JC.text2.opacity(open ? 1 : 0.6))
@@ -417,6 +566,51 @@ struct ReadableToolRow: View {
             Text("\u{2212}\(del)").foregroundStyle(JC.red)
         }
         .font(.system(.caption, design: .monospaced))
+    }
+}
+
+/// Thinking still being written: the brain mark, a spinner and the newest lines, updating as it streams.
+struct ReadableLiveThinkingRow: View {
+    let turn: ReadableTurn
+    @AppStorage(JC.readerSerifKey) private var serif = false
+    /// How many of the newest lines show; the whole thought is there once it ends and folds in.
+    static let lines = 3
+
+    var body: some View {
+        let text = Self.tail(turn.call?.output ?? "", lines: Self.lines)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 9) {
+                Image(systemName: "brain").font(.caption).frame(width: 16).foregroundStyle(JC.text2)
+                Text("Thinking").font(.footnote).foregroundStyle(JC.text.opacity(0.85))
+                SpinningRing(color: JC.text2, size: 11)
+                Spacer(minLength: 0)
+            }
+            if !text.isEmpty {
+                Text(text).font(JC.reading(.footnote, serif: serif)).italic().foregroundStyle(JC.text2)
+                    .lineLimit(Self.lines).truncationMode(.head)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, 25)
+                    .contentTransition(.identity)
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Thinking")
+    }
+
+    /// The last `lines` non-empty lines of `text`, scanning back from the end only.
+    static func tail(_ text: String, lines: Int) -> String {
+        var kept: [Substring] = []
+        var end = text.endIndex
+        while kept.count < lines {
+            let newline = text[..<end].lastIndex(of: "\n")
+            let start = newline.map { text.index(after: $0) } ?? text.startIndex
+            let line = text[start..<end]
+            if !line.trimmingCharacters(in: .whitespaces).isEmpty { kept.append(line) }
+            guard let newline else { break }
+            end = newline
+        }
+        return kept.reversed().joined(separator: "\n")
     }
 }
 
@@ -544,8 +738,8 @@ private struct ReadableMonoBox: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 if let prompt { Text(prompt).font(.system(.footnote, design: .monospaced)).foregroundStyle(JC.text2) }
-                Text(shown)
-                    .font(.system(.footnote, design: .monospaced)).foregroundStyle(tint ?? JC.text)
+                Text(ReadableLoopNotice.styled(shown, base: tint ?? JC.text))
+                    .font(.system(.footnote, design: .monospaced))
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             if more || all && text.split(separator: "\n", maxSplits: limit, omittingEmptySubsequences: false).count > limit {
@@ -563,6 +757,31 @@ private struct ReadableMonoBox: View {
             }
             .accessibilityLabel("Copy")
         }
+    }
+}
+
+/// The warning joinerd adds to a tool's output when an agent keeps repeating the same failing call
+/// (`DoomLoopDetector`). Its lines show in amber and bold so a stuck agent stands out.
+enum ReadableLoopNotice {
+    static let prefix = "[JoinerCode loop detector]"
+
+    static func styled(_ text: String, base: Color) -> AttributedString {
+        var out = AttributedString(text)
+        out.foregroundColor = base
+        guard text.contains(prefix) else { return out }
+        var lineStart = text.startIndex
+        while lineStart < text.endIndex {
+            let lineEnd = text[lineStart...].firstIndex(of: "\n") ?? text.endIndex
+            let line = text[lineStart..<lineEnd]
+            if line.trimmingCharacters(in: .whitespaces).hasPrefix(prefix),
+               let lo = AttributedString.Index(lineStart, within: out),
+               let hi = AttributedString.Index(lineEnd, within: out) {
+                out[lo..<hi].foregroundColor = JC.amber
+                out[lo..<hi].inlinePresentationIntent = .stronglyEmphasized
+            }
+            lineStart = lineEnd < text.endIndex ? text.index(after: lineEnd) : text.endIndex
+        }
+        return out
     }
 }
 
@@ -685,7 +904,7 @@ struct ReadablePlanCard: View {
         }
         .padding(compact ? 0 : 14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(compact ? nil : RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.04)))
+        .background(compact ? nil : RoundedRectangle(cornerRadius: QI.Metric.radiusCard, style: .continuous).fill(QI.panel))
     }
 }
 
@@ -790,7 +1009,7 @@ struct ReadableQuestionRow: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.04)))
+        .background(RoundedRectangle(cornerRadius: QI.Metric.radiusCard, style: .continuous).fill(QI.panel))
     }
 }
 
@@ -825,6 +1044,6 @@ struct ReadableProposalRow: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.04)))
+        .background(RoundedRectangle(cornerRadius: QI.Metric.radiusCard, style: .continuous).fill(QI.panel))
     }
 }

@@ -2,38 +2,90 @@ import AppKit
 import SwiftUI
 import JoinerProtocol
 
-/// What an agent is doing, readable at a glance: a turning ring while it works, a check once it has
-/// finished, a stop mark once it has ended. Shapes differ as well as colors, so the states read apart
-/// at tab size.
-struct AgentStateBadge: View {
-    let state: SessionState
-    var size: CGFloat = 12
-    /// A bare grey check for done, for long lists (the sidebar) where a column of green discs would
-    /// shout louder than the one agent that needs you.
-    var quietDone = false
+/// The one status mark a row carries. The same table on every
+/// client: color only for needs you and failures, a spinner while it works, a muted check once done.
+enum StatusMark: Equatable, Sendable {
+    /// Working or starting: a small spinner in `accent`.
+    case spinner
+    /// Needs you: a dot in `attention` with its halo.
+    case attention
+    /// Done: a check in `textMuted` (the row fades).
+    case check
+    /// Failed (the `error` state, or ended with an open failure card): a dot in `error`.
+    case failed
+    /// Rate limited or waiting for resources: an hourglass in `textMuted`, the reason as its tooltip.
+    case hourglass
+    /// Parked: a pause glyph in `textMuted` (the row fades).
+    case paused
+    /// Ready or ended: nothing.
+    case none
+
+    /// The mark for a session in `state`. `failureCard` is true when the session has an open failure
+    /// card (`Attention.failure`), which marks an ended session as failed.
+    static func of(_ state: SessionState, failureCard: Bool = false) -> StatusMark {
+        if failureCard { return .failed }
+        switch state {
+        case .starting, .working: return .spinner
+        case .needsInput: return .attention
+        case .done: return .check
+        case .error: return .failed
+        case .rateLimited, .waitingForResources: return .hourglass
+        case .parked: return .paused
+        case .ready, .exited: return .none
+        }
+    }
+
+    /// The whole row fades (`QI.Metric.doneOpacity`): done and parked agents. Ended rows fade too, but
+    /// they sit under History, which applies its own fade.
+    static func rowFades(_ state: SessionState, failureCard: Bool = false) -> Bool {
+        guard !failureCard else { return false }
+        return state == .done || state == .parked
+    }
+}
+
+/// Draws a `StatusMark` at row size.
+struct StatusMarkView: View {
+    let mark: StatusMark
+    /// The reason, for the hourglass's tooltip and for VoiceOver.
+    var label: String = ""
+    var size: CGFloat = QI.Metric.markSpinner
 
     var body: some View {
         Group {
-            switch state {
-            case .working: SpinningRing(color: JC.blue, size: size)
-            case .starting: SpinningRing(color: JC.blue.opacity(0.55), size: size)
-            case .needsInput: symbol("exclamationmark.circle.fill", JC.amber)
-            case .done where quietDone:
-                Image(systemName: "checkmark").font(JC.ui(JC.Size.micro, weight: .semibold)).foregroundStyle(JC.secondary)
-            case .done: symbol("checkmark.circle.fill", JC.green)
-            case .ready: symbol("circle", JC.green.opacity(0.8))
-            case .error: symbol("xmark.octagon.fill", JC.red)
-            case .rateLimited, .waitingForResources: symbol("hourglass.circle.fill", state.color)
-            case .parked: symbol("pause.circle.fill", JC.idle)
-            case .exited: symbol("stop.circle.fill", JC.idle)
+            switch mark {
+            case .spinner: SpinningRing(color: QI.accent, size: JC.z(size))
+            case .attention:
+                Circle().fill(QI.attention)
+                    .frame(width: JC.z(QI.Metric.markDot), height: JC.z(QI.Metric.markDot))
+                    .padding(JC.z(QI.Metric.markHalo))
+                    .background(Circle().fill(QI.attentionHalo))
+            case .failed:
+                Circle().fill(QI.error).frame(width: JC.z(QI.Metric.markDot), height: JC.z(QI.Metric.markDot))
+            case .check:
+                Image(systemName: "checkmark").font(JC.ui(JC.Size.micro, weight: .semibold)).foregroundStyle(QI.textMuted)
+            case .hourglass:
+                Image(systemName: "hourglass").font(JC.ui(JC.Size.micro, weight: .semibold)).foregroundStyle(QI.textMuted)
+            case .paused:
+                Image(systemName: "pause.fill").font(JC.ui(JC.Size.micro, weight: .semibold)).foregroundStyle(QI.textMuted)
+            case .none: EmptyView()
             }
         }
-        .frame(width: size, height: size)
-        .accessibilityLabel(state.label)
+        .frame(minWidth: JC.z(size + 2 * QI.Metric.markHalo), minHeight: JC.z(size))
+        .help(mark == .hourglass ? label : "")
+        .accessibilityLabel(label)
+        .accessibilityHidden(mark == .none)
     }
+}
 
-    private func symbol(_ name: String, _ color: Color) -> some View {
-        Image(systemName: name).resizable().scaledToFit().foregroundStyle(color)
+/// An agent's state as its status mark, for places that only have a state. Kept for the callers
+/// that drew the old colored badges; `quietDone` no longer changes anything (done is always quiet).
+struct AgentStateBadge: View {
+    let state: SessionState
+    var size: CGFloat = 12
+    var quietDone = false
+
+    var body: some View {
+        StatusMarkView(mark: .of(state), label: state.label, size: min(size, QI.Metric.markSpinner))
     }
 }
 
@@ -46,7 +98,7 @@ struct SpinningRing: View {
     var size: CGFloat
 
     var body: some View {
-        RingLayer(color: NSColor(color), lineWidth: max(1.5, size * 0.16))
+        RingLayer(color: NSColor(color), lineWidth: max(QI.Metric.markSpinnerStroke, size * 0.145))
             .padding(size * 0.08)
             .frame(width: size, height: size)
             .accessibilityHidden(true)
@@ -76,7 +128,7 @@ private struct RingLayer: NSViewRepresentable {
 
         func configure(color: NSColor, lineWidth: CGFloat) {
             CATransaction.begin(); CATransaction.setDisableActions(true)
-            track.strokeColor = color.withAlphaComponent(0.22).cgColor
+            track.strokeColor = color.withAlphaComponent(QI.Metric.markSpinnerTrackOpacity).cgColor
             arc.strokeColor = color.cgColor
             track.lineWidth = lineWidth; arc.lineWidth = lineWidth
             CATransaction.commit()

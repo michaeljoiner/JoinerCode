@@ -146,7 +146,8 @@ final class CPUInspector: ProcessInspecting, @unchecked Sendable {
         try FileManager.default.setAttributes([.modificationDate: past], ofItemAtPath: old.path)
         try FileManager.default.setAttributes([.modificationDate: past], ofItemAtPath: other.path)
 
-        let r = DiskRelief.run(derivedData: dd, attachments: att)
+        let r = DiskRelief.run(derivedData: dd, attachments: att, avdHome: root.appending(path: "avd"), runningAVDs: [],
+                               deviceSupport: root.appending(path: "ds"))
         #expect(!FileManager.default.fileExists(atPath: gone.path))
         #expect(FileManager.default.fileExists(atPath: kept.path))
         #expect(!FileManager.default.fileExists(atPath: old.path))
@@ -154,5 +155,70 @@ final class CPUInspector: ProcessInspecting, @unchecked Sendable {
         #expect(FileManager.default.fileExists(atPath: other.path))
         #expect(r.freedBytes > 0)
         #expect(r.removed.count == 2)
+    }
+
+    func folder(_ u: URL, age days: Double, file: String = "blob") throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: u, withIntermediateDirectories: true)
+        try Data(count: 4096).write(to: u.appending(path: file))
+        let d = Date().addingTimeInterval(-days * 86_400)
+        try fm.setAttributes([.modificationDate: d], ofItemAtPath: u.appending(path: file).path)
+        try fm.setAttributes([.modificationDate: d], ofItemAtPath: u.path)
+    }
+
+    @Test func removesOldQuickbootSnapshotsOfStoppedEmulatorsOnly() throws {
+        let root = try tempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let avd = root.appending(path: "avd"), fm = FileManager.default
+        let old = avd.appending(path: "Old.avd/snapshots/default_boot")
+        let named = avd.appending(path: "Old.avd/snapshots/checkout")
+        let running = avd.appending(path: "Busy.avd/snapshots/default_boot")
+        let recent = avd.appending(path: "Recent.avd/snapshots/default_boot")
+        try folder(old, age: 5); try folder(named, age: 5); try folder(running, age: 5); try folder(recent, age: 0.5)
+
+        let r = DiskRelief.run(derivedData: root.appending(path: "dd"), attachments: nil, avdHome: avd,
+                               runningAVDs: ["Busy"], deviceSupport: root.appending(path: "ds"))
+        #expect(!fm.fileExists(atPath: old.path))
+        #expect(fm.fileExists(atPath: named.path))
+        #expect(fm.fileExists(atPath: running.path))
+        #expect(fm.fileExists(atPath: recent.path))
+        #expect(r.removed == ["Old quickboot snapshot (0.0 GB)"])
+
+        // Not knowing what runs leaves every snapshot alone.
+        try folder(old, age: 5)
+        _ = DiskRelief.run(derivedData: root.appending(path: "dd"), attachments: nil, avdHome: avd,
+                           runningAVDs: nil, deviceSupport: root.appending(path: "ds"))
+        #expect(fm.fileExists(atPath: old.path))
+    }
+
+    @Test func removesOldDeviceSupportButKeepsTheNewestPerModel() throws {
+        let root = try tempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let ds = root.appending(path: "ds"), fm = FileManager.default
+        let newest = ds.appending(path: "iPhone14,4 27.0 (24A437)")
+        let stale = ds.appending(path: "iPhone14,4 26.5 (23F77)")
+        let onlyOne = ds.appending(path: "iPad13,18 26.0 (23A1)")
+        try folder(newest, age: 60); try folder(stale, age: 90); try folder(onlyOne, age: 90)
+        let target = root.appending(path: "elsewhere/iPhone16,1 26.0 (23A2)")
+        try folder(target, age: 90)
+        try fm.createSymbolicLink(at: ds.appending(path: "iPhone16,1 26.0 (23A2)"), withDestinationURL: target)
+        try folder(ds.appending(path: "iPhone16,1 27.0 (24A1)"), age: 0)
+
+        let r = DiskRelief.run(derivedData: root.appending(path: "dd"), attachments: nil, avdHome: root.appending(path: "avd"),
+                               runningAVDs: [], deviceSupport: ds)
+        #expect(fm.fileExists(atPath: newest.path))
+        #expect(!fm.fileExists(atPath: stale.path))
+        #expect(fm.fileExists(atPath: onlyOne.path))
+        #expect(fm.fileExists(atPath: target.path))
+        #expect(r.removed.count == 1)
+    }
+
+    @Test func findsAVDNamesInTheProcessList() {
+        let ps = """
+        /Users/x/Library/Android/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64 -netdelay none -avd Relay_API36 -no-window
+        /Users/x/Library/Android/sdk/emulator/emulator @Mow_Fold -no-snapshot-save
+        /usr/bin/ssh user@host -avd NotThis
+        """
+        #expect(DiskRelief.avdNames(inProcessList: ps) == ["Relay_API36", "Mow_Fold"])
     }
 }

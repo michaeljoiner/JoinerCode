@@ -14,7 +14,9 @@ public enum ChannelMode: UInt8, Sendable {
 /// ChaChaPoly record per frame (at most 65535 bytes), logical messages fragmented across records.
 public actor SecureChannel {
     public static let maxRecord = 65535
-    static let maxChunk = 65000
+    /// Bytes of a message per record sent. Receivers take any record up to `maxRecord`; smaller ones
+    /// let a slow link show progress (`lastRecordAt`) every few kilobytes instead of every 64 KB.
+    static let maxChunk = 16 * 1024
     static let maxMessage = 16 * 1024 * 1024
 
     private let connection: any ByteStream
@@ -22,6 +24,11 @@ public actor SecureChannel {
     private var receiveState: NoiseCipherState
     public nonisolated let handshakeHash: Data
     public nonisolated let remoteStatic: Data
+    private nonisolated let recordClock = Locked<ContinuousClock.Instant?>(nil)
+
+    /// When the last record arrived, whole message or not. A big reply on a slow link takes many
+    /// seconds to finish; its records still prove the link is alive.
+    public nonisolated var lastRecordAt: ContinuousClock.Instant? { recordClock.withLock { $0 } }
 
     public init(connection: any ByteStream, split: NoiseSplit) {
         self.connection = connection
@@ -150,6 +157,7 @@ public actor SecureChannel {
         while true {
             let ct = try await Self.readRaw(connection)
             let record = try receiveState.decrypt(ad: Data(), ct)
+            recordClock.withLock { $0 = .now }
             guard let flag = record.first else { throw RemoteError.badFrame }
             assembled += record.dropFirst()
             guard assembled.count <= Self.maxMessage else { throw RemoteError.frameTooLarge }

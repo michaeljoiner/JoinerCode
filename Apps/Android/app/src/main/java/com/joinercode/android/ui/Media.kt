@@ -160,7 +160,7 @@ fun ImageViewer(store: ClientStore, sessionID: String, subagentID: String?, imag
         val scope = rememberCoroutineScope()
         LaunchedEffect(pager.currentPage) { zoomed = false }
         Box(Modifier.fillMaxSize().onSizeChanged { height = it.height.toFloat().coerceAtLeast(1f) }
-            .background(Color.Black.copy(alpha = (1f - abs(dragY) / height * 1.5f).coerceIn(0.2f, 1f)))) {
+            .background(QI.Dark.bg.copy(alpha = (1f - abs(dragY) / height * 1.5f).coerceIn(0.2f, 1f)))) {
             HorizontalPager(pager, Modifier.fillMaxSize().graphicsLayer { translationY = dragY },
                 userScrollEnabled = !zoomed, beyondViewportPageCount = 1, key = { images[it].id }) { page ->
                 ViewerPage(store, sessionID, subagentID, images[page], onClose,
@@ -173,8 +173,8 @@ fun ImageViewer(store: ClientStore, sessionID: String, subagentID: String?, imag
             }
             if (images.size > 1) {
                 Text("${pager.currentPage + 1} of ${images.size}", Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(top = 8.dp)
-                    .clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.5f)).padding(horizontal = 12.dp, vertical = 5.dp),
-                    color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    .clip(RoundedCornerShape(50)).background(QI.Dark.bg.copy(alpha = 0.5f)).padding(horizontal = 12.dp, vertical = 5.dp),
+                    color = QI.Dark.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -253,8 +253,8 @@ private fun ViewerPage(store: ClientStore, sessionID: String, subagentID: String
             b != null -> Image(b.asImageBitmap(), "Image", Modifier.fillMaxSize().graphicsLayer {
                 scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y
             }, contentScale = ContentScale.Fit)
-            failed -> Text("Image unavailable", color = Color.White.copy(alpha = 0.7f), fontSize = 14.sp)
-            else -> CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp, color = Color.White)
+            failed -> Text("Image unavailable", color = QI.Dark.text.copy(alpha = 0.7f), fontSize = 14.sp)
+            else -> CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp, color = QI.Dark.text)
         }
     }
 }
@@ -277,20 +277,26 @@ fun FileChips(store: ClientStore, sessionID: String, paths: List<String>) {
 }
 
 @Composable
-fun FilePreviewDialog(store: ClientStore, sessionID: String, path: String, onClose: () -> Unit) {
+fun FilePreviewDialog(store: ClientStore, sessionID: String, path: String, onClose: () -> Unit) =
+    FilePreviewDialog(com.joinercode.android.protocol.HostPath.name(path), path,
+        load = { store.request(Command.ReadFile(sessionID, path), FilePreview.serializer(), 30_000) }, onClose)
+
+/** Shows whatever [load] returns the way its kind reads best. It loads again when [key] changes. */
+@Composable
+fun FilePreviewDialog(title: String, key: String, load: suspend () -> FilePreview, onClose: () -> Unit) {
     val c = JC.c
     val context = LocalContext.current
     var file by remember { mutableStateOf<FilePreview?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var openFailed by remember { mutableStateOf(false) }
-    LaunchedEffect(path) {
-        runCatching { store.request(Command.ReadFile(sessionID, path), FilePreview.serializer(), 30_000) }
+    LaunchedEffect(key) {
+        runCatching { load() }
             .onSuccess { file = it }.onFailure { error = it.message ?: "Couldn't open the file." }
     }
     Dialog(onClose, DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.fillMaxSize().background(c.bg).safeDrawingPadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(com.joinercode.android.protocol.HostPath.name(path), Modifier.weight(1f).padding(start = 12.dp), color = c.text, fontSize = 17.sp,
+                Text(title, Modifier.weight(1f).padding(start = 12.dp), color = c.text, fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val opened = file
                 if (opened != null && (opened.data != null || opened.text != null)) {

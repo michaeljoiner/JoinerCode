@@ -7,6 +7,19 @@ import JoinerCore
 
 /// Screens captured from the real CLIs on 2026-11-01 (see ScreenPrompts.swift).
 @Suite struct ScreenPromptTests {
+    @Test func promptIdentityIncludesTheCommandAndQuestionStepButIgnoresCursorMotion() {
+        var prompt = ScreenPrompt(kind: .permission, title: "Run this command?", detail: "touch x",
+                                  options: [.init(label: "Yes", keys: ["\r"]), .init(label: "No", keys: ["n"])])
+        let original = prompt.signature
+        prompt.options[0].keys = ["\u{1b}[A", "\r"]
+        #expect(prompt.signature == original)
+        prompt.detail = "touch y"
+        #expect(prompt.signature != original)
+        prompt.detail = "touch x"
+        prompt.step = 2
+        #expect(prompt.signature != original)
+    }
+
     static func lines(_ s: String) -> [String] { s.components(separatedBy: "\n") }
 
     @Test func claudePermissionDialog() throws {
@@ -297,6 +310,23 @@ import JoinerCore
         #expect(ScreenPromptReader.read(harness: "claude", lines: Self.lines(screen)) == nil)
         #expect(ScreenPromptReader.read(harness: "codex", lines: ["› Ask Codex to do anything"]) == nil)
     }
+
+    @Test func signatureDistinguishesDetailStepsAndCheckedState() throws {
+        let base = ScreenPrompt(
+            kind: .permission, title: "Run command?", detail: "rm -rf build",
+            options: [ScreenPrompt.Option(label: "Allow", keys: ["1"], isPrimary: true),
+                      ScreenPrompt.Option(label: "Deny", keys: ["2"])],
+            step: 1, steps: 2)
+        var diffDetail = base; diffDetail.detail = "git push --force"
+        var diffStep = base; diffStep.step = 2
+        var multi = base; multi.multiSelect = true
+        multi.options[0].checked = false
+        var multiChecked = multi
+        multiChecked.options[0].checked = true
+        #expect(base.signature != diffDetail.signature)
+        #expect(base.signature != diffStep.signature)
+        #expect(multi.signature != multiChecked.signature)
+    }
 }
 
 /// The daemon reading real PTY output: a menu gets a card, the answer types the screen's key, and a
@@ -513,5 +543,22 @@ import JoinerCore
         var gone = false
         _ = ctl.waitEvent(timeout: 6) { if case .attentionResolved(let id, _) = $0, id == a.id { gone = true; return true }; return false }
         #expect(gone)
+    }
+
+    @Test func staleAttentionVersionIsRejectedWithoutTyping() throws {
+        let script = Self.approval + #"; stty -icanon -echo; k=$(dd bs=1 count=1 2>/dev/null); printf '\r\nGOT[%s]\r\n' "$k"; cat"#
+        let (d, path) = try makeDaemon { _ in ("/bin/sh", ["-c", script]) }
+        defer { d.stop() }
+        let ctl = try TestClient(path: path)
+        let s = try #require(startSession(ctl, harness: "codex"))
+        var raised: Attention?
+        _ = ctl.waitEvent { if case .attentionRaised(let a) = $0, a.sessionID == s.id { raised = a; return true }; return false }
+        let a = try #require(raised)
+
+        ctl.send(.answer(attentionID: a.id, version: a.version + 1, optionID: "s0", text: nil), id: "stale")
+        let reply = ctl.waitEvent { if case .reply("stale", _, _, _) = $0 { return true }; return false }
+        guard case .reply(_, let ok, let err, _)? = reply else { Issue.record("no reply"); return }
+        #expect(!ok)
+        #expect(err?.contains("stale") == true)
     }
 }

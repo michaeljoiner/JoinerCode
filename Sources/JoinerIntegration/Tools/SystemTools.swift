@@ -251,18 +251,18 @@ extension JoinerToolRouter {
                  + "carry on with other work, or tell the owner what you still need it for.")
         case .looksStuck(let t, let idle, let stopIn):
             guard let sid = t.sessionID else { return }
-            send(sid, "Your gated command `\(t.command.prefix(120))` has used no CPU for \(idle) minutes and holds the build slot. "
+            send(sid, "Your gated command `\(HeavyJobClassifier.label(t.command, limit: 120))` has used no CPU for \(idle) minutes and holds the build slot. "
                  + "If it is hung (a Gradle lock, a prompt waiting for input, a dead simulator), stop it now. "
                  + "If nothing changes it is stopped in about \(max(1, stopIn)) minutes so the queue can move.")
         case .stoppedStuck(let t, let idle):
             guard let sid = t.sessionID else { return }
-            let text = "`\(t.command.prefix(120))` used no CPU for \(idle) minutes, so it was stopped and its build slot freed. "
+            let text = "`\(HeavyJobClassifier.label(t.command, limit: 120))` used no CPU for \(idle) minutes, so it was stopped and its build slot freed. "
                 + "Check why it hung before running it again (for Gradle: `./gradlew --stop`, then retry with --no-daemon)."
             send(sid, text)
             coordinatorCopy(sid, text)
         case .runningLong(let t, let minutes, let usual):
             guard let sid = t.sessionID else { return }
-            send(sid, "`\(t.command.prefix(120))` has held the build slot for \(minutes) minutes; runs like it usually take about \(usual). "
+            send(sid, "`\(HeavyJobClassifier.label(t.command, limit: 120))` has held the build slot for \(minutes) minutes; runs like it usually take about \(usual). "
                  + "Others may be waiting. If it is not making progress, stop it.")
         case .queueHeld(let reasons, let sids, let nothingRunning):
             let why = reasons.joined(separator: "; ")

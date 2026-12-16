@@ -71,7 +71,7 @@ private struct BuildHostRow: View {
     private var dotColor: Color {
         guard state.host.enabled, let health = state.health else { return JC.text2 }
         if !health.reachable { return JC.red }
-        return health.healthy ? JC.green : JC.amber
+        return QI.textMuted
     }
 
     private var statusText: String {
@@ -266,7 +266,7 @@ extension RemoteJob.Phase {
 
     var color: Color {
         switch self {
-        case .succeeded: JC.green
+        case .succeeded: QI.textMuted
         case .failed, .timedOut: JC.red
         default: JC.text2
         }

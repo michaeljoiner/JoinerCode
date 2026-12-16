@@ -62,14 +62,21 @@ private func listed(_ s: MCPServer) async -> [String] {
 }
 
 @Suite struct ProgressiveDisclosureTests {
-    @Test func coreProfileIsSmall() {
+    @Test func coreProfileIsSmall() async {
         let core = MCPServer(backend: FakeBackend(), profile: .core).listedTools
         let full = MCPServer(backend: FakeBackend(), profile: .full).listedTools
         print(CatalogCost.report("core profile (all groups on)", core))
         print(CatalogCost.report("full profile", full))
         #expect(core.count < 45)
-        #expect(CatalogCost.tokens(CatalogCost.modelBytes(core)) < 8000)
+        #expect(CatalogCost.tokens(CatalogCost.modelBytes(core)) < 8100)
         #expect(CatalogCost.modelBytes(core) * 2 < CatalogCost.modelBytes(full))
+        let nano = MCPServer(backend: FakeBackend(), profile: .nano).listedTools
+        print(CatalogCost.report("nano profile", nano))
+        #expect(nano.map(\.name) == ["joiner_help", "joiner_call", "joiner_batch"])
+        #expect(CatalogCost.tokens(CatalogCost.modelBytes(nano)) < 1000)
+        #expect(CatalogCost.modelBytes(nano) * 5 < CatalogCost.modelBytes(core))
+        let nanoInit = await MCPServer(backend: FakeBackend(), profile: .nano).handle(rpc(1, "initialize")).flatMap(JSONValue.parse)
+        #expect(nanoInit?["result"]?["capabilities"]?["tools"]?["listChanged"] == .bool(false))
         for n in ToolGuide.coreToolNames { #expect(ToolCatalog.tool(named: n) != nil, "\(n)") }
     }
 
@@ -115,6 +122,138 @@ private func listed(_ s: MCPServer) async -> [String] {
         // Full profile has no joiner_call.
         let full = await call(MCPServer(backend: b, profile: .full), "joiner_call", ["tool": .string("sim_list")])
         #expect(full.error != nil)
+        // Nano profile supports joiner_call with frozen tool list.
+        let nano = MCPServer(backend: b, profile: .nano)
+        let nanoOk = await call(nano, "joiner_call", ["tool": .string("sim_fold"), "arguments": .object(["pose": .string("open")])])
+        #expect(!nanoOk.isError && nanoOk.text == "ok:sim_fold")
+    }
+
+    @Test func joinerBatchChainsStepsSavesContextAndStopsOnError() async {
+        let b = FakeBackend()
+        let s = MCPServer(backend: b, profile: .nano)
+        let r = await s.handle(rpc(1, "tools/call", .object([
+            "name": .string("joiner_batch"),
+            "arguments": .object([
+                "steps": .array([
+                    .object(["tool": .string("sim_list"), "as": .string("sims")]),
+                    .object(["tool": .string("sim_screenshot"), "arguments": .object(["fullSize": .bool(true)])]),
+                ]),
+            ]),
+        ]))).flatMap(JSONValue.parse)
+        #expect(r?["result"]?["isError"] == .bool(false))
+        let content = r?["result"]?["content"]?.arrayValue ?? []
+        #expect(content.count == 2)
+        #expect(content[0]["text"]?.stringValue?.contains("[1/2] sim_list: ok") == true)
+        #expect(content[0]["text"]?.stringValue?.contains("[2/2] sim_screenshot (ok):") == true)
+        #expect(content[1]["type"]?.stringValue == "image")
+
+        // $prev and $step.<alias> substitution across steps.
+        let b2 = FakeBackend()
+        let s2 = MCPServer(backend: b2, profile: .core)
+        let sub = await call(s2, "joiner_batch", [
+            "steps": .array([
+                .object(["tool": .string("system_status"), "as": .string("st")]),
+                .object(["tool": .string("notify_user"), "arguments": .object(["title": .string("Got: $prev"), "body": .string("Step: $step.st")])]),
+            ]),
+            "output": .string("last"),
+        ])
+        #expect(!sub.isError && sub.text == "ok:notify_user")
+        let lastCallArgs = b2.calls.withLock { $0.last?.1 } ?? ""
+        #expect(lastCallArgs.contains("Got: ok:system_status") && lastCallArgs.contains("Step: ok:system_status"))
+
+        // stopOnError halts pipeline on failure (sim_boot fails in FakeBackend).
+        let b3 = FakeBackend()
+        let s3 = MCPServer(backend: b3, profile: .full)
+        let fail = await call(s3, "joiner_batch", [
+            "steps": .array([
+                .object(["tool": .string("sim_boot"), "arguments": .object(["udid": .string("U1")])]),
+                .object(["tool": .string("sim_list")]),
+            ]),
+        ])
+        #expect(fail.isError && b3.calls.withLock(\.count) == 1)
+
+        // Nested joiner_batch / joiner_call rejected.
+        let nested = await call(s, "joiner_batch", ["steps": .array([.object(["tool": .string("joiner_batch")])])])
+        #expect(nested.isError && nested.text.contains("nested"))
+    }
+
+    @Test func joinerBatchStructuredJSONPathAndParallelFanOut() async {
+        // Structured JSON path extraction: sim_list -> sim_install using $step.sims.json.simulators[0].udid.
+        let b = FakeBackend()
+        let s = MCPServer(backend: b, profile: .nano)
+        let r = await call(s, "joiner_batch", [
+            "steps": .array([
+                .object(["tool": .string("sim_list"), "as": .string("sims")]),
+                .object(["tool": .string("sim_install"), "arguments": .object([
+                    "udid": .string("$step.sims.json.simulators[0].udid"),
+                    "appPath": .string("/tmp/App.app"),
+                ])]),
+            ]),
+            "output": .string("last"),
+        ])
+        #expect(!r.isError && r.text == "ok:sim_install")
+        let installArgs = b.calls.withLock { $0.last?.1 } ?? ""
+        #expect(installArgs.contains(#""udid":"U1""#))
+
+        // Parallel fan-out: 5 x 40 ms probes run concurrently and preserve original step order.
+        final class SlowBackend: ToolBackend {
+            func call(name: String, argumentsJSON: String) async -> ToolCallResult {
+                try? await Task.sleep(for: .milliseconds(40))
+                return .text("slow:\(name)")
+            }
+        }
+        let sp = MCPServer(backend: SlowBackend(), profile: .nano)
+        let clock = ContinuousClock()
+        let t0 = clock.now
+        let pr = await call(sp, "joiner_batch", [
+            "parallel": .bool(true),
+            "steps": .array([
+                .object(["tool": .string("system_status")]),
+                .object(["tool": .string("sim_list")]),
+                .object(["tool": .string("emu_list")]),
+                .object(["tool": .string("peers_list")]),
+                .object(["tool": .string("changes_list")]),
+            ]),
+        ])
+        let elapsed = clock.now - t0
+        let ms = Double(elapsed.components.seconds) * 1000.0 + Double(elapsed.components.attoseconds) / 1e15
+        print(String(format: "[PERF] joiner_batch parallel 5x40ms fan-out: %.1f ms (vs ~200 ms serial)", ms))
+        #expect(!pr.isError)
+        #expect(pr.text.contains("[1/5] system_status (ok):"))
+        #expect(pr.text.contains("[5/5] changes_list (ok):"))
+        #expect(ms < 150.0)
+    }
+
+    @Test func smartOutputElisionStripsANSIFoldsRepeatsAndPreservesTailError() {
+        let noisy = "\u{1B}[33mwarning: unused variable x\u{1B}[0m\n"
+        let repeated = String(repeating: noisy, count: 150) + "fatal error: build failed at line 42\n"
+        let elided = MCPServer.elideNoise(repeated)
+        #expect(!elided.contains("\u{1B}"))
+        #expect(elided.contains("[... repeated 149 more times]"))
+        #expect(elided.contains("fatal error: build failed at line 42"))
+        #expect(elided.utf8.count * 20 < repeated.utf8.count)
+        print(String(format: "[PERF] ToolOutputElision: %d B -> %d B (%.1f%% smaller)",
+                     repeated.utf8.count, elided.utf8.count, (1.0 - Double(elided.utf8.count) / Double(repeated.utf8.count)) * 100.0))
+
+        // Over-budget head+tail elision keeps header AND tail error on unique non-repeating output!
+        let header = "COMMAND HEADER: xcodebuild test\n"
+        let middle = (0..<200).map { "Compiling UniqueSourceFile_\($0)_with_distinct_path.swift\n" }.joined()
+        let tailErr = "\nTEST FAILED: Expected 120Hz frame under 8.3ms\n"
+        let huge = header + middle + tailErr
+        let capped = MCPServer.capped(.text(huge), limit: 600)
+        guard case .text(let out)? = capped.content.first else { Issue.record("missing text"); return }
+        #expect(out.contains("COMMAND HEADER"))
+        #expect(out.contains("TEST FAILED: Expected 120Hz frame under 8.3ms"))
+        #expect(out.contains("omitted"))
+    }
+
+    @Test func serverDiscoverStatelessEndpoint() async {
+        let s = MCPServer(backend: FakeBackend(), profile: .nano)
+        let r = await s.handle(rpc(1, "server/discover")).flatMap(JSONValue.parse)
+        #expect(r?["result"]?["protocolVersion"]?.stringValue == "2026-07-28")
+        #expect(r?["result"]?["profile"]?.stringValue == "nano")
+        #expect(r?["result"]?["listedToolCount"]?.intValue == 3)
+        #expect((r?["result"]?["totalToolCount"]?.intValue ?? 0) > 50)
     }
 
     @Test func errorsTeachRecovery() async {
@@ -146,7 +285,7 @@ private func listed(_ s: MCPServer) async -> [String] {
     @Test func instructionsAreShortAndNameTheGuide() async {
         let r = await MCPServer(backend: FakeBackend(), profile: .core).handle(rpc(1, "initialize")).flatMap(JSONValue.parse)
         let text = r?["result"]?["instructions"]?.stringValue ?? ""
-        #expect(text.contains("joiner_help") && text.contains("joiner_call") && text.contains("system_status"))
+        #expect(text.contains("joiner_help") && text.contains("joiner_call") && text.contains("system_status") && text.contains("page_save"))
         #expect(text.count < 1500)   // Claude Code cuts server instructions at 4,096 characters
     }
 
@@ -164,7 +303,7 @@ private func listed(_ s: MCPServer) async -> [String] {
 @Suite struct SkillPackTests {
     @Test func skillsFollowTheStandard() {
         let params = ToolCatalog.all.flatMap { $0.inputSchema["properties"]?.objectValue?.keys.map { $0 } ?? [] }
-        let toolNames = Set(ToolCatalog.all.map(\.name) + ["joiner_help", "joiner_call"] + params)
+        let toolNames = Set(ToolCatalog.all.map(\.name) + ["joiner_help", "joiner_call", "joiner_batch"] + params)
         for s in SkillPack.all {
             #expect(Skill.isValidName(s.name), "\(s.name)")
             #expect(s.description.count <= 1024 && s.description.count > 80, "\(s.name)")

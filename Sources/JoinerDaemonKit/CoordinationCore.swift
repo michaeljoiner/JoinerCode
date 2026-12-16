@@ -541,6 +541,8 @@ struct DigestEvent: Equatable {
         /// Its branch and another worker's (or its base, `isBase`) both changed these paths: merging will
         /// conflict (MergeOverlap.swift).
         case mergeConflict(with: String, isBase: Bool, paths: [String])
+        /// The user approved (or dismissed) one of the Coordinator's proposals. `problems`: what failed.
+        case proposalResolved(approved: Bool, problems: [String])
     }
     var key: String
     var title: String
@@ -594,6 +596,8 @@ struct DigestCoalescer {
         case .stuck(_, let activity): !isSlotWait(activity)
         // A coming merge conflict is worth knowing, not worth a wake of its own: it rides along.
         case .merged, .note, .mergeConflict: false
+        // What the user decided rides along too: the Coordinator learns it before it next speaks.
+        case .proposalResolved: false
         default: true
         }
     }
@@ -649,6 +653,16 @@ struct DigestCoalescer {
             case .mergeConflict(let other, let isBase, let paths):
                 lines.append("- " + MergeOverlapText.digestLine(title: e.title, against: other, isBase: isBase, paths: paths))
             case .note(let text): lines.append("- \(e.title) wrote: " + text.replacingOccurrences(of: "\n", with: " / "))
+            case .proposalResolved(let approved, let problems):
+                if !approved {
+                    lines.append("- The user dismissed your proposal \"\(e.title)\". Don't propose it again unless they ask.")
+                } else if problems.isEmpty {
+                    lines.append("- The user approved your proposal \"\(e.title)\" and it is done: agents it starts are running now "
+                                 + "(peers_list). Don't ask again or propose it again.")
+                } else {
+                    lines.append("- The user approved your proposal \"\(e.title)\", but part of it failed: "
+                                 + problems.joined(separator: " "))
+                }
             case .ended(let how, let tasks):
                 lines.append("- \(e.title) \(how)" + (tasks.isEmpty ? "" : "; task " + tasks.map { "#\($0)" }.joined(separator: ", ")
                              + " back to pending") + ". Respawn or reassign if the work still matters.")

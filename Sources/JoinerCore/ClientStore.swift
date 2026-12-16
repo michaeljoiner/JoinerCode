@@ -47,6 +47,20 @@ public final class SessionLive {
     /// `turnMarkerCap`). The terminal marks them on its scroll bar as they arrive.
     public private(set) var turnMarkers: [TurnMarker] = []
 
+    /// Share of the last turn's input tokens served from the prompt cache, 0...1 (`Session.cacheHitRate`).
+    public private(set) var cacheHitRate: Double? = nil
+    /// The newest page the daemon pushed with `.readerDelta`, nil until one arrives (and after a
+    /// reconnect, since the daemon's counter may restart). Setting it does not touch `turnsRevision`:
+    /// a reader that consumes it applies `page` (`ReadableTurnsPage.expanded(holding:)`) with no pull.
+    public private(set) var readerDelta: ReaderDelta? = nil
+
+    /// One pushed Reader page and its per-session sequence number.
+    public struct ReaderDelta: Sendable, Equatable {
+        public let seq: Int
+        public let page: ReadableTurnsPage
+        public init(seq: Int, page: ReadableTurnsPage) { self.seq = seq; self.page = page }
+    }
+
     static let turnMarkerCap = 200
 
     init(id: SessionID, session: Session?, subagents: [Subagent] = []) {
@@ -57,6 +71,14 @@ public final class SessionLive {
     }
 
     func bumpTurns() { turnsRevision &+= 1 }
+    /// Keeps the newest push: a lower or equal `seq` (late, duplicate) is dropped. Returns whether it was kept.
+    @discardableResult
+    func applyReaderDelta(seq: Int, page: ReadableTurnsPage) -> Bool {
+        if let held = readerDelta, seq <= held.seq { return false }
+        readerDelta = ReaderDelta(seq: seq, page: page)
+        return true
+    }
+    func resetReaderDelta() { if readerDelta != nil { readerDelta = nil } }
     func bumpSubagentTurns(_ subagentID: String) { subagentTurnsRevision[subagentID, default: 0] += 1 }
     func setSubagents(_ list: [Subagent]) { if subagents != list { subagents = list } }
     func addTurnMarker(_ m: TurnMarker) {
@@ -70,13 +92,14 @@ public final class SessionLive {
         activity = s.activity
         lastMessage = s.lastMessage
         residentBytes = s.residentBytes
+        cacheHitRate = s.cacheHitRate
         updatedAt = s.updatedAt
     }
 
     /// The session with only the fields that live here cleared: what list views depend on.
     static func shape(_ s: Session) -> Session {
         var c = s
-        c.metrics = nil; c.activity = nil; c.lastMessage = nil; c.residentBytes = nil
+        c.metrics = nil; c.activity = nil; c.lastMessage = nil; c.residentBytes = nil; c.cacheHitRate = nil
         c.updatedAt = .distantPast
         return c
     }
@@ -122,6 +145,11 @@ public final class ClientStore {
     /// What macOS lets the daemon do without asking (see `DaemonAccess`). Mac app only.
     public private(set) var daemonAccess: DaemonAccess?
     public private(set) var connected = false
+    /// `DaemonFeature` strings from the daemon's last welcome. Empty from an older daemon and while
+    /// disconnected. Gate commands and events on these (`daemonFeatures.contains(DaemonFeature.chatDriversV2)`).
+    /// Tournament runs pushed with `.tournamentUpdated`, newest first (the last 20), by `runID`.
+    public private(set) var tournaments: [TournamentRunSummary] = []
+    public private(set) var daemonFeatures: Set<String> = []
     /// Bumps each time a session's readable turns change; views refetch when their session's value moves.
     public private(set) var turnsRevision: [SessionID: Int] = [:]
     /// Each session's subagents, newest last. Reading this subscribes to every session's subagents;
@@ -174,13 +202,14 @@ public final class ClientStore {
                 self?.apply(event)
             }
             self?.connected = false
+            self?.daemonFeatures = []
             self?.failPending()
         }
         stateTask?.cancel()
         stateTask = Task { [weak self, transport] in
             for await up in transport.connectionStates() {
                 self?.connected = up
-                if !up { self?.failPending() }
+                if !up { self?.daemonFeatures = []; self?.failPending() }
             }
         }
         if !transport.sendsHelloOnConnect {
@@ -195,12 +224,15 @@ public final class ClientStore {
     public struct RequestError: Error, LocalizedError, Sendable {
         public var message: String
         public var errorDescription: String? { message }
+        public init(message: String) { self.message = message }
     }
 
     /// Sends a command and waits for its reply. Returns the reply's payload JSON (nil when the command
     /// has none) or throws the daemon's error. Fails after `timeout` so the UI never hangs.
-    public func request(_ command: Command, timeout: Duration = .seconds(30)) async throws -> String? {
-        let envelope = CommandEnvelope(command: command)
+    /// Pass an explicit `requestID` only when retrying the same logical send after a lost reply;
+    /// deliberate resends must leave `requestID` nil so a fresh id is generated.
+    public func request(_ command: Command, requestID: String? = nil, timeout: Duration = .seconds(30)) async throws -> String? {
+        let envelope = requestID.map { CommandEnvelope(requestID: $0, command: command) } ?? CommandEnvelope(command: command)
         let id = envelope.requestID
         let timer = Task { [weak self] in
             try? await Task.sleep(for: timeout)
@@ -233,9 +265,20 @@ public final class ClientStore {
         return try JoinerWire.decoder.decode(T.self, from: Data(json.utf8))
     }
 
+    /// The daemon's features as a relay reports them (a phone's gateway sends them in its own welcome,
+    /// since the daemon's welcome doesn't reach phones). Unlike applying `.welcome`, this leaves the
+    /// connection state and reader push counters alone.
+    public func setDaemonFeatures(_ list: [String]) {
+        let next = Set(list)
+        if next != daemonFeatures { daemonFeatures = next }
+    }
+
     public func apply(_ event: ServerEvent) {
         switch event {
-        case .welcome:
+        case .welcome(_, _, let features):
+            daemonFeatures = Set(features ?? [])
+            // A new connection may be a restarted daemon, whose push counters start over.
+            for l in liveByID.values { l.resetReaderDelta() }
             connected = true
         case .snapshot(let s):
             projects = s.projects; accounts = s.accounts; replaceSessions(s.sessions)
@@ -287,6 +330,16 @@ public final class ClientStore {
         case .turnsChanged(let sid):
             turnsRevision[sid, default: 0] += 1
             liveByID[sid]?.bumpTurns()
+        case .readerDelta(let sid, let seq, let page):
+            // Kept on the session's live object, with no revision bump: applying it needs no pull.
+            if sessionStorage.contains(where: { $0.id == sid }) { live(sid).applyReaderDelta(seq: seq, page: page) }
+        case .tournamentUpdated(let run):
+            if let id = run.runID, let i = tournaments.firstIndex(where: { $0.runID == id }) {
+                tournaments[i] = run
+            } else {
+                tournaments.insert(run, at: 0)
+                if tournaments.count > 20 { tournaments.removeLast(tournaments.count - 20) }
+            }
         case .subagents(let sid, let list):
             subagents[sid] = list.isEmpty ? nil : list
             subagentsRaw[sid] = list.isEmpty ? nil : list
@@ -361,6 +414,12 @@ public final class ClientStore {
         attention.first { $0.sessionID == sessionID }
     }
 
+    /// The open failure card of an ended chat session (`Attention.failure`), if any. The sidebar marks
+    /// such a session as failed and keeps it with the live agents.
+    public func failureCard(for sessionID: SessionID) -> Attention? {
+        attention.first { $0.sessionID == sessionID && $0.failure != nil }
+    }
+
     public func session(_ id: SessionID) -> Session? { sessions.first { $0.id == id } }
 
     /// The session's fast-changing fields, observed on their own. Stable for the session's life.
@@ -377,7 +436,7 @@ public final class ClientStore {
         let l = live(s.id)
         var c = s
         c.metrics = l.metrics; c.activity = l.activity; c.lastMessage = l.lastMessage
-        c.residentBytes = l.residentBytes; c.updatedAt = l.updatedAt
+        c.residentBytes = l.residentBytes; c.cacheHitRate = l.cacheHitRate; c.updatedAt = l.updatedAt
         return c
     }
 

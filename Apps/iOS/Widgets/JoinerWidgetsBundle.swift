@@ -7,5 +7,6 @@ struct JoinerWidgetsBundle: WidgetBundle {
         NeedsYouWidget()
         RunningWidget()
         MacStatusWidget()
+        RunningLiveActivity()
     }
 }

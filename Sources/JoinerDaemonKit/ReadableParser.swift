@@ -396,7 +396,9 @@ struct ClaudeTurnParser: ReadableTranscriptParser {
                     addAgentText(thought, id: textID(i), at: at)
                     continue
                 }
-                let id = (uuid.isEmpty ? "thinking-\(log.turns.count)" : uuid) + "#\(i)"
+                // Keyed by message and block like text, so the thought the chat stream showed live
+                // is the same turn here: it settles in place instead of staying as a second row.
+                let id = messageID != nil ? textID(i) : (uuid.isEmpty ? "thinking-\(log.turns.count)" : uuid) + "#\(i)"
                 if let t = ReadableThinking.turn(id: id, text: (b["thinking"] as? String) ?? "", at: at,
                                                  seconds: thinkingMs.map { $0 / 1000 }) { log.append(t) }
             case "tool_use":

@@ -257,7 +257,8 @@ public final class HarnessRegistry: Sendable {
                            joinerCLIPath: String, mcpServerCommand: [String]? = nil, port: Int? = nil,
                            resumeConversationID: String? = nil, fork: Bool = false,
                            sessionInstructions: String? = nil, skills: [SkillFile] = [],
-                           compactWindow: Int? = nil) throws -> LaunchSpec {
+                           compactWindow: Int? = nil,
+                           httpHook: (baseURL: String, token: String)? = nil) throws -> LaunchSpec {
         guard let m = manifest(session.harnessID) else { throw HarnessError.unknownHarness(session.harnessID) }
         guard let exe = resolveExecutable(m.id) else { throw HarnessError.notInstalled(m.id) }
 
@@ -318,7 +319,8 @@ public final class HarnessRegistry: Sendable {
             let url = sessionDir.appending(path: "claude-settings.json")
             try Self.write(Self.claudeSettings(joinerCLIPath: joinerCLIPath, sessionID: session.id, sessionDir: sessionDir.path,
                                                attachmentsDir: paths.attachmentsDir.path, theme: look?.themeSetting,
-                                               deniedTools: computerUse ? [] : [Self.computerUseToolRule]), to: url)
+                                               deniedTools: computerUse ? [] : [Self.computerUseToolRule], httpHook: httpHook), to: url)
+            if httpHook != nil { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path) }
             vars["settingsPath"] = url.path; generated.append(url.path)
         }
         // Literal arguments added around the template-expanded ones (their text may contain braces).
@@ -507,7 +509,8 @@ public final class HarnessRegistry: Sendable {
     /// and to the status line (which only tells the daemon what changed).
     public static func claudeSettings(joinerCLIPath: String, sessionID: String, includeStatusLine: Bool = true,
                                       sessionDir: String? = nil, attachmentsDir: String? = nil, theme: String? = nil,
-                                      deniedTools: [String] = []) -> [String: Any] {
+                                      deniedTools: [String] = [],
+                                      httpHook: (baseURL: String, token: String)? = nil) -> [String: Any] {
         let dirArgument = sessionDir.map { " --dir " + shellQuote($0) } ?? ""
         func cmd(_ event: String, failClosed: Bool) -> String {
             let fast = contextClaudeEvents.contains(event) ? dirArgument : ""
@@ -524,7 +527,17 @@ public final class HarnessRegistry: Sendable {
         for e in asyncClaudeEvents where e != "PostToolUse" {
             hooks[e] = [["hooks": [handler(e, async: !contextClaudeEvents.contains(e), timeout: 5)]]]
         }
-        hooks["PostToolUse"] = [["matcher": "*", "hooks": [handler("PostToolUse", async: false, timeout: 5)]]]
+        if let httpHook {
+            // After every tool call: posted to the daemon over loopback instead of running `joiner hook`
+            // (no fork and exec per call). The reply carries queued messages as `additionalContext`. Claude
+            // treats a failed post as a non-blocking error, so a gone daemon costs nothing.
+            hooks["PostToolUse"] = [["matcher": "*", "hooks": [[
+                "type": "http", "url": "\(httpHook.baseURL)/hook/\(sessionID)/PostToolUse",
+                "headers": ["X-Joiner-Token": httpHook.token], "timeout": 5,
+            ] as [String: Any]]]]
+        } else {
+            hooks["PostToolUse"] = [["matcher": "*", "hooks": [handler("PostToolUse", async: false, timeout: 5)]]]
+        }
         // Bash and Xcode's build, test and run tools are gated: synchronous, with room for the daemon to
         // hold the call while the build slot or resources free up. Every other tool is reported async.
         let m = preToolUseMatchers(gated: gatedToolNames)

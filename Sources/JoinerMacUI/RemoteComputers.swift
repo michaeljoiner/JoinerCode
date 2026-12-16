@@ -212,7 +212,7 @@ final class RemoteLink {
     /// ssh's complaint, in a line a person can act on.
     nonisolated static func explain(_ stderr: String, exitCode: Int32, name: String) -> String {
         let s = stderr.lowercased()
-        if s.contains("permission denied") { return "\(name) didn't accept this Mac's key. Add it there (Add Computer shows how)." }
+        if s.contains("permission denied") { return "\(name) didn't accept this Mac's key. Add it there (Add computer shows how)." }
         if s.contains("could not resolve") { return "Can't find \(name) on the network." }
         if s.contains("connection refused") { return "\(name) refused SSH. Turn on Remote Login there (System Settings > General > Sharing)." }
         // macOS answers "No route to host" at once when it blocks the app (and the ssh it starts) from

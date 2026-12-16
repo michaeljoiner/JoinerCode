@@ -96,7 +96,7 @@ public extension GlanceSnapshot {
             .sorted { $0.createdAt < $1.createdAt }
             .compactMap { a -> GlanceAgent? in
                 guard let s = byID[a.sessionID] else { return nil }
-                return GlanceAgent(id: s.id, attentionID: a.id, project: names[s.projectID] ?? "", title: s.title,
+                return GlanceAgent(id: s.id, attentionID: a.id, project: names[s.projectID] ?? "", title: s.displayTitle,
                                    harnessID: s.harnessID, state: s.state, line: Self.line(a.title), since: a.createdAt)
             }
         let waitingIDs = Set(waiting.map(\.id))
@@ -104,7 +104,7 @@ public extension GlanceSnapshot {
             .filter { ($0.state == .working || $0.state == .starting || $0.state == .waitingForResources) && !waitingIDs.contains($0.id) }
             .sorted { $0.updatedAt > $1.updatedAt }
             .map { s in
-                GlanceAgent(id: s.id, project: names[s.projectID] ?? "", title: s.title, harnessID: s.harnessID,
+                GlanceAgent(id: s.id, project: names[s.projectID] ?? "", title: s.displayTitle, harnessID: s.harnessID,
                             state: s.state, line: Self.line(activity(s)), since: s.startedAt)
             }
         return GlanceSnapshot(savedAt: now, paired: true, macName: macName, live: live,

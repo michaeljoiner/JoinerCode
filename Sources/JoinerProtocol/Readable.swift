@@ -280,6 +280,21 @@ public enum ReadableCursor {
         deltaPrefix + (since ?? "") + ":" + (after ?? "")
     }
 
+    static let limitMark = "~"
+
+    /// How many turns a phone asks for on a first page (`delta(since:after:limit:)`). The last 50 turns
+    /// are tens of kilobytes; the daemon's usual 200 were 80 to 230 KB for long Claude transcripts.
+    public static let phoneFirstPage = 50
+
+    /// `delta(since:after:)` that also caps a first page (no `since`, no `after`) at `limit` turns; the
+    /// rest come with `before(id)` as usual (`hasEarlier`). The cap rides where `since` goes, as `~50`:
+    /// a daemon that predates it reads that as a revision it doesn't know and sends its whole first
+    /// page, as before. With a `since` or an `after` the cap is left out (it only shapes a first page).
+    public static func delta(since: String?, after: String?, limit: Int?) -> String {
+        guard since == nil, after == nil, let limit, limit > 0 else { return delta(since: since, after: after) }
+        return delta(since: limitMark + String(limit), after: nil)
+    }
+
     /// Asks `Command.readableTurns` for one turn with its whole output (`ReadableToolCall.outputCut`).
     /// The page holds just that turn, or none when the daemon no longer has it.
     public static func output(_ turnID: String) -> String { outputPrefix + turnID }
@@ -295,6 +310,9 @@ public struct ReadableRequest: Sendable, Hashable {
     public var since: String?
     /// A request for one turn's whole output.
     public var outputOf: String?
+    /// The most turns a first page should hold (`ReadableCursor.delta(since:after:limit:)`); nil for the
+    /// daemon's own size.
+    public var limit: Int?
 
     public init(_ raw: String?) {
         guard let raw else { return }
@@ -310,6 +328,10 @@ public struct ReadableRequest: Sendable, Hashable {
         let s = rest[..<colon], a = rest[rest.index(after: colon)...]
         since = s.isEmpty ? nil : String(s)
         after = a.isEmpty ? nil : String(a)
+        if let mark = since, mark.hasPrefix(ReadableCursor.limitMark) {
+            since = nil
+            limit = Int(mark.dropFirst(ReadableCursor.limitMark.count)).flatMap { $0 > 0 ? $0 : nil }
+        }
     }
 }
 

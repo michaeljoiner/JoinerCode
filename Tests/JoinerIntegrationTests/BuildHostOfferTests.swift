@@ -34,7 +34,7 @@ import JoinerAppDev
         let s = try Self.service()
         let session = "offer-\(UUID().uuidString)"
         #expect(await BuildHosts.offer(command: "xcodebuild -scheme App archive", kind: .archive, session: session, why: "", service: s) == nil)
-        #expect(await BuildHosts.offer(command: "./gradlew assembleDebug", kind: .gradle, session: session, why: "", service: s) == nil)
+        #expect(await BuildHosts.offer(command: "./gradlew installDebug", kind: .gradle, session: session, why: "", service: s) == nil)
         #expect(await BuildHosts.offer(command: "xcodebuild -allowProvisioningUpdates build", kind: .xcodebuild, session: session, why: "", service: s) == nil)
         let off = try Self.service(enabled: false)
         #expect(!BuildHosts.mayOffer(.swiftBuild, service: off))

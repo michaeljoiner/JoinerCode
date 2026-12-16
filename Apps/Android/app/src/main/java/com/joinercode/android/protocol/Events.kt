@@ -21,6 +21,8 @@ sealed interface ServerEvent {
     data class ProjectRemoved(val id: String) : ServerEvent
     data class AccountUpserted(val account: Account) : ServerEvent
     data class AccountRemoved(val id: String) : ServerEvent
+    data class TaskUpserted(val task: BoardTask) : ServerEvent
+    data class TaskRemoved(val id: String) : ServerEvent
     data class SessionUpserted(val session: Session) : ServerEvent
     data class SessionRemoved(val id: String) : ServerEvent
     data class AttentionRaised(val attention: Attention) : ServerEvent
@@ -44,6 +46,12 @@ sealed interface ServerEvent {
     data class RemoteJobOutput(val jobID: String, val data: String) : ServerEvent {
         val bytes: ByteArray get() = runCatching { Base64.getDecoder().decode(data) }.getOrDefault(ByteArray(0))
     }
+    /** Reader v2 push: a coalesced Reader page, which may be a delta page ([ReadableTurnsPage.expanded]). */
+    data class ReaderDelta(val sessionID: String, val seq: Int, val page: ReadableTurnsPage) : ServerEvent
+    /** The daemon's handshake. A phone's gateway doesn't forward it, so [features] only arrives on a direct link. */
+    data class Welcome(val daemonVersion: String, val wireVersion: Int, val features: List<String>?) : ServerEvent
+    /** A tournament run started or changed. */
+    data class TournamentUpdated(val run: TournamentRunSummary) : ServerEvent
     data class Unknown(val name: String) : ServerEvent
 
     companion object {
@@ -58,6 +66,8 @@ sealed interface ServerEvent {
                     "projectRemoved" -> ProjectRemoved(b.str("id")!!)
                     "accountUpserted" -> AccountUpserted(json.decodeFromJsonElement(b.getValue("_0")))
                     "accountRemoved" -> AccountRemoved(b.str("id")!!)
+                    "taskUpserted" -> TaskUpserted(json.decodeFromJsonElement(b.getValue("_0")))
+                    "taskRemoved" -> TaskRemoved(b.str("id")!!)
                     "sessionUpserted" -> SessionUpserted(json.decodeFromJsonElement(b.getValue("_0")))
                     "sessionRemoved" -> SessionRemoved(b.str("id")!!)
                     "attentionRaised" -> AttentionRaised(json.decodeFromJsonElement(b.getValue("_0")))
@@ -70,6 +80,15 @@ sealed interface ServerEvent {
                     )
                     "proposalUpserted" -> ProposalUpserted(json.decodeFromJsonElement(b.getValue("_0")))
                     "proposalRemoved" -> ProposalRemoved(b.str("id")!!)
+                    "readerDelta" -> ReaderDelta(
+                        b.str("sessionID")!!, (b["seq"] as JsonPrimitive).content.toInt(),
+                        json.decodeFromJsonElement(b.getValue("page")),
+                    )
+                    "welcome" -> Welcome(
+                        b.str("daemonVersion") ?: "", (b["wireVersion"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 1,
+                        (b["features"] as? JsonArray)?.mapNotNull { runCatching { it.jsonPrimitive.content }.getOrNull() },
+                    )
+                    "tournamentUpdated" -> TournamentUpdated(json.decodeFromJsonElement(b.getValue("_0")))
                     "turnsChanged" -> TurnsChanged(b.str("sessionID")!!)
                     "subagents" -> Subagents(b.str("sessionID")!!, json.decodeFromJsonElement(b["_1"] ?: JsonArray(emptyList())))
                     "subagentTurnsChanged" -> SubagentTurnsChanged(b.str("sessionID")!!, b.str("subagentID")!!)
@@ -136,6 +155,11 @@ sealed interface Command {
     data class ListAgentFiles(val sessionID: String) : Command {
         override fun toJson() = case("listAgentFiles") { put("sessionID", sessionID) }
     }
+    /** Pages agents saved for the owner, newest first; the reply is a list of [SavedPage]. Needs [DaemonFeature.PAGES]. */
+    data object ListPages : Command { override fun toJson() = case("listPages") {} }
+    /** The saved copy; the reply is a [FilePreview]. */
+    data class ReadPage(val id: String) : Command { override fun toJson() = case("readPage") { put("id", id) } }
+    data class RemovePage(val id: String) : Command { override fun toJson() = case("removePage") { put("id", id) } }
     /** Sends a file to the Mac's attachments folder; the reply is [AttachmentUpload] (the saved path). Not for watch-only phones. */
     data class UploadAttachment(val name: String, val base64: String) : Command {
         override fun toJson() = case("uploadAttachment") { put("name", name); put("base64", base64) }
@@ -191,6 +215,70 @@ sealed interface Command {
     data class CancelRemoteJob(val jobID: String) : Command {
         override fun toJson() = case("cancelRemoteJob") { put("jobID", jobID) }
     }
+    // Reader v2 (DaemonFeature.chatDriversV2). Send only to a daemon that advertised it: an older one
+    // answers "malformed command" without the request id.
+    data class InterruptSession(val id: String) : Command {
+        override fun toJson() = case("interruptSession") { put("id", id) }
+    }
+    data class MessageWithMode(val sessionID: String, val text: String, val mode: String) : Command {
+        override fun toJson() = case("messageWithMode") { put("mode", mode); put("sessionID", sessionID); put("text", text) }
+    }
+    /** A null [text] cancels the queued message. */
+    data class EditQueuedMessage(val sessionID: String, val messageID: String, val text: String?) : Command {
+        override fun toJson() = case("editQueuedMessage") {
+            put("messageID", messageID); put("sessionID", sessionID); text?.let { put("text", it) }
+        }
+    }
+    data class HandoffSession(val id: String, val toChatMode: Boolean) : Command {
+        override fun toJson() = case("handoffSession") { put("id", id); put("toChatMode", toChatMode) }
+    }
+    data class ListCheckpoints(val sessionID: String) : Command {
+        override fun toJson() = case("listCheckpoints") { put("sessionID", sessionID) }
+    }
+    /** A null [toRef] compares with the files as they are now. */
+    data class CheckpointDiff(val sessionID: String, val fromRef: String, val toRef: String?) : Command {
+        override fun toJson() = case("checkpointDiff") {
+            put("fromRef", fromRef); put("sessionID", sessionID); toRef?.let { put("toRef", it) }
+        }
+    }
+    data class RestoreCheckpoint(val sessionID: String, val refName: String) : Command {
+        override fun toJson() = case("restoreCheckpoint") { put("refName", refName); put("sessionID", sessionID) }
+    }
+    data class StartTournament(val request: TournamentRequest) : Command {
+        override fun toJson() = case("startTournament") { put("_0", JoinerWire.json.encodeToJsonElement(request)) }
+    }
+    /** Reply payload: [TelemetryReport]. A null [sessionID] covers all sessions. Needs `telemetryReport`. */
+    data class TelemetryReportCmd(val sessionID: String?) : Command {
+        override fun toJson() = case("telemetryReport") { sessionID?.let { put("sessionID", it) } }
+    }
+    /** Reply payload: a list of [TournamentRunSummary], newest first. Needs `tournamentsV2`. */
+    data object ListTournaments : Command {
+        override fun toJson() = case("listTournaments") {}
+    }
+    /** Reply payload: [TournamentMergeResult]. Refused for watch-only phones. */
+    data class MergeTournamentWinner(val runID: String, val candidateID: String) : Command {
+        override fun toJson() = case("mergeTournamentWinner") { put("candidateID", candidateID); put("runID", runID) }
+    }
+    /** No reply payload. Needs `permissionModes`; refused for watch-only phones. */
+    data class SetPermissionMode(val sessionID: String, val mode: String) : Command {
+        override fun toJson() = case("setPermissionMode") { put("mode", mode); put("sessionID", sessionID) }
+    }
+    /** Reply payload: [ForkResult]. Needs `checkpointFork`; refused for watch-only phones. */
+    data class ForkFromCheckpoint(val sessionID: String, val refName: String) : Command {
+        override fun toJson() = case("forkFromCheckpoint") { put("refName", refName); put("sessionID", sessionID) }
+    }
+    /** Reply payload: [BackgroundTaskOutput]. A null [maxBytes] means the daemon's cap. Needs `backgroundTasks`. */
+    data class BackgroundTaskOutputCmd(val sessionID: String, val taskID: String, val maxBytes: Int? = null) : Command {
+        override fun toJson() = case("backgroundTaskOutput") {
+            maxBytes?.let { put("maxBytes", it) }; put("sessionID", sessionID); put("taskID", taskID)
+        }
+    }
+    /** Sets the model and effort a session runs with (null: harness default). A chat session switches live when `liveModel` allows. */
+    data class SetSessionModel(val id: String, val model: String?, val effort: String?) : Command {
+        override fun toJson() = case("setSessionModel") {
+            effort?.let { put("effort", it) }; put("id", id); model?.let { put("model", it) }
+        }
+    }
     data class NewSession(val request: NewSessionRequest) : Command {
         override fun toJson() = case("newSession") { put("_0", JoinerWire.json.encodeToJsonElement(request)) }
     }
@@ -213,7 +301,8 @@ data class RemoteResume(val runID: String, val seq: Long)
 /** RemoteMessage.swift: the JSON frames inside the encrypted channel. */
 sealed interface RemoteMessage {
     data class Hello(val appVersion: String, val resume: RemoteResume?, val wireVersion: Int = JoinerWire.VERSION) : RemoteMessage
-    data class Welcome(val runID: String, val resumed: Boolean, val readOnly: Boolean, val wireVersion: Int) : RemoteMessage
+    /** [features]: the daemon's `DaemonFeature` strings as the gateway saw them; null when it hasn't (yet). */
+    data class Welcome(val runID: String, val resumed: Boolean, val readOnly: Boolean, val wireVersion: Int, val features: List<String>? = null) : RemoteMessage
     /** `seq` 0: an unsequenced reply, not replayed after a reconnect. `event` null: a case this build can't read. */
     data class Event(val seq: Long, val event: ServerEvent) : RemoteMessage
     data class CommandMsg(val envelope: CommandEnvelope) : RemoteMessage
@@ -257,6 +346,7 @@ sealed interface RemoteMessage {
                 put("welcome", buildJsonObject {
                     put("_0", buildJsonObject {
                         put("wireVersion", m.wireVersion); put("runID", m.runID); put("resumed", m.resumed); put("readOnly", m.readOnly)
+                        m.features?.let { f -> put("features", kotlinx.serialization.json.JsonArray(f.map(::JsonPrimitive))) }
                     })
                 })
             }
@@ -281,6 +371,7 @@ sealed interface RemoteMessage {
                             (w["resumed"] as? JsonPrimitive)?.booleanOrNull ?: false,
                             (w["readOnly"] as? JsonPrimitive)?.booleanOrNull ?: false,
                             (w["wireVersion"] as? JsonPrimitive)?.longOrNull?.toInt() ?: 0,
+                            (w["features"] as? JsonArray)?.mapNotNull { runCatching { it.jsonPrimitive.content }.getOrNull() },
                         )
                     }
                     "event" -> Event(b.getValue("seq").jsonPrimitive.longOrNull ?: 0, ServerEvent.decode(b.getValue("event")))

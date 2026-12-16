@@ -6,7 +6,7 @@ import Testing
 // MARK: Presets and encoding
 
 @Test func styleChoiceRoundTrips() throws {
-    let c = TerminalStyleChoice(preset: .classic, fontFamily: "Menlo", fontSize: 15)
+    let c = TerminalStyleChoice(preset: .oled, fontFamily: "Menlo", fontSize: 15)
     let data = try #require(c.encoded)
     #expect(TerminalStyleChoice.decode(data) == c)
 }
@@ -41,7 +41,8 @@ import Testing
     let oled = TerminalStyle.preset(.oled)
     let glass = TerminalStyle.preset(.glass)
     #expect(oled.dark.background == .black)
-    #expect(oled.backgroundOpacity == 1)
+    // Clear: the column paints the black under it, following the Glass slider.
+    #expect(oled.backgroundOpacity == 0)
     #expect(oled.paddingX > classic.paddingX && oled.lineHeight > classic.lineHeight)
     #expect(oled.fontSize > classic.fontSize)
     // Softer than pure white on true black.
@@ -58,7 +59,7 @@ import Testing
     #expect(text.contains("adjust-cell-height = 22%"))
     #expect(text.contains("window-padding-x = 22"))
     #expect(text.contains("cursor-style = bar"))
-    #expect(text.contains("background-opacity = 1"))
+    #expect(text.contains("background-opacity = 0\n") || text.hasSuffix("background-opacity = 0"))
     // Glass follows the slider; no family leaves the user's or Ghostty's font alone.
     let glass = TerminalStyle.preset(.glass).configuration(fontSize: 13, glassOpacity: 0.3, defaultFamily: nil).rendered
     #expect(glass.contains("background-opacity = 0.3"))

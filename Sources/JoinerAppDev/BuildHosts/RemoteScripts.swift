@@ -178,7 +178,9 @@ public enum RemoteScripts {
     print -r -- "@@tools"
     /bin/zsh -lc 'tv() { command -v $1 >/dev/null 2>&1 || return 0; local v; v=$("$@" 2>&1 </dev/null | head -n 1); print -r -- "${1:t}=${v:-found}"; }
       tv swift --version; tv cargo --version; tv node --version; tv go version; tv docker --version; tv dotnet --version
-      command -v gradle >/dev/null 2>&1 && print gradle=found' 2>/dev/null </dev/null
+      command -v gradle >/dev/null 2>&1 && print gradle=found
+      /usr/libexec/java_home >/dev/null 2>&1 && print java=found
+      for d in "$ANDROID_HOME" "$ANDROID_SDK_ROOT"; do [[ -n $d && -d $d/platforms ]] && { print android=found; break; }; done' 2>/dev/null </dev/null
     if [[ ${2:-0} == 1 ]]; then print -r -- "@@mirror"; /usr/bin/du -sk "$root" 2>/dev/null | /usr/bin/cut -f1; fi
     print -r -- "@@end"
     """#

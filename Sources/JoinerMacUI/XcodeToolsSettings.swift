@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 import JoinerProtocol
 
-/// Settings › Harnesses › Xcode tools: whether Apple's headless Xcode MCP server is on. When it is,
+/// Settings > Agents > Xcode tools: whether Apple's headless Xcode MCP server is on. When it is,
 /// Claude agents in Apple projects get Xcode's own tools (build, test, previews, Simulator) next to
 /// JoinerCode's, and their builds take the shared build slot. Turning it on needs an administrator, so
 /// this card shows the commands to run in Terminal instead of running them.
@@ -32,7 +32,7 @@ struct XcodeToolsCard: View {
                     Text(commands).font(JC.mono(JC.Size.small)).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(10)
-                        .background(Color.black.opacity(0.35), in: RoundedRectangle(cornerRadius: JC.Radius.row, style: .continuous))
+                        .background(QI.inset, in: RoundedRectangle(cornerRadius: JC.Radius.row, style: .continuous))
                     Button(copied ? "Copied" : "Copy commands") {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(commands, forType: .string)

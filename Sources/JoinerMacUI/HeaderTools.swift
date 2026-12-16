@@ -1,13 +1,10 @@
 import SwiftUI
 import JoinerProtocol
 
-/// The project header's tools, in one list that the header, its More menu, the View menu and the
-/// sidebar's project menu all read, so every tool has a menu item and a shortcut wherever it sits.
-///
-/// Board, Devices, Browser and Images are side panels used all day: one click away in the header. The pages
-/// (Instructions, Past Conversations, Store Listing) and Side by Side are occasional: they sit in the
-/// header's More menu. A narrow or zoomed header puts the panels in More too, so the agent's name keeps
-/// its room.
+/// A project's panels and pages, in one list that the agent "..." menu (View > Panels), the View
+/// menu, the command palette and the sidebar's project menu all read, so every tool has a menu item and
+/// a shortcut wherever it sits. None of them sits in the header any more (5.3.3); the Board also has
+/// its own sidebar row.
 enum HeaderTool: String, CaseIterable, Identifiable, Sendable {
     case board, devices, browser, images, instructions, history, store, sideBySide
 
@@ -20,9 +17,9 @@ enum HeaderTool: String, CaseIterable, Identifiable, Sendable {
         case .browser: "Browser"
         case .images: "Images"
         case .instructions: "Instructions"
-        case .history: "Past Conversations"
-        case .store: "Store Listing"
-        case .sideBySide: "Side by Side"
+        case .history: "Past conversations"
+        case .store: "Store listing"
+        case .sideBySide: "Side by side"
         }
     }
 
@@ -39,7 +36,7 @@ enum HeaderTool: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// The header icon's tooltip.
+    /// The tool's tooltip.
     var help: String {
         switch self {
         case .board: "Board"
@@ -100,17 +97,10 @@ enum HeaderTool: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// One click away in the header.
-    static let inline: [HeaderTool] = [.board, .devices, .browser, .images]
-
-    /// What the header shows as icons; `compact` (no room) puts everything in More.
-    static func shown(compact: Bool) -> [HeaderTool] { compact ? [] : inline }
-
-    /// What the More menu lists: the rest, or everything when compact. Store only for app projects,
-    /// Side by Side only with two or more live agents.
-    static func overflow(compact: Bool, showsStore: Bool, canSplit: Bool) -> [HeaderTool] {
+    /// What "..." > View > Panels lists, in order: every tool, Store listing only for app projects,
+    /// Side by side only with two or more live agents.
+    static func panels(showsStore: Bool, canSplit: Bool) -> [HeaderTool] {
         allCases.filter { t in
-            if !compact, inline.contains(t) { return false }
             if t == .store { return showsStore }
             if t == .sideBySide { return canSplit }
             return true
@@ -171,8 +161,8 @@ extension AppModel {
     }
 }
 
-/// One tool as a menu item, with a check while it's open. Used by the header's More menu, the View
-/// menu and the sidebar's project menu.
+/// One tool as a menu item, with a check while it's open. Used by the agent menu's Panels submenu,
+/// the View menu and the sidebar's project menu.
 struct HeaderToolMenuItem: View {
     @Environment(AppModel.self) private var model
     let tool: HeaderTool
@@ -181,14 +171,16 @@ struct HeaderToolMenuItem: View {
     var body: some View {
         let on = project.map { model.isOn(tool, in: $0) } ?? false
         Button {
-            guard let project else { return }
+            // With no project on screen, the Board opens the most recently active project's (as the
+            // sidebar's Board row does).
+            guard let project else { if tool == .board { model.openBoard() }; return }
             if model.selection != .project(project) { model.select(.project(project)) }
             model.toggle(tool, in: project)
         } label: {
             if on { Label(tool.title, systemImage: "checkmark") } else { Text(tool.title) }
         }
         .keyboardShortcut(tool.keyboardShortcut)
-        .disabled(project.map { !model.isAvailable(tool, in: $0) } ?? true)
+        .disabled(project.map { !model.isAvailable(tool, in: $0) } ?? (tool != .board || model.visibleProjects.isEmpty))
     }
 }
 

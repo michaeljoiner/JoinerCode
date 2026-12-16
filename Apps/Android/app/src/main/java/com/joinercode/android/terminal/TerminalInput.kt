@@ -29,8 +29,9 @@ class TerminalInput(private val send: suspend (String) -> Unit) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 if (isRefusal(e.message)) {
                     _refused.value = e.message
-                    do { val more = queue.tryReceive().isSuccess } while (more)
                 }
+                // Don't submit an incomplete command with a queued Return after a missed batch.
+                do { val more = queue.tryReceive().isSuccess } while (more)
             }
         }
     }

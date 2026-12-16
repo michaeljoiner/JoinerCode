@@ -11,13 +11,7 @@ struct TerminalStyleSettingsCard: View {
 
     var body: some View {
         let style = store.style
-        SettingsCard("Terminal", footer: "\(style.preset.summary) Text size above also zooms the terminals. ⌘F finds, ⇧⌘E labels the links and paths on screen, ⌘↑ and ⌘↓ jump between turns.") {
-            SettingsRow(title: "Style") {
-                Picker("Style", selection: Binding(get: { store.choice.preset }, set: { store.select($0) })) {
-                    ForEach(TerminalStyle.Preset.allCases) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented).labelsHidden().fixedSize()
-            }
+        SettingsCard("Terminal", footer: "True black with the app's colors. Glass above sets how much of the window shows through. Text size above also zooms the terminals. ⌘F finds, ⇧⌘E labels the links and paths on screen, ⌘↑ and ⌘↓ jump between turns.") {
             SettingsRow(title: "Font") {
                 Picker("Font", selection: Binding(get: { store.choice.fontFamily ?? "" },
                                                   set: { store.setFontFamily($0.isEmpty ? nil : $0) })) {
@@ -30,7 +24,7 @@ struct TerminalStyleSettingsCard: View {
                 .labelsHidden().fixedSize()
             }
             BundledFontRow(store: store)
-            if style.preset == .oled { ReaderFeelRow(store: store) }
+            ReaderFeelRow(store: store)
             SettingsRow(title: "Show images beside the agent", subtitle: "For Claude Code agents started or resumed after a change") {
                 Toggle("Show images beside the agent", isOn: $imagePane).toggleStyle(.switch).labelsHidden()
             }
@@ -58,6 +52,7 @@ struct TerminalStyleSettingsCard: View {
 struct TerminalStylePreview: View {
     let style: TerminalStyle
     @Environment(\.colorScheme) private var scheme
+    @AppStorage(GlassSettings.key) private var glass = GlassSettings.defaultValue
 
     /// One line of colored runs.
     private func line(_ runs: (String, TerminalRGB, Bool)...) -> Text {
@@ -94,7 +89,7 @@ struct TerminalStylePreview: View {
         .padding(.horizontal, CGFloat(style.paddingX))
         .padding(.vertical, CGFloat(style.paddingY))
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(c(p.background).opacity(style.backgroundOpacity ?? 0.6),
+        .background(c(p.background).opacity(style.backgroundOpacity.map { $0 >= 1 ? 1 : GlassSettings.blackAlpha(for: glass) } ?? 0.6),
                     in: RoundedRectangle(cornerRadius: JC.Radius.row, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: JC.Radius.row, style: .continuous).strokeBorder(JC.Fill.hairline, lineWidth: 1))
         .padding(.vertical, 10)

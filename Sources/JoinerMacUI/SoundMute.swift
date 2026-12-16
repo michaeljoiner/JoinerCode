@@ -209,12 +209,12 @@ struct MuteButton: View {
     }
 }
 
-/// Control > Mute All Sound, with a check mark while muted.
+/// Control > Mute all sound, with a check mark while muted.
 struct MuteMenuItem: View {
     private var mute: SoundMute { .shared }
 
     var body: some View {
-        Toggle("Mute All Sound", isOn: Binding(get: { mute.isMuted }, set: { mute.setMuted($0) }))
+        Toggle("Mute all sound", isOn: Binding(get: { mute.isMuted }, set: { mute.setMuted($0) }))
             .keyboardShortcut("m", modifiers: [.command, .option])
     }
 }

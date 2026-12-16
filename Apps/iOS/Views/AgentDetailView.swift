@@ -2,6 +2,8 @@ import SwiftUI
 import JoinerProtocol
 import JoinerCore
 
+/// Live terminal agents open immediately, with an optional Activity view when history is available.
+/// Legacy chat sessions stay readable during migration.
 struct AgentDetailView: View {
     @Environment(AppModel.self) private var model
     @Environment(Computer.self) private var computer: Computer?
@@ -9,39 +11,45 @@ struct AgentDetailView: View {
     var sessionID: SessionID
     @State private var chosenMode: Mode?
     @State private var readable = ReadableModel()
+    private var draftKey: String? { computer.map { "composer.\($0.id).\(sessionID)" } }
     @State private var draft = ""
     @State private var attach = AttachmentComposer()
     @State private var sending = false
+    @State private var directKeys = false
     @State private var renaming = false
     @State private var newTitle = ""
-    @State private var showChanges = false
+    @State private var showStatus = false
     @State private var showFiles = false
+    @State private var showSession = false
+    @State private var showSubagents = false
     @State private var finding = false
-    @AppStorage(ReadableModel.detailedKey) private var detailed = false
+    @State private var sendMode = MessageMode.queue
+    @State private var showCheckpoints = false
+    @State private var showTelemetry = false
+    @State private var confirmBackToChat = false
+    @State private var confirmRemove = false
+    @AppStorage(ReadableVisibility.key) private var visibility = ReadableVisibility.stored
 
-    /// The raw values are stored per harness (`viewMode.<harness>`), so they stay as they were; `title`
-    /// is what the picker shows, and matches the Mac's word for the conversation view.
+    /// The raw values are stored per harness (`viewMode.<harness>`), so they stay as they were.
     enum Mode: String, CaseIterable {
         case terminal = "Terminal", readable = "Readable"
-        var title: String { self == .terminal ? "Terminal" : "Reader" }
     }
 
-    /// What the owner picked for this harness, else Readable when the session has turns, else Terminal.
-    /// Nil while the Reader's availability is still unknown and nothing was picked: the screen shows a
-    /// placeholder then, so the terminal isn't attached just to be torn down a moment later.
+    /// Honor the saved view. Only ended sessions wait for the initial history lookup.
     private func mode(_ s: Session) -> Mode? {
+        if s.chatMode == true { return .readable }
+        if readable.available == false { return .terminal }
         if let chosenMode { return chosenMode }
         if let saved = UserDefaults.standard.string(forKey: "viewMode.\(s.harnessID)").flatMap(Mode.init(rawValue:)) { return saved }
+        if s.state != .exited { return .terminal }
         if let available = readable.available { return available ? .readable : .terminal }
         // A failed first fetch shows its error (with a retry) in the Reader rather than a spinner forever.
         return readable.loadError != nil ? .readable : nil
     }
 
-    private func modeBinding(_ s: Session) -> Binding<Mode> {
-        Binding(get: { mode(s) ?? .readable }, set: { new in
-            chosenMode = new
-            UserDefaults.standard.set(new.rawValue, forKey: "viewMode.\(s.harnessID)")
-        })
+    private func setMode(_ s: Session, _ new: Mode) {
+        chosenMode = new
+        UserDefaults.standard.set(new.rawValue, forKey: "viewMode.\(s.harnessID)")
     }
 
     var body: some View {
@@ -55,32 +63,27 @@ struct AgentDetailView: View {
                 ContentUnavailableView("Agent not found", systemImage: "questionmark.circle")
             }
         }
-        .background(JC.bg)
+        .background(QI.bg)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if let s = store?.session(sessionID) {
-                let reading = (readable.available == false ? .terminal : mode(s)) == .readable
-                if finding && reading {
+                if finding && mode(s) == .readable {
                     // Find takes the bar's middle and its trailing button while open.
                     ToolbarItem(placement: .principal) { ReadableFindField(readable: readable) }
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("Done") { withAnimation(.snappy) { finding = false } }.fontWeight(.semibold)
                     }
                 } else {
-                    // The view switch sits in the bar, so the conversation starts right under the header.
-                    if readable.available != false {
-                        ToolbarItem(placement: .principal) {
-                            Picker("View", selection: modeBinding(s)) {
-                                ForEach(Mode.allCases, id: \.self) { Text($0.title).tag($0) }
-                            }
-                            .pickerStyle(.segmented)
-                            .fixedSize()
-                        }
+                    // The agent's name sits beside the back arrow instead of taking its own row.
+                    if let store {
+                        ToolbarItem(placement: .topBarLeading) { header(s, store: store) }
+                            .sharedBackgroundVisibility(.hidden)
                     }
-                    if reading {
+                    if store?.supports(DaemonFeature.telemetryReport) == true {
+                        // Usage one tap away: context, cost and limits, instead of /status or /usage.
                         ToolbarItem(placement: .topBarTrailing) {
-                            Button { withAnimation(.snappy) { finding = true } } label: { Image(systemName: "magnifyingglass") }
-                                .accessibilityLabel("Find in conversation")
+                            Button { showTelemetry = true } label: { Image(systemName: "gauge.with.dots.needle.50percent") }
+                                .accessibilityLabel("Usage")
                         }
                     }
                     ToolbarItem(placement: .topBarTrailing) { menu(s) }
@@ -95,68 +98,102 @@ struct AgentDetailView: View {
             }
             Button("Cancel", role: .cancel) {}
         }
-        .sheet(isPresented: $showChanges) {
-            if let s = store?.session(sessionID) { ChangesSheet(session: s) }
+        .confirmationDialog("This stops the current turn.", isPresented: $confirmBackToChat, titleVisibility: .visible) {
+            Button("Stop and switch") { if let s = store?.session(sessionID) { handoff(s, toChat: true) } }
+            Button("Cancel", role: .cancel) {}
+        }
+        .confirmationDialog("Remove this agent?", isPresented: $confirmRemove, titleVisibility: .visible) {
+            Button("Remove", role: .destructive) {
+                Task {
+                    if await computer?.run(.removeSession(id: sessionID), secured: "Remove this agent") == true {
+                        model.homePath.removeAll { $0.sessionID == sessionID }
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("It stops if it's running and leaves the list. Its conversation stays on the computer.")
+        }
+        .sheet(isPresented: $showStatus) {
+            if let s = store?.session(sessionID), let store { StatusSheet(session: store.withLive(s), store: store) }
         }
         .sheet(isPresented: $showFiles) { AgentFilesView(sessionID: sessionID) }
+        .sheet(isPresented: $showSession) { SessionSheet(sessionID: sessionID) }
+        .sheet(isPresented: $showTelemetry) {
+            if let s = store?.session(sessionID) { TelemetrySheet(session: s) }
+        }
+        .sheet(isPresented: $showCheckpoints) {
+            if let s = store?.session(sessionID) { CheckpointsSheet(session: s) }
+        }
+        .navigationDestination(isPresented: $showSubagents) { SubagentListView(sessionID: sessionID) }
+    }
+
+    /// The card to show on this screen: a question, a permission request or a failure.
+    private func card(_ s: Session, store: ClientStore) -> Attention? {
+        if let failure = store.failureCard(for: s.id) { return failure }
+        return store.attention.first { $0.sessionID == s.id && ($0.kind == .permission || $0.kind == .question) }
     }
 
     @ViewBuilder
     private func content(_ s: Session, store: ClientStore, link: any MacLink) -> some View {
-        let attention = store.attention(for: s.id)
-        let current: Mode? = readable.available == false ? .terminal : mode(s)
-        VStack(alignment: .leading, spacing: 10) {
-            header(s, store: store, attention: attention)
-            // The Reader's status line at the bottom already shows model, effort and context.
-            if current != .readable { LiveContextLine(store: store, session: s, line: contextLine) }
+        let card = card(s, store: store)
+        let current = mode(s)
+        VStack(alignment: .leading, spacing: QI.Metric.space2) {
+            if s.chatMode != true, readable.available == true {
+                Picker("Agent view", selection: Binding(get: { current ?? .terminal }, set: { setMode(s, $0) })) {
+                    Text("Terminal").tag(Mode.terminal)
+                    Text("Activity").tag(Mode.readable)
+                }.pickerStyle(.segmented)
+            }
+            if let task = store.tasks.first(where: { $0.id == s.taskID }) {
+                TaskOutcome(task: task)
+            }
             if let helpers = store.subagents[s.id], !helpers.isEmpty { SubagentsLink(session: s, list: helpers) }
             RemoteJobStrip(sessionID: s.id)
             if readable.available == false, let why = readable.reason {
-                Text(why).font(.footnote).foregroundStyle(JC.text2)
+                Text(why).font(QI.Typo.secondary).foregroundStyle(QI.textMuted)
             }
-            if current == .terminal, let attention, attention.kind == .permission || attention.kind == .question {
-                Button { model.presentApproval(attention.id, on: computer?.id) } label: {
-                    HStack {
-                        Image(systemName: "exclamationmark.bubble")
-                        Text(attention.title).lineLimit(1)
-                        Spacer()
-                        Text("Answer").fontWeight(.semibold)
-                    }
-                    .font(.subheadline).foregroundStyle(JC.amber)
-                    .padding(.vertical, 10).padding(.horizontal, 14)
-                    .background(JC.amber.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            if current == .terminal, let card {
+                Button { model.presentApproval(card.id, on: computer?.id) } label: {
+                    noticeBar(card.title, action: card.failure != nil ? "Open" : "Answer", failed: card.failure != nil)
                 }
+                .buttonStyle(.plain)
             }
             // What this agent (usually a coordinator) proposed and is waiting on: agents to start and the like.
             let proposed = (computer?.pendingProposals ?? []).filter { $0.sessionID == s.id }
             if let first = proposed.first {
                 Button { model.openProposal(first.id, on: computer?.id) } label: {
-                    HStack {
-                        Image(systemName: "checkmark.seal")
-                        Text(proposed.count == 1 ? first.title : "\(proposed.count) proposals wait for you").lineLimit(1)
-                        Spacer()
-                        Text("Review").fontWeight(.semibold)
-                    }
-                    .font(.subheadline).foregroundStyle(JC.amber)
-                    .padding(.vertical, 10).padding(.horizontal, 14)
-                    .background(JC.amber.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    noticeBar(proposed.count == 1 ? first.title : "\(proposed.count) proposals wait for you", action: "Review", failed: false)
                 }
+                .buttonStyle(.plain)
             }
             switch current {
             case .terminal?:
-                TerminalPane(link: link, session: s)
+                TerminalPane(link: link, session: s, typing: $directKeys, draft: $draft,
+                             canSuggest: card == nil && draft.isEmpty && attach.isEmpty && !sending)
+                    .id(s.runKey)
+                    .onDisappear { directKeys = false }
             case .readable?:
-                ReadableView(readable: readable,
-                             attention: attention.flatMap { $0.kind == .permission || $0.kind == .question ? $0 : nil },
-                             session: s)
+                ReadableView(readable: readable, attention: card, session: s)
                     .environment(\.imageGallery, readable.gallery)
             case nil:
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .onChange(of: draftKey, initial: true) { _, key in
+            guard let key else { return }
+            draft = UserDefaults.standard.string(forKey: key) ?? ""
+        }
+        .onChange(of: draft) { _, text in
+            guard let key = draftKey else { return }
+            if text.isEmpty { UserDefaults.standard.removeObject(forKey: key) }
+            else { UserDefaults.standard.set(text, forKey: key) }
+        }
         // Availability check on open (also keeps the Mac's 10 minute watch lease fresh), and refetch
         // whenever the Mac says this session's turns changed, but only while Readable is on screen.
         .task(id: s.id) {
+            chosenMode = nil
+            readable.resetPending()
             readable.seenRevision = store.live(s.id).turnsRevision
             await readable.refresh(store: store, sessionID: s.id)
         }
@@ -182,86 +219,109 @@ struct AgentDetailView: View {
         // Only for a change after the open fetch: the open fetch above already covers the revision it saw,
         // so switching to Readable doesn't issue a second one.
         // Also while the Reader is unavailable: Antigravity names its conversation only at the first message,
-        // and the Mac's turns event then is what brings the Reader (and the switch) back.
+        // and the Mac's turns event then is what brings the Reader back.
         .task(id: current == .readable || readable.available == false ? store.live(s.id).turnsRevision : -1) {
             let rev = store.live(s.id).turnsRevision
             guard current == .readable || readable.available == false, readable.seenRevision != rev else { return }
+            let bumps = rev - (readable.seenRevision ?? rev)
             readable.seenRevision = rev
+            // A page the daemon pushed already brought the Reader up to date: no pull for this change.
+            if bumps > 0, readable.spendPush(bumps: bumps) { return }
             await readable.refresh(store: store, sessionID: s.id)
         }
-        .padding(.horizontal, 20)
+        // Pages the daemon pushes (`readerDelta`) are applied as they come; one that doesn't fit what is
+        // held falls back to the pull.
+        .onChange(of: store.live(s.id).readerDelta) { _, push in
+            guard let push, current == .readable else { return }
+            if !readable.applyPush(push, sessionID: s.id) { Task { await readable.refresh(store: store, sessionID: s.id) } }
+        }
+        .padding(.horizontal, QI.Metric.readerSidePadding)
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 6) {
+                if current == .readable, s.backgroundTasks?.isEmpty == false { BackgroundTasksChip(session: s) }
+                ReaderV2Bar(session: s, sendMode: $sendMode)
                 if current == .readable { ReadableStatusLine(session: s, metrics: store.live(s.id).metrics) }
                 // The Reader shows what became of a message in the conversation; the terminal can't, so say it here.
-                if current != .readable, let last = readable.pending.last { TerminalDeliveryLine(message: last) }
-                composer(s)
+                if current != .readable, let last = readable.pending.last {
+                    TerminalDeliveryLine(message: last) {
+                        HStack(spacing: 10) {
+                            if !directKeys, !link.isReadOnly, store.connected,
+                               last.delivery == .checking, last.canRetrySameRequest {
+                                Button("Check status") {
+                                    let id = last.id
+                                    Task { await readable.retrySameRequest(id, store: store) }
+                                }.font(QI.Typo.secondary)
+                            }
+                            if !directKeys, !link.isReadOnly, draft.isEmpty, attach.isEmpty,
+                               last.delivery == .missing || last.delivery == .checking {
+                                Button("Edit draft") { draft = last.text }.font(QI.Typo.secondary)
+                            }
+                        }
+                    }
+                }
+                if link.isReadOnly {
+                    if current != .terminal { Text("This phone is watch only.").font(QI.Typo.secondary) }
+                } else if !directKeys || current != .terminal {
+                    if !store.connected { Label("Offline · Drafts stay on this phone", systemImage: "wifi.slash").font(QI.Typo.secondary) }
+                    composer(s)
+                }
             }
         }
     }
 
-    private func header(_ s: Session, store: ClientStore, attention: Attention?) -> some View {
-        let project = store.project(s.projectID)?.name ?? ""
-        let harness = store.harness(s.harnessID)?.displayName ?? s.harnessID
-        let account = store.account(s.accountID)?.label
-        let style = SessionPresentation.style(s, attention: attention)
-        return HStack(spacing: 12) {
+    /// A one-line bar above the terminal for a card or a proposal, which open on their sheet.
+    private func noticeBar(_ title: String, action: String, failed: Bool) -> some View {
+        HStack(spacing: QI.Metric.space2) {
+            Circle().fill(failed ? QI.error : QI.attention).frame(width: QI.Metric.markDot, height: QI.Metric.markDot)
+            Text(title).foregroundStyle(QI.text).lineLimit(1)
+            Spacer()
+            Text(action).fontWeight(.semibold).foregroundStyle(QI.accent)
+        }
+        .font(QI.Typo.secondary)
+        .padding(.vertical, 10).padding(.horizontal, QI.Metric.cardPaddingHorizontal)
+        .background(QI.panel, in: RoundedRectangle(cornerRadius: QI.Metric.radiusCard, style: .continuous))
+    }
+
+    private func header(_ s: Session, store: ClientStore) -> some View {
+        let failed = store.failureCard(for: s.id) != nil
+        return HStack(alignment: .center, spacing: QI.Metric.space2) {
             HarnessLogo(harnessID: s.harnessID, glyph: store.harness(s.harnessID)?.glyph ?? "terminal")
-            VStack(alignment: .leading, spacing: 2) {
-                Text(s.title).font(.title3.weight(.semibold)).foregroundStyle(JC.text).lineLimit(1)
-                Text([project, harness, account].compactMap { $0 }.joined(separator: " · "))
-                    .font(.footnote).foregroundStyle(JC.text2).lineLimit(1)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(s.displayTitle).font(QI.Typo.rowStrong).foregroundStyle(QI.text).lineLimit(1)
+                StatusChipLine(store: store, session: s) { showStatus = true }
             }
-            Spacer(minLength: 8)
-            StateLabel(style: style)
+            .layoutPriority(1)
+            if let chip = SessionPresentation.chip(s, failed: failed) {
+                Text(chip.text)
+                    .font(QI.Typo.chip).foregroundStyle(chip.color)
+                    .padding(.horizontal, QI.Metric.space2).padding(.vertical, 3)
+                    .overlay(Capsule().strokeBorder(chip.color.opacity(0.4), lineWidth: 1))
+            }
         }
     }
 
-    fileprivate func contextLine(_ s: Session) -> String? {
-        var parts: [String] = []
-        if let c = s.metrics?.contextPercent { parts.append("Context \(Int(c.rounded()))%") }
-        if let h = s.metrics?.cacheHitPercent { parts.append("Cache hit \(Int(h.rounded()))%") }
-        if let m = s.metrics?.model { parts.append(m) }
-        else if let m = s.model { parts.append(harnessInfo(s)?.models?.first { $0.id == m }?.label ?? m) }
-        if let e = s.metrics?.effort ?? s.effort { parts.append(e) }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    /// One-writer handoff between the chat driver and the terminal; the view follows the answer.
+    private func handoff(_ s: Session, toChat: Bool) {
+        Task {
+            let ok = await computer?.run(.handoffSession(id: s.id, toChatMode: toChat)) ?? false
+            guard ok else { return }
+            setMode(s, toChat ? .readable : .terminal)
+        }
     }
 
     private func harnessInfo(_ s: Session) -> HarnessInfo? { computer?.store.harnesses.first { $0.id == s.harnessID } }
 
-    /// Model and effort submenus. A running agent restarts with the choice once it's idle.
-    @ViewBuilder
-    private func modelMenus(_ s: Session) -> some View {
-        let h = harnessInfo(s)
-        if let models = h?.models, !models.isEmpty {
-            Menu {
-                Picker("Model", selection: Binding(get: { s.model }, set: { setModel(s, model: $0, effort: s.effort) })) {
-                    Text("Default").tag(String?.none)
-                    ForEach(models) { Text($0.label).tag(Optional($0.id)) }
-                }
-            } label: { Label("Model", systemImage: "cpu") }
-        }
-        if let levels = h?.effortLevels, !levels.isEmpty {
-            Menu {
-                Picker("Effort", selection: Binding(get: { s.effort }, set: { setModel(s, model: s.model, effort: $0) })) {
-                    Text("Default").tag(String?.none)
-                    ForEach(levels, id: \.self) { Text($0.capitalized).tag(Optional($0)) }
-                }
-            } label: { Label("Effort", systemImage: "gauge.with.dots.needle.50percent") }
-        }
-    }
-
-    private func setModel(_ s: Session, model m: String?, effort: String?) {
-        ModelPreference.save(m, effort: effort, for: s.harnessID, role: s.role)
-        Task { await computer?.run(.setSessionModel(id: s.id, model: m, effort: effort)) }
-    }
-
     @ViewBuilder
     private func composer(_ s: Session) -> some View {
         if SessionPresentation.isRunning(s) {
+            let working = s.state == .working
             // Not connected: Send is off, so the field never clears a message that can't go.
-            DictationField(text: $draft, prompt: "Message the agent", isBusy: sending || computer?.store == nil, attachments: attach) { text in
-                guard let store = computer?.store else { return }
+            DictationField(text: $draft, prompt: "Message the agent", isBusy: sending || computer?.store.connected != true, attachments: attach,
+                           sendLabel: working ? (sendMode == .steer ? "Steer" : "Queue") : "Send") { text in
+                guard let store = computer?.store, store.connected, computer?.link.isReadOnly == false else {
+                    draft = text
+                    return
+                }
                 sending = true
                 // The uploaded files' paths go after the text, as the Mac's composer writes them.
                 let full = attach.message(text)
@@ -269,55 +329,126 @@ struct AgentDetailView: View {
                 Task {
                     // The message shows in the conversation at once, with what became of it.
                     Haptics.tap()
-                    await readable.deliver(full, store: store, sessionID: s.id)
+                    // While the agent works, a v2 daemon takes the message as a queue or steer one.
+                    let mode: MessageMode? = computer?.store.supports(DaemonFeature.chatDriversV2, evidence: s.driverCapabilities != nil) == true && s.driverCapabilities != nil && s.state == .working ? sendMode : nil
+                    await readable.deliver(full, store: store, sessionID: s.id, mode: mode)
                     sending = false
                 }
             }
-            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 28))
-            .padding(.horizontal, 16).padding(.bottom, 6)
+            // Not `.interactive()`: interactive glass handles touches itself, and taps on the message
+            // field inside it often never reached the field, so the keyboard didn't come up.
+            .glassEffect(.regular, in: .rect(cornerRadius: QI.Metric.radiusComposer))
+            .padding(.horizontal, QI.Metric.readerSidePadding).padding(.bottom, 6)
         } else {
-            Button(s.canResumeConversation == true ? "Resume conversation" : "Start again") {
+            Button(s.canResumeConversation == true ? "Resume" : "Start again") {
                 Task { await computer?.run(.resumeSession(id: s.id)) }
             }
             .buttonStyle(PrimaryButtonStyle())
-            .padding(.horizontal, 20).padding(.bottom, 6)
+            .padding(.horizontal, QI.Metric.readerSidePadding).padding(.bottom, 6)
         }
     }
 
+    /// The agent "..." menu, in the groups every client uses: Control, View, Session, then Remove.
+    /// Items that don't apply are left out.
     @ViewBuilder
     private func menu(_ s: Session) -> some View {
+        let store = computer?.store
+        let running = SessionPresentation.isRunning(s)
+        let v2 = store?.supports(DaemonFeature.chatDriversV2, evidence: s.driverCapabilities != nil) == true
+        let caps = v2 ? s.driverCapabilities : nil
+        let chatFirst = store?.supports(DaemonFeature.chatFirst, evidence: false) == true
+        let reading = mode(s) == .readable
+        let helpers = store?.subagents[s.id] ?? []
+        let h = harnessInfo(s)
+        let hasModelChoices = !(h?.models ?? []).isEmpty || !(h?.effortLevels ?? []).isEmpty
+        let permissionModes = store.flatMap { SessionSheet.permissionModes(s, store: $0) }
         Menu {
-            if SessionPresentation.isRunning(s) {
-                Button(role: .destructive) {
-                    Task { await computer?.run(.stopSession(id: s.id), secured: "Stop this agent") }
-                } label: { Label("Stop", systemImage: "stop.circle") }
-                Button {
-                    Task { await computer?.run(.restartSession(id: s.id, whenIdle: false), secured: "Restart this agent") }
-                } label: { Label("Restart", systemImage: "arrow.clockwise") }
-            } else {
-                Button { Task { await computer?.run(.resumeSession(id: s.id)) } } label: { Label("Resume", systemImage: "play.circle") }
+            Section {
+                if running {
+                    Button(role: .destructive) {
+                        Task { await computer?.run(.stopSession(id: s.id), secured: "Stop this agent") }
+                    } label: { Label("Stop agent", systemImage: "stop.fill") }
+                    Button {
+                        Task { await computer?.run(.restartSession(id: s.id, whenIdle: false), secured: "Restart this agent") }
+                    } label: { Label("Restart", systemImage: "arrow.clockwise") }
+                } else {
+                    Button { Task { await computer?.run(.resumeSession(id: s.id)) } } label: { Label("Resume", systemImage: "play") }
+                }
+                // Compact: when the driver says it can; against a daemon from before chat-first, as before.
+                if running, chatFirst ? caps?.compact == true : s.harnessID == "claude" {
+                    Button { Task { await computer?.run(.sessionAction(sessionID: s.id, action: .compact)) } } label: {
+                        Label("Compact", systemImage: "arrow.down.right.and.arrow.up.left") }
+                }
+                if s.harnessID == "claude", running {
+                    Button { Task { await computer?.run(.sessionAction(sessionID: s.id, action: .handOff)) } } label: {
+                        Label("Hand off", systemImage: "arrowshape.turn.up.right") }
+                    Button { Task { await computer?.run(.sessionAction(sessionID: s.id, action: .fork)) } } label: {
+                        Label("Fork", systemImage: "arrow.triangle.branch") }
+                }
             }
-            Button { newTitle = s.title; renaming = true } label: { Label("Rename", systemImage: "pencil") }
-            // A name the owner gave is pinned; this hands naming back to JoinerCode.
-            if !s.isCoordinator, s.titleSource == .owner {
-                Button { Task { await computer?.run(.setSessionAutoTitle(id: s.id, enabled: true)) } } label: {
-                    Label("Auto-name", systemImage: "wand.and.stars") }
-            } else if !s.isCoordinator, s.titleSource == .auto {
-                Text("Named automatically")
+            Section {
+                if reading {
+                    // Show all lists every step, thought and CLI note; Hide successful folds the work between
+                    // messages; Zen keeps only the conversation and what needs you.
+                    Picker(selection: $visibility) {
+                        ForEach(ReadableVisibility.allCases) { v in Label(v.label, systemImage: v.icon).tag(v) }
+                    } label: {
+                        Label("Steps", systemImage: visibility.icon)
+                    }
+                    .pickerStyle(.menu)
+                    Button { withAnimation(.snappy) { finding = true } } label: { Label("Find", systemImage: "magnifyingglass") }
+                }
+                if !helpers.isEmpty {
+                    Button { showSubagents = true } label: { Label("Subagents (\(helpers.count))", systemImage: "arrow.triangle.branch") }
+                }
+                if let caps, running, s.chatMode == true, caps.canHandoffToTerminal {
+                    Button { handoff(s, toChat: false) } label: {
+                        Label { Text("Open in Terminal"); Text("Opens on the computer") } icon: { Image(systemName: "terminal") }
+                    }
+                } else if caps != nil, running, s.chatMode != true {
+                    Button {
+                        if s.state == .working { confirmBackToChat = true } else { handoff(s, toChat: true) }
+                    } label: { Label("Back to chat", systemImage: "bubble.left.and.text.bubble.right") }
+                }
+                // A session that isn't a chat can show its Reader or its terminal.
+                if s.chatMode != true, readable.available == true {
+                    if reading {
+                        Button { setMode(s, .terminal) } label: { Label("Show terminal", systemImage: "terminal") }
+                    } else {
+                        Button { setMode(s, .readable) } label: { Label("Show Reader", systemImage: "text.bubble") }
+                    }
+                }
             }
-            // The clean view folds the work between messages; details show every step, thought and CLI note.
-            Toggle(isOn: $detailed) { Label("Show every step", systemImage: "list.bullet.indent") }
-            modelMenus(s)
-            Button { showFiles = true } label: { Label("Files", systemImage: "doc.on.doc") }
-            Button { showChanges = true } label: { Label("Changes summary", systemImage: "plusminus") }
-            if s.harnessID == "claude", SessionPresentation.isRunning(s) {
-                Divider()
-                Button { Task { await computer?.run(.sessionAction(sessionID: s.id, action: .fork)) } } label: {
-                    Label("Fork", systemImage: "arrow.triangle.branch") }
-                Button { Task { await computer?.run(.sessionAction(sessionID: s.id, action: .handOff)) } } label: {
-                    Label("Hand off", systemImage: "arrowshape.turn.up.right") }
-                Button { Task { await computer?.run(.sessionAction(sessionID: s.id, action: .compact)) } } label: {
-                    Label("Compact", systemImage: "arrow.down.right.and.arrow.up.left") }
+            Section {
+                if hasModelChoices {
+                    Button { showSession = true } label: { Label("Model and effort", systemImage: "cpu") }
+                }
+                if permissionModes != nil, computer?.link.isReadOnly != true {
+                    Button { showSession = true } label: {
+                        Label { Text("Permissions"); Text(s.permissionMode.map(permissionModeLabel) ?? "Default") } icon: { Image(systemName: "lock.shield") }
+                    }
+                }
+                if caps?.checkpoints == true {
+                    Button { showCheckpoints = true } label: { Label("Checkpoints", systemImage: "clock.arrow.circlepath") }
+                }
+                Button { showFiles = true } label: { Label("Files", systemImage: "doc.on.doc") }
+                if store?.supports(DaemonFeature.telemetryReport) == true {
+                    Button { showTelemetry = true } label: { Label("Usage", systemImage: "chart.bar") }
+                }
+                // A coordinator is always shown as "Coordinator", so a new name would never appear.
+                if !s.isCoordinator {
+                    Button { newTitle = s.title; renaming = true } label: { Label("Rename…", systemImage: "pencil") }
+                }
+                // A name the owner gave is pinned; turning this on hands naming back to JoinerCode.
+                if !s.isCoordinator, s.titleSource != nil {
+                    Toggle(isOn: Binding(get: { s.titleSource == .auto }, set: { on in
+                        if on { Task { await computer?.run(.setSessionAutoTitle(id: s.id, enabled: true)) } }
+                    })) { Label("Name automatically", systemImage: "wand.and.stars") }
+                    .disabled(s.titleSource == .auto)
+                }
+            }
+            Section {
+                Button(role: .destructive) { confirmRemove = true } label: { Label("Remove", systemImage: "trash") }
             }
         } label: {
             Image(systemName: "ellipsis")
@@ -326,65 +457,159 @@ struct AgentDetailView: View {
     }
 }
 
-
-struct ChangesSheet: View {
-    @Environment(\.dismiss) private var dismiss
+/// The status line under the agent's title: worktree (or branch), changes, pull request, the remote
+/// build host and context, read from `store.live` so a metrics tick redraws only this line. Tapping it
+/// opens every row. With nothing to say it names the project and harness.
+private struct StatusChipLine: View {
+    var store: ClientStore
     var session: Session
+    var open: () -> Void
 
     var body: some View {
+        let s = store.withLive(session)
+        let failing = (s.pr?.failing.isEmpty == false)
+        Button(action: open) {
+            HStack(spacing: 0) {
+                Text(segments(s).joined(separator: " · ")).foregroundStyle(QI.textMuted)
+                if let pr = s.pr {
+                    Text(" · PR \(pr.number)").foregroundStyle(failing ? QI.errorText : QI.textMuted)
+                }
+                if let c = s.metrics?.contextPercent {
+                    Text(" · \(Int(c.rounded()))%").foregroundStyle(c >= 90 ? QI.attentionText : QI.textMuted)
+                }
+            }
+            .font(QI.Typo.chip)
+            .lineLimit(1)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Shows the worktree, changes, pull request and context.")
+    }
+
+    private func segments(_ s: Session) -> [String] {
+        var parts: [String] = []
+        if let w = s.worktree {
+            let name = (w.path as NSString).lastPathComponent
+            parts.append(name.isEmpty ? w.branch : name)
+        }
+        if let c = s.changes, c.insertions + c.deletions > 0 { parts.append("+\(c.insertions) -\(c.deletions)") }
+        if let job = RemoteJobNotices.live(for: s.id, in: store.remoteJobs) { parts.append(job.host) }
+        if parts.isEmpty {
+            parts = [store.project(s.projectID)?.name, store.harness(s.harnessID)?.displayName ?? s.harnessID]
+                .compactMap { $0 }.filter { !$0.isEmpty }
+        }
+        return parts
+    }
+}
+
+/// Every row behind the status line: worktree, branch, changes, pull request, context, cost, model and
+/// effort, and the remote build job.
+struct StatusSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    var session: Session
+    var store: ClientStore
+
+    var body: some View {
+        let s = session
         NavigationStack {
             List {
-                if let c = session.changes {
-                    row("Files changed", "\(c.filesChanged)")
-                    row("Added", "+\(c.insertions)")
-                    row("Removed", "-\(c.deletions)")
-                } else {
-                    Text("No changes yet.").foregroundStyle(JC.text2).hairlineRow()
+                if let w = s.worktree {
+                    Section {
+                        row("Worktree", (w.path as NSString).lastPathComponent)
+                        row("Branch", w.branch)
+                        row("Based on", w.baseRef)
+                    } header: { SectionLabel("Worktree") }
                 }
-                if let w = session.worktree { row("Branch", w.branch); row("Based on", w.baseRef) }
-                if let pr = session.pr {
-                    row("Pull request", "#\(pr.number) \(pr.state.rawValue)")
-                    if pr.checksTotal > 0 { row("Checks", "\(pr.checksPassed) of \(pr.checksTotal) passed") }
-                    ForEach(pr.failing, id: \.self) { Text($0).foregroundStyle(JC.red).hairlineRow() }
+                Section {
+                    if let c = s.changes {
+                        row("Files changed", "\(c.filesChanged)")
+                        row("Added", "+\(c.insertions)")
+                        row("Removed", "-\(c.deletions)")
+                    } else {
+                        Text("No changes yet.").foregroundStyle(QI.textMuted).hairlineRow()
+                    }
+                } header: { SectionLabel("Changes") }
+                if let pr = s.pr {
+                    Section {
+                        row("Pull request", "#\(pr.number) \(pr.state.rawValue)")
+                        if pr.checksTotal > 0 { row("Checks", "\(pr.checksPassed) of \(pr.checksTotal) passed") }
+                        ForEach(pr.failing, id: \.self) { Text($0).foregroundStyle(QI.errorText).hairlineRow() }
+                    } header: { SectionLabel("Pull request") }
+                }
+                if let m = s.metrics {
+                    Section {
+                        if let c = m.contextPercent { row("Context", "\(Int(c.rounded()))%") }
+                        if let t = m.contextTokens, let w = m.contextWindow { row("Tokens", "\(t.formatted()) of \(w.formatted())") }
+                        if let h = m.cacheHitPercent ?? s.cacheHitRate.map({ $0 * 100 }) { row("Cache hit", "\(Int(h.rounded()))%") }
+                        if let cost = m.costUSD { row("Cost", cost.formatted(.currency(code: "USD"))) }
+                    } header: { SectionLabel("Context") }
+                }
+                Section {
+                    row("Model", s.metrics?.model ?? s.model.map { m in
+                        store.harnesses.first { $0.id == s.harnessID }?.models?.first { $0.id == m }?.label ?? m } ?? "Default")
+                    row("Effort", (s.metrics?.effort ?? s.effort)?.capitalized ?? "Default")
+                    row("Harness", store.harness(s.harnessID)?.displayName ?? s.harnessID)
+                    if let a = store.account(s.accountID)?.label { row("Account", a) }
+                } header: { SectionLabel("Model and effort") }
+                if let job = RemoteJobNotices.live(for: s.id, in: store.remoteJobs) {
+                    Section {
+                        row("Host", job.host)
+                        row("Job", RemoteJobNotices.stripText(job))
+                    } header: { SectionLabel("Remote job") }
                 }
             }
             .hairlineList()
-            .navigationTitle("Changes")
+            .navigationTitle(s.displayTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
+        .presentationBackground(QI.bg)
     }
 
     private func row(_ k: String, _ v: String) -> some View {
-        HStack { Text(k).foregroundStyle(JC.text2); Spacer(); Text(v).foregroundStyle(JC.text).monospacedDigit() }
+        HStack { Text(k).foregroundStyle(QI.textMuted); Spacer(); Text(v).foregroundStyle(QI.text).monospacedDigit().lineLimit(1) }
+            .accessibilityElement(children: .combine)
             .hairlineRow()
     }
 }
 
-/// The context line reads the session's metrics from `store.live`, so a metrics tick redraws this
-/// line and not the whole agent screen.
-private struct LiveContextLine: View {
-    var store: ClientStore
-    var session: Session
-    var line: (Session) -> String?
+/// Keep the worker's report alongside the separate verifier verdict.
+private struct TaskOutcome: View {
+    let task: BoardTask
     var body: some View {
-        if let text = line(store.withLive(session)) { Text(text).font(.footnote).foregroundStyle(JC.text2) }
+        DisclosureGroup {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(task.title).fontWeight(.semibold)
+                    if let note = task.note, !note.isEmpty { Text(note) }
+                    if let check = task.verification {
+                        if let note = check.note { Text(note).foregroundStyle(QI.textMuted) }
+                        ForEach(check.problems.indices, id: \.self) { index in
+                            Text(check.problems[index]).foregroundStyle(QI.errorText)
+                        }
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+            }.frame(maxHeight: 144)
+        } label: {
+            let state = task.verification.map { "Checks \($0.state.rawValue)" } ?? "Task update"
+            Text("#\(task.number) · \(state)").lineLimit(1)
+        }.font(QI.Typo.secondary)
     }
 }
 
-/// Under the message field in Terminal mode: what became of the last message sent from it. A delivered
-/// one stops showing after a minute.
-private struct TerminalDeliveryLine: View {
+private struct TerminalDeliveryLine<Actions: View>: View {
     var message: ReadableModel.Pending
+    @ViewBuilder var actions: () -> Actions
 
     var body: some View {
         TimelineView(.periodic(from: message.at, by: 30)) { ctx in
             if let text = text(now: ctx.date) {
-                Label(text, systemImage: icon)
-                    .font(.footnote).foregroundStyle(message.delivery == .missing ? JC.red : JC.text2)
-                    .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 24)
+                HStack {
+                    Label(text, systemImage: icon)
+                        .font(QI.Typo.secondary).foregroundStyle(message.delivery == .missing ? QI.errorText : QI.textMuted)
+                        .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                    actions()
+                }.padding(.horizontal, 20)
             }
         }
     }
@@ -392,10 +617,11 @@ private struct TerminalDeliveryLine: View {
     private func text(now: Date) -> String? {
         switch message.delivery {
         case .sending: "Sending"
-        case .checking: "Checking it reached the agent"
+        case .checking: message.reason ?? "Delivery unconfirmed. Check before resending."
         case .queued: "Waits until the agent is ready for it"
         case .missing: "Not delivered" + (message.reason.map { ": \($0)" } ?? "")
-        case .sent, .delivered: now.timeIntervalSince(message.at) < 60 ? "Delivered" : nil
+        case .sent: now.timeIntervalSince(message.at) < 60 ? "Sent to computer" : nil
+        case .delivered: now.timeIntervalSince(message.at) < 60 ? "Delivered" : nil
         }
     }
 
@@ -404,7 +630,8 @@ private struct TerminalDeliveryLine: View {
         case .sending, .checking: "arrow.up.circle"
         case .queued: "clock"
         case .missing: "exclamationmark.circle"
-        case .sent, .delivered: "checkmark.circle"
+        case .sent: "arrow.up.circle"
+        case .delivered: "checkmark.circle"
         }
     }
 }

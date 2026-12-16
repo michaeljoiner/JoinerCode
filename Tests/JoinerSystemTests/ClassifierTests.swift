@@ -53,4 +53,39 @@ import JoinerProtocol
     func notHeavy(command: String) {
         #expect(HeavyJobClassifier.classify(command) == nil, "\(command)")
     }
+
+    @Test(arguments: [
+        ("S=/private/tmp/claude-501/s/328203124221/scratchpad; df -h / | tail -1; ./gradlew -q :app:assembleDebug > $S/b.log 2>&1; echo $?",
+         "./gradlew -q :app:assembleDebug"),
+        ("cd /Users/me/Websites/tennis/.joiner/worktrees/r4 && xcodebuild -scheme App build", "xcodebuild -scheme App build"),
+        ("scripts/heavy.sh /Users/sam/Websites/app/scripts/sim-shot.sh build/shots/a.png", "sim-shot.sh build/shots/a.png"),
+        ("Gradle rebuild, tests and recapture (#26)", "Gradle rebuild, tests and recapture (#26)"),
+    ])
+    func labelsNameTheHeavyPart(_ command: String, _ label: String) {
+        #expect(HeavyJobClassifier.label(command) == label)
+    }
+
+    @Test(arguments: [
+        ("./gradlew :app:assembleDebug && adb install -r app.apk && adb exec-out screencap -p > a.png", "adb screencap"),
+        ("xcodebuild -scheme App build; sleep 60; xcrun simctl io booted screenshot s.png", "sleep 60"),
+        ("xcodebuild -scheme App build && xcrun simctl io booted screenshot s.png", "simctl io screenshot"),
+        ("./gradlew assembleDebug && adb shell uiautomator dump", "adb uiautomator"),
+    ])
+    func findsDeviceWorkBundledWithABuild(_ command: String, _ step: String) {
+        #expect(HeavyJobClassifier.bundledDeviceWork(command) == step)
+    }
+
+    @Test(arguments: [
+        "./gradlew :app:assembleDebug && adb install -r app.apk",
+        "adb exec-out screencap -p > a.png; sleep 30",
+        "xcodebuild -scheme App build; sleep 5",
+    ])
+    func leavesPlainBuildsAndPlainCapturesAlone(_ command: String) {
+        #expect(HeavyJobClassifier.bundledDeviceWork(command) == nil)
+    }
+
+    @Test func longLabelsAreCut() {
+        let l = HeavyJobClassifier.label("xcodebuild " + String(repeating: "-x ", count: 40), limit: 30)
+        #expect(l.count == 30 && l.hasSuffix("…"))
+    }
 }

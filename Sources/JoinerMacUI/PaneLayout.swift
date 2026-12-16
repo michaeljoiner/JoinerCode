@@ -8,7 +8,7 @@ import CoreGraphics
 enum PaneLayout {
     // MARK: Sidebar
 
-    static let sidebarDefault: CGFloat = 260
+    static let sidebarDefault: CGFloat = QI.Metric.sidebarWidth
     /// The full sidebar's width range. At its narrowest the names truncate; icons, dots and badges stay.
     static let sidebarRange: ClosedRange<CGFloat> = 150...420
     /// The icon rail the sidebar becomes when dragged narrower than its full minimum.

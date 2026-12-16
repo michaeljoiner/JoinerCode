@@ -2,10 +2,12 @@ package com.joinercode.android
 
 import com.joinercode.android.feed.Delivery
 import com.joinercode.android.feed.FeedItem
+import com.joinercode.android.feed.ReaderVisibility
 import com.joinercode.android.feed.FeedMerge
 import com.joinercode.android.feed.FeedModel
 import com.joinercode.android.feed.PeerRun
 import com.joinercode.android.feed.PreviewablePaths
+import com.joinercode.android.feed.ReadableThinking
 import com.joinercode.android.feed.ToolInfo
 import com.joinercode.android.protocol.Command
 import com.joinercode.android.protocol.JoinerWire
@@ -18,7 +20,10 @@ import com.joinercode.android.protocol.ReadableTurn
 import com.joinercode.android.protocol.ReadableTurnsPage
 import com.joinercode.android.store.RequestError
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -95,22 +100,22 @@ class FeedItemsTest {
         val thinking = tool("th", "Thinking")
         val turns = listOf(owner("u", "hi"), tool("t1"), thinking, tool("t2", "Read"), todos, agent("a", "ok"), peerIn, peerOut,
             ReadableTurn("e", "event", "Worked for 2m", event = ReadableEvent("duration")))
-        val clean = FeedItem.build(turns, isSubagent = false, detailed = false)
+        val clean = FeedItem.build(turns, isSubagent = false, visibility = ReaderVisibility.HIDE_SUCCESSFUL)
         assertEquals(listOf("u", "tools:t1", "plan", "a", "p#peer0", "p#peer1", "o"), clean.map { it.id })
         assertEquals(2, (clean[1] as FeedItem.Tools).turns.size)
         val first = (clean[4] as FeedItem.Peer).turn
         assertEquals("ready", first.text)
         assertEquals("kernel", first.event?.peer?.name)
-        val detailed = FeedItem.build(turns, isSubagent = false, detailed = true)
+        val detailed = FeedItem.build(turns, isSubagent = false, visibility = ReaderVisibility.SHOW_ALL)
         assertEquals(3, (detailed[1] as FeedItem.Tools).turns.size)
         assertTrue(detailed.last() is FeedItem.Event)
-        assertTrue(FeedItem.build(listOf(owner("u", "brief")), isSubagent = true, detailed = false).single() is FeedItem.Brief)
+        assertTrue(FeedItem.build(listOf(owner("u", "brief")), isSubagent = true, visibility = ReaderVisibility.HIDE_SUCCESSFUL).single() is FeedItem.Brief)
     }
 
     @Test fun peerRunsAndStamps() {
         fun inc(id: String, at: Instant) = ReadableTurn(id, "event", "m", at = at, event = ReadableEvent("peer", peer = ReadablePeer("kernel", "incoming")))
         fun out(id: String, to: String) = ReadableTurn(id, "tool", "s", at = t0.plusSeconds(1000), call = ReadableToolCall(input = "x", peer = ReadablePeer(to, "outgoing")))
-        val items = FeedItem.build(listOf(inc("i1", t0), inc("i2", t0), out("o1", "kernel"), out("o2", "shop")), false, true)
+        val items = FeedItem.build(listOf(inc("i1", t0), inc("i2", t0), out("o1", "kernel"), out("o2", "shop")), false, ReaderVisibility.SHOW_ALL)
         val (runs, stamps) = PeerRun.layout(items)
         assertEquals(PeerRun(first = true, last = false), runs["i1"])
         assertEquals(PeerRun(first = false, last = true), runs["i2"])
@@ -159,7 +164,7 @@ class FeedModelTest {
         model.refresh()
         assertEquals("Hello", model.state.value.turns[1].text)
         assertEquals(listOf("u1", "a1", "t1"), model.state.value.turns.map { it.id })
-        assertEquals(listOf("delta::", "delta:r1:a1"), asked)
+        assertEquals(listOf("delta:~50:", "delta:r1:a1"), asked)
         assertEquals(listOf("u1", "a1", "tools:t1"), model.state.value.items.map { it.id })
     }
 
@@ -174,8 +179,34 @@ class FeedModelTest {
         val model = FeedModel("s1", request = { c, _ -> asked += (c as Command.ReadableTurns).after; replies.removeFirst() },
             scope = this, decodeContext = coroutineContext)
         model.refresh(); model.refresh()
-        assertEquals(listOf("delta::", "delta:r1:a1", "delta::a1"), asked)
+        assertEquals(listOf("delta:~50:", "delta:r1:a1", "delta::a1"), asked)
         assertEquals("Hello world", model.state.value.turns.single().text)
+    }
+
+    @Test fun aCancelledCallerDoesNotStrandTheFirstPage() = runTest(StandardTestDispatcher()) {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val model = FeedModel("s1", request = { _, _ -> gate.await(); page(agent("a1", "hi"), revision = "r1") },
+            scope = this, decodeContext = coroutineContext)
+        val caller = launch { model.refresh() }
+        runCurrent()
+        caller.cancel()
+        // A change event's refresh while the first page is out only queues a follow-up.
+        launch { model.refresh() }
+        runCurrent()
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf("a1"), model.state.value.turns.map { it.id })
+    }
+
+    @Test fun aSlowFirstPageSaysSo() = runTest(StandardTestDispatcher()) {
+        val model = FeedModel("s1", request = { _, _ -> kotlinx.coroutines.delay(10_000); page(agent("a1", "hi")) },
+            scope = this, decodeContext = coroutineContext)
+        launch { model.refresh() }
+        advanceTimeBy(FeedModel.SLOW_AFTER_MS + 100)
+        assertTrue(model.state.value.slowFirstPage)
+        advanceUntilIdle()
+        assertFalse(model.state.value.slowFirstPage)
+        assertEquals(listOf("a1"), model.state.value.turns.map { it.id })
     }
 
     @Test fun mergeDropsGoneStreamingTurnsAndReplacesAnotherConversation() = runTest {
@@ -217,5 +248,102 @@ class FeedModelTest {
         val p = model.state.value.pending.single()
         assertEquals(Delivery.NOT_DELIVERED, p.delivery)
         assertEquals("this device is read-only", p.reason)
+    }
+
+    @Test fun sameRequestRetryKeepsRequestIDAndDeliberateResendMintsNewID() = runTest(StandardTestDispatcher()) {
+        val seenIDs = ArrayList<String>()
+        var call = 0
+        val model = FeedModel(
+            "s1",
+            request = { _, _ -> page(owner("u1", "first")) },
+            scope = this,
+            decodeContext = coroutineContext,
+            requestWithID = { c, _, rid ->
+                if (c is Command.Message) {
+                    seenIDs.add(rid)
+                    call += 1
+                    when (call) {
+                        1 -> throw RequestError(RequestError.LOST)
+                        2 -> throw RequestError("This message may already have arrived. Check the terminal before sending again.")
+                        else -> """{"delivery":"typed"}"""
+                    }
+                } else {
+                    page(owner("u1", "first"))
+                }
+            },
+        )
+        model.refresh()
+        model.deliver("deploy now")
+        val afterLoss = model.state.value.pending.single()
+        assertEquals(Delivery.CHECKING, afterLoss.delivery)
+        assertTrue(afterLoss.canRetrySameRequest)
+        val originalID = afterLoss.requestID
+
+        // Same-request retry reuses the exact original requestID.
+        model.retrySameRequest(afterLoss.id)
+        val afterAmbiguous = model.state.value.pending.single()
+        assertEquals(Delivery.CHECKING, afterAmbiguous.delivery)
+        assertFalse(afterAmbiguous.canRetrySameRequest)
+        assertEquals(listOf(originalID, originalID), seenIDs)
+        assertTrue(afterAmbiguous.reason?.contains("may already have arrived") == true)
+
+        // Deliberate resend mints a new requestID.
+        model.resend(afterAmbiguous.id)
+        val afterResend = model.state.value.pending.single()
+        assertEquals(Delivery.SENT, afterResend.delivery)
+        assertEquals(3, seenIDs.size)
+        assertTrue(seenIDs[2] != originalID)
+        assertEquals(seenIDs[2], afterResend.requestID)
+    }
+}
+
+class OwnerEchoAndThoughtTest {
+    private fun thought(id: String, text: String = "Thought", output: String, streaming: Boolean? = null) =
+        ReadableTurn(id, "tool", text, at = t0, tool = "Thinking", call = ReadableToolCall(output = output), streaming = streaming)
+
+    @Test fun theStandInOwnerTurnIsDroppedWhenTheNextPageNoLongerListsIt() = runTest {
+        val model = FeedModel("s1", request = { _, _ -> null }, scope = this, decodeContext = coroutineContext)
+        model.apply(ReadableTurnsPage(true, listOf(agent("a0", "ready")), "a0"), first = true)
+        // The daemon pushes a stand-in owner turn right after the send.
+        val echo = ReadableTurn("owner-echo-1", "owner", "hello", at = t0.plusSeconds(1), streaming = true)
+        model.apply(ReadableTurnsPage(true, listOf(agent("a0", "ready"), echo), "a0"))
+        assertEquals(listOf("a0", "owner-echo-1"), model.state.value.turns.map { it.id })
+        // Then a page with the real owner turn replaces it.
+        model.apply(ReadableTurnsPage(true, listOf(agent("a0", "ready"), owner("u9", "hello", t0.plusSeconds(1))), "u9"))
+        assertEquals(listOf("a0", "u9"), model.state.value.turns.map { it.id })
+        assertEquals(1, model.state.value.items.count { it is FeedItem.Owner })
+    }
+
+    @Test fun aRunOfThinkingBlocksIsOneRow() {
+        val turns = listOf(
+            owner("u", "go"),
+            thought("m1#0", "Thought for 3s", "first"),
+            thought("m1#1", "Thought", "second"),
+            thought("m1#2", "Thinking", "third", streaming = true),
+            tool("t1"),
+        )
+        val merged = ReadableThinking.merged(turns)
+        assertEquals(listOf("u", "m1#0", "t1"), merged.map { it.id })
+        val one = merged[1]
+        assertEquals(true, one.streaming)
+        assertEquals("first\n\nsecond\n\nthird", one.call?.output)
+        val items = FeedItem.build(turns, false, ReaderVisibility.SHOW_ALL)
+        assertEquals(1, items.filterIsInstance<FeedItem.Thinking>().size)
+    }
+
+    @Test fun mcpToolNamesAreShortened() {
+        assertEquals("claude-in-chrome: browser_batch", ToolInfo.displayName("mcp__claude-in-chrome__browser_batch"))
+        assertEquals("Bash", ToolInfo.displayName("Bash"))
+        assertEquals("github: create_issue #4", ToolInfo.shortened("mcp__github__create_issue #4"))
+        assertEquals("Ran tests", ToolInfo.shortened("Ran tests"))
+    }
+
+    @Test fun workingLineNamesWhatTheNewestTurnIsDoing() {
+        val running = ReadableTurn("t", "tool", "x", tool = "mcp__a__b", streaming = true)
+        assertEquals("Running a: b", ToolInfo.workingActivity(listOf(running), "reported"))
+        assertEquals("Thinking", ToolInfo.workingActivity(listOf(thought("m#0", output = "", streaming = true)), null))
+        assertEquals("Writing", ToolInfo.workingActivity(listOf(agent("a", "hi", streaming = true)), null))
+        assertEquals("reported", ToolInfo.workingActivity(listOf(agent("a", "hi")), " reported "))
+        assertNull(ToolInfo.workingActivity(emptyList(), " "))
     }
 }

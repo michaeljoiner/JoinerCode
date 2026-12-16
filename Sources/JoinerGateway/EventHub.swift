@@ -30,6 +30,8 @@ actor EventHub {
     private var lastLinkLeft: ContinuousClock.Instant?
     private var replyHandler: (@Sendable (ServerEvent) -> Void)?
     private var pushSink: AsyncStream<ServerEvent>.Continuation?
+    /// Features from the newest welcome the daemon sent this gateway. Nil until one arrives; kept across reconnects.
+    private(set) var daemonFeatures: [String]?
 
     init(socket: URL, capacity: Int, linger: Duration, log: @escaping @Sendable (String) -> Void) {
         self.socket = socket; self.capacity = capacity; self.linger = linger; self.log = log
@@ -54,7 +56,7 @@ actor EventHub {
         activate(forPhone: true)
         // `seq` comes from the phone: compare only, never add to it (UInt64.max + 1 traps).
         let resumed = transport != nil && (resume.map { Self.canResume($0, runID: runID, floor: ringFloor, next: nextSeq) } ?? false)
-        link.enqueue(.welcome(RemoteWelcome(runID: runID, resumed: resumed, readOnly: link.readOnly)))
+        link.enqueue(.welcome(RemoteWelcome(runID: runID, resumed: resumed, readOnly: link.readOnly, features: daemonFeatures)))
         if resumed {
             for frame in ring.frames(after: resume?.seq ?? 0, legacy: link.compatibility.needsRewrite) { link.enqueue(frame: frame) }
         } else {
@@ -142,6 +144,14 @@ actor EventHub {
 
     private func ingest(_ event: ServerEvent) {
         if case .reply = event { replyHandler?(event); return }
+        if case .welcome(_, _, let features) = event {
+            // Phones never see the daemon's welcome, but they get its features: a second welcome on each
+            // open link (builds that don't expect one ignore it), and every later welcome carries them.
+            daemonFeatures = features
+            for link in links.values {
+                link.enqueue(.welcome(RemoteWelcome(runID: runID, resumed: true, readOnly: link.readOnly, features: features)))
+            }
+        }
         if case .snapshot = event {} else if AllowList.hidden(event) { return }
         let clean = AllowList.sanitize(event)
         pushSink?.yield(clean)

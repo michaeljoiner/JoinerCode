@@ -1,5 +1,6 @@
 package com.joinercode.android.notify
 
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
@@ -10,7 +11,11 @@ import android.os.IBinder
 import com.joinercode.android.JoinerApp
 import com.joinercode.android.protocol.Attention
 import com.joinercode.android.protocol.Command
+import com.joinercode.android.protocol.SessionState
 import com.joinercode.android.store.RequestError
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 /**
@@ -25,9 +30,31 @@ class ConnectionService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val model = (application as JoinerApp).model
         val kept = model.links.value.map { it.computer.value }.filter { it.notifications }
-        startForeground(Notifier.ID_LINK, model.notifier.linkNotification(kept.map { it.name }), ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING)
-        if (!model.stayConnected.value || kept.isEmpty()) stopSelf()
+        val names = kept.map { it.name }
+        startForeground(Notifier.ID_LINK, model.notifier.linkNotification(names), ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING)
+        if (!model.stayConnected.value || kept.isEmpty()) { stopSelf(); return START_STICKY }
+        // The ongoing notification doubles as the running-agents summary: it re-posts only when the counts change.
+        val keptIDs = kept.map { it.id }.toSet()
+        summary?.cancel()
+        summary = model.scope.launch {
+            val stores = model.links.value.filter { it.id in keptIDs }.map { it.store.state }
+            if (stores.isEmpty()) return@launch
+            combine(stores) { all ->
+                val running = all.sumOf { st -> st.sessions.count { it.isRunning && (it.sessionState == SessionState.WORKING || it.sessionState == SessionState.STARTING) } }
+                val needs = all.flatMap { it.needsYou }
+                Triple(running, needs.size, needs.firstOrNull()?.first?.title)
+            }.distinctUntilChanged().collect { (running, needing, top) ->
+                getSystemService(NotificationManager::class.java).notify(Notifier.ID_LINK, model.notifier.linkNotification(names, running, needing, top))
+            }
+        }
         return START_STICKY
+    }
+
+    private var summary: Job? = null
+
+    override fun onDestroy() {
+        summary?.cancel()
+        super.onDestroy()
     }
 }
 
@@ -57,7 +84,8 @@ class NotificationActionReceiver : BroadcastReceiver() {
                     model.notifier.result(tag, when (verb) { "allow" -> "Allowed"; "deny" -> "Denied"; else -> "Answered" }, summary)
                 } catch (e: RequestError) {
                     val m = e.message?.lowercase() ?: ""
-                    if (m.contains("already resolved") || m.contains("stale")) {
+                    if (m.contains("already resolved") || m.contains("stale")
+                        || m.contains("no longer open") || m.contains("no longer on")) {
                         model.notifier.result(tag, "Already answered", "$summary was answered on $name or another device.")
                     } else {
                         model.notifier.result(tag, "Not sent", "$summary: ${e.message}")

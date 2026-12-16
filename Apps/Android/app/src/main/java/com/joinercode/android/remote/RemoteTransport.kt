@@ -352,6 +352,7 @@ class RemoteTransport(
         ch.setReadTimeout(0)
         _notPaired.value = false
         _readOnly.value = m.readOnly
+        m.features?.let { onEvent(ServerEvent.Welcome("", m.wireVersion, it)) }
         if (!m.resumed || runID != m.runID) lastSeq = 0
         runID = m.runID
         val at = System.currentTimeMillis()
@@ -406,7 +407,11 @@ class RemoteTransport(
                 pingSent.remove(m.id)?.let { _rttMs.value = System.currentTimeMillis() - it }
             }
             // The Mac flipped this phone's read-only switch while the link was open: it welcomes us again.
-            is RemoteMessage.Welcome -> _readOnly.value = m.readOnly
+            is RemoteMessage.Welcome -> {
+                _readOnly.value = m.readOnly
+                // The gateway sends the daemon's features in a later welcome, once the daemon has sent its own.
+                m.features?.let { onEvent(ServerEvent.Welcome("", m.wireVersion, it)) }
+            }
             else -> Unit
         }
     }
@@ -444,7 +449,9 @@ class RemoteTransport(
             if (watchdog?.isActive == true) return
             watchdog = scope.launch(Dispatchers.IO) {
                 delay(timeoutMs)
-                if (lastInbound < sentAt) {
+                // A big reply still arriving holds the pong behind it and counts as inbound only once
+                // whole: a record since the ping says the link is alive, so it isn't cut (and the reply lost).
+                if (lastInbound < sentAt && ch.lastRecordAt < sentAt) {
                     log("remote: no answer to a ping, reconnecting")
                     ch.close()
                 }

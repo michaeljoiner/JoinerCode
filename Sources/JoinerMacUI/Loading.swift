@@ -66,7 +66,7 @@ private struct PulseLayer: NSViewRepresentable {
         override init(frame: NSRect) {
             super.init(frame: frame)
             wantsLayer = true
-            layer?.backgroundColor = NSColor.white.withAlphaComponent(0.075).cgColor
+            layer?.backgroundColor = QI.nsColor(QI.Hex.text, alpha: (0.075, 0.075)).cgColor
             layer?.cornerCurve = .continuous
         }
         required init?(coder: NSCoder) { nil }

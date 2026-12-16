@@ -62,9 +62,9 @@ struct AgentTerminal: View {
                         .font(JC.mono(JC.Size.caption)).foregroundStyle(Color.primary.opacity(0.9))
                         .lineLimit(1).truncationMode(.middle)
                         .padding(.horizontal, 8).padding(.vertical, 4)
-                        .background(RoundedRectangle(cornerRadius: JC.Radius.chip, style: .continuous).fill(.black.opacity(0.75)))
+                        .background(RoundedRectangle(cornerRadius: JC.Radius.chip, style: .continuous).fill(QI.panel.opacity(0.95)))
                         .overlay(RoundedRectangle(cornerRadius: JC.Radius.chip, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
+                            .strokeBorder(QI.separator, lineWidth: 1))
                         .padding(8)
                         .allowsHitTesting(false)
                 }

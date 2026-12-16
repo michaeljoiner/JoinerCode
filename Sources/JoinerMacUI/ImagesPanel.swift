@@ -114,7 +114,7 @@ private struct ImageTile: View {
             .frame(height: JC.z(150))
             .clipShape(RoundedRectangle(cornerRadius: JC.Radius.row, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: JC.Radius.row, style: .continuous)
-                .strokeBorder(hover ? Color.white.opacity(0.22) : JC.Fill.hairline, lineWidth: 1))
+                .strokeBorder(hover ? QI.text.opacity(0.22) : JC.Fill.hairline, lineWidth: 1))
             HStack(spacing: JC.z(5)) {
                 Image(systemName: image.source.symbol).font(JC.ui(JC.Size.micro))
                 Text(image.source.title)

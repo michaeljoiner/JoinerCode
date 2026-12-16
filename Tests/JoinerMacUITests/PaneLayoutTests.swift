@@ -2,6 +2,7 @@ import Foundation
 import CoreGraphics
 import Testing
 import SwiftUI
+import AppKit
 import JoinerTerminal
 @testable import JoinerMacUI
 
@@ -102,22 +103,44 @@ import JoinerTerminal
 /// by side terminals.
 @MainActor
 @Suite struct EdgeToEdgeTests {
-    @Test func backdropIsTheOpaqueStylesOwnColor() {
+    @Test func windowIsOneBlackOnOneCurve() {
+        // Solid (the default) is opaque pure black; toward Clear the black fades on one straight line.
+        #expect(GlassSettings.defaultValue == 0)
+        #expect(GlassSettings.blackAlpha(for: 0) == 1)
+        #expect(GlassSettings.blackAlpha(for: 1) == 0.75)
+        #expect(abs(GlassSettings.blackAlpha(for: 0.5) - 0.875) < 1e-9)
+        #expect(GlassSettings.blackAlpha(for: -1) == 1 && GlassSettings.blackAlpha(for: 2) == 0.75)
+        // The main pane adds nothing over the window's black, so it matches the sidebar at every setting.
+        for t in stride(from: 0.0, through: 1.0, by: 0.1) {
+            let content = GlassParams(role: .content, intensity: t)
+            #expect(content.baseAlpha == 0 && content.lift == 0 && content.kind == .none)
+        }
+        // The terminal is clear over that black.
         let oled = TerminalStyle.preset(.oled, seeds: TerminalStyleTheme.seeds)
-        #expect(TerminalBackdrop.color(for: oled) == Color(.sRGB, red: 0, green: 0, blue: 0))
-        let classic = TerminalStyle.preset(.classic)
-        let bg = classic.dark.background
-        #expect(TerminalBackdrop.color(for: classic) == Color(.sRGB, red: Double(bg.red) / 255, green: Double(bg.green) / 255, blue: Double(bg.blue) / 255))
-        // Glass shows the window: no backdrop, the pane keeps its shade.
-        #expect(TerminalBackdrop.color(for: .preset(.glass)) == nil)
+        #expect(oled.backgroundOpacity == 0)
+        // A saved Classic or Glass choice loads as the one style.
+        let saved = try? JSONEncoder().encode(["preset": "glass", "fontFamily": "Menlo"])
+        let choice = TerminalStyleChoice.decode(saved)
+        #expect(choice.preset == .oled && choice.fontFamily == "Menlo")
     }
 
-    @Test func onlyTheAgentsPageIsOnTheTerminalsColor() {
-        #expect(TerminalBackdrop.showsColumn(.project("p"), page: nil))
-        #expect(TerminalBackdrop.showsColumn(.project("p"), page: .agents))
-        #expect(!TerminalBackdrop.showsColumn(.project("p"), page: .instructions))
-        #expect(!TerminalBackdrop.showsColumn(.overview, page: nil))
-        #expect(!TerminalBackdrop.showsColumn(.builds, page: .agents))
+    @Test func baseTokensArePureBlackAndLiftsStayNearBlack() throws {
+        func dark(_ c: NSColor) throws -> (Double, Double, Double) {
+            var out: (Double, Double, Double) = (0, 0, 0)
+            NSAppearance(named: .darkAqua)?.performAsCurrentDrawingAppearance {
+                if let s = c.usingColorSpace(.sRGB) { out = (s.redComponent, s.greenComponent, s.blueComponent) }
+            }
+            return out
+        }
+        for pair in [QI.Hex.bg, QI.Hex.sidebar] { #expect(pair.dark == 0x000000) }
+        // Lifts on black: visible, but well short of mid-gray.
+        for pair in [QI.Hex.panel, QI.Hex.inset] {
+            let (r, g, b) = try dark(QI.nsColor(pair))
+            #expect(max(r, g, b) > 0.03 && max(r, g, b) < 0.16)
+        }
+        // Text keeps its contrast on black.
+        let (r, _, _) = try dark(QI.nsColor(QI.Hex.textMuted))
+        #expect(r > 0.55)
     }
 
     @Test func splitTerminalsAreDividedByHairlines() {

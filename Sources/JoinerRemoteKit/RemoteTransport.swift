@@ -16,6 +16,9 @@ private final class Shared: Sendable {
     let attachments = Locked<[String: [UUID: AsyncStream<Data>.Continuation]]>([:])
     let readOnly = Locked<Bool>(false)
     let readOnlyChanges = Fanout<Bool>()
+    /// The daemon's features from the last welcome that carried them (`RemoteWelcome.features`).
+    let features = Locked<[String]?>(nil)
+    let featureChanges = Fanout<[String]>()
 
     func setConnected(_ up: Bool) {
         let changed = connected.withLock { c -> Bool in let was = c; c = up; return was != up }
@@ -30,6 +33,13 @@ private final class Shared: Sendable {
     func setReadOnly(_ on: Bool) {
         let changed = readOnly.withLock { c -> Bool in let was = c; c = on; return was != on }
         if changed { readOnlyChanges.yield(on) }
+    }
+
+    /// Older gateways send no features: nil leaves the last known set alone.
+    func setFeatures(_ list: [String]?) {
+        guard let list else { return }
+        let changed = features.withLock { f -> Bool in let was = f; f = list; return was != list }
+        if changed { featureChanges.yield(list) }
     }
 }
 
@@ -94,6 +104,12 @@ public final class RemoteTransport: DaemonTransport, Sendable {
         shared.readOnlyChanges.stream(initial: shared.readOnly.withLock { $0 })
     }
 
+    /// The daemon's features (`DaemonFeature`) as the gateway reports them, now if known and on every
+    /// change. Gateways that predate `RemoteWelcome.features` never yield.
+    public func featureLists() -> AsyncStream<[String]> {
+        shared.featureChanges.stream(initial: shared.features.withLock { $0 })
+    }
+
     /// Attach refusals from the Mac (for example "limit" when too many terminals are open). The
     /// session's `attach` stream also ends.
     public func attachFailures() -> AsyncStream<RemoteAttachFailure> {
@@ -145,6 +161,10 @@ private actor Core {
     static let maxPingGap: Duration = .seconds(60)
     /// After the Mac said this device isn't paired, wait this long (or for a nudge) before trying again.
     static let notPairedPause: Double = 3600
+    /// Back from the background after at least this long: redial instead of probing the old link. The
+    /// last keepalive can be up to `maxPingGap` old when the app leaves, so the Mac's two minute cutoff
+    /// may already have passed by about a minute.
+    static let staleAfterBackground: Duration = .seconds(45)
 
     let mac: PairedMac
     let keys: DeviceKeyStore
@@ -173,6 +193,8 @@ private actor Core {
     private var watchdog: Task<Void, Never>?
     private var lastInbound: ContinuousClock.Instant?
     private var lastPing: ContinuousClock.Instant?
+    /// When the app last went to the background, while it stays there.
+    private var backgroundedAt: ContinuousClock.Instant?
 
     init(mac: PairedMac, keys: DeviceKeyStore, appVersion: String, dialer: any RemoteDialer, shared: Shared) {
         self.mac = mac; self.keys = keys; self.appVersion = appVersion; self.dialer = dialer; self.shared = shared
@@ -234,9 +256,21 @@ private actor Core {
         let was = foreground
         foreground = on
         if on {
+            let away = backgroundedAt.map { ContinuousClock.now - $0 }
+            backgroundedAt = nil
+            // A suspended app sends nothing and the Mac closes a link that is silent for two minutes, so
+            // after a longer stay in the background the old link is almost always gone. Probing it first
+            // held every screen for the probe's 8 seconds before the redial even started: redial now.
+            if !was, let away, away >= Self.staleAfterBackground, let ch = channel {
+                backoff.reset()
+                kicked = true
+                ch.close()
+                return
+            }
             startPinging()
             if !was { nudge() }
         } else {
+            if was { backgroundedAt = .now }
             pingTask?.cancel(); pingTask = nil
         }
     }
@@ -365,6 +399,7 @@ private actor Core {
         guard case .message(.welcome(let w)) = first else { ch.close(); throw RemoteError.badFrame }
         shared.setNotPaired(false)
         shared.setReadOnly(w.readOnly)
+        shared.setFeatures(w.features)
         lastPing = nil
         lastInbound = .now
         if !w.resumed || runID != w.runID { lastSeq = 0 }
@@ -431,6 +466,7 @@ private actor Core {
         case .welcome(let w):
             // A second welcome on an open link: the Mac changed what this device may do.
             shared.setReadOnly(w.readOnly)
+            shared.setFeatures(w.features)
         default:
             break
         }
@@ -485,6 +521,17 @@ private actor Core {
 
     private func watchdogFired() {
         watchdog = nil
+        // A big reply still arriving holds the pong behind it, and counts as inbound only once whole:
+        // records that came in after the probe went out say the link is alive, so it isn't cut (and the
+        // reply lost). The watch goes on from the newest record: if records stop, the link is closed a
+        // ping timeout later. Records from before the probe prove nothing (a socket gone silent since).
+        if liveness.isDead(at: .now), let at = channel?.lastRecordAt, let sent = lastPing, at > sent,
+           ContinuousClock.now - at < Self.pingTimeout {
+            liveness.inbound()
+            liveness.probeSent(at: at, timeout: Self.pingTimeout)
+            armWatchdog()
+            return
+        }
         if liveness.isDead(at: .now) {
             channel?.close()
         } else {

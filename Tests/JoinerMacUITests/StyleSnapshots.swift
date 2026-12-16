@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import Testing
 import JoinerProtocol
+import JoinerCore
 @testable import JoinerMacUI
 
 /// Renders the shared controls to PNG for a look by eye. Writes only when JOINER_SNAPSHOT_DIR is set,
@@ -33,6 +34,20 @@ import JoinerProtocol
         })
     }
 
+    /// A table with long cells in a Reader-width column: cells wrap, nothing runs past the edge, and the
+    /// header and stripes shade whole rows.
+    @Test func readerTableWraps() throws {
+        let raw = """
+        | Ad group | Old | New |
+        |---|---|---|
+        | Listen | Ad-Free Audio Bible App | 8 Natural Voices With Plus |
+        | Listen | Free to use with no ads and no account. Read 43 translations and listen to three. | New to Plus? Try the yearly plan free for 7 days and hear all 8 voices. |
+        | Daily | Bible Reading Plans, Free | 7 Days Free on Plus Yearly |
+        """
+        let table = try #require(JoinerCore.MarkdownTable.parse(raw))
+        try render("reader-table", ReaderMarkdownTableCard(table: table, raw: raw, dark: true, scale: 1).frame(width: 760))
+    }
+
     @Test func emptyState() throws {
         try render("empty-state", EmptyStateView(text: "No agents in bible yet", actionTitle: "New agent") {}
             .frame(width: 420))
@@ -48,7 +63,7 @@ import JoinerProtocol
                 DisclosureChevron(open: false)
                 DisclosureChevron(open: true)
             }
-            Text("Overview").pageTitle()
+            Text("Needs you").pageTitle()
             Button("Continue") {}.buttonStyle(RectButtonStyle(kind: .primary))
         }
         .frame(width: 360))
@@ -93,22 +108,62 @@ import JoinerProtocol
         try render("usage", UsageReportBody(report: report, isLive: { _ in true }, open: { _ in }).frame(width: 900))
     }
 
-    private func overview(_ snapshot: OverviewSnapshot, sessions: [Session], devices: [DeviceLease] = [],
-                          width: CGFloat) -> some View {
+    /// Claude Code beside Codex and Antigravity: GPT and Gemini tokens counted with no units, a "By agent" table.
+    @Test func usageAcrossAgents() throws {
+        let day: TimeInterval = 86_400
+        let start = Calendar.current.startOfDay(for: Date(timeIntervalSince1970: 1_794_000_000))
+        func t(_ r: Int, _ k: Int) -> UsageTokens { UsageTokens(requests: r, input: k * 50, cacheWrite5m: k * 80, cacheRead: k * 800, output: k * 20) }
+        let opus = UsageRow(id: "claude-opus-5-5", label: "Opus 5.5", tokens: t(900, 40_000), units: 182.4)
+        let gpt = UsageRow(id: "gpt-6-luna", label: "gpt-6-luna", tokens: t(500, 30_000), units: 0, unpriced: true)
+        let gemini = UsageRow(id: "gemini-4-neon-high", label: "gemini-4-neon-high", tokens: t(80, 6_000), units: 0, unpriced: true)
+        let days = (0..<7).map { i in
+            UsageDay(id: "d\(i)", start: start.addingTimeInterval(Double(i) * day),
+                     models: [UsageRow(id: opus.id, label: opus.label, tokens: t(100, 5_000), units: Double(10 + i * 4)),
+                              UsageRow(id: gpt.id, label: gpt.label, tokens: t(60, 4_000 + i * 300), units: 0, unpriced: true),
+                              UsageRow(id: gemini.id, label: gemini.label, tokens: t(10, 800), units: 0, unpriced: true)])
+        }
+        let bands = UsageBand.bounds.map { UsageBand(id: $0.id, label: $0.label, lower: $0.lower, upper: $0.upper, tokens: t(100, 4_000), units: 30) }
+        let report = UsageReport(
+            from: start, to: start.addingTimeInterval(7 * day), generatedAt: start.addingTimeInterval(7 * day),
+            totals: UsageRow(id: "total", label: "Total", tokens: t(1_480, 76_000), units: 182.4, unpriced: true),
+            days: days, models: [opus, gpt, gemini],
+            roles: [UsageRow(id: "worker", label: "Workers", tokens: t(1_480, 76_000), units: 182.4, unpriced: true)],
+            projects: [UsageRow(id: "p1", label: "bible", tokens: t(1_480, 76_000), units: 182.4, unpriced: true)],
+            bands: bands,
+            topSessions: [UsageSessionRow(id: "s1", name: "reader", projectID: nil, projectName: "bible", role: "worker",
+                                          model: "Opus 5.5", tokens: t(300, 9_000), units: 41.2, peakContext: 212_000, agent: "Claude Code"),
+                          UsageSessionRow(id: "s2", name: "parser", projectID: nil, projectName: "bible", role: "worker",
+                                          model: "gpt-6-luna", tokens: t(500, 30_000), units: 0, peakContext: 98_000, agent: "Codex")],
+            limitStops: [], compactions: 0, coverage: "Agents launched by JoinerCode.",
+            agents: [UsageRow(id: "claude", label: "Claude Code", tokens: t(900, 40_000), units: 182.4),
+                     UsageRow(id: "codex", label: "Codex", tokens: t(500, 30_000), units: 0, unpriced: true),
+                     UsageRow(id: "agy", label: "Antigravity", tokens: t(80, 6_000), units: 0, unpriced: true)])
+        #expect(report.hasUnpriced)
+        try render("usage-agents", UsageReportBody(report: report, isLive: { _ in true }, open: { _ in }).frame(width: 900))
+    }
+
+    @Test func usageColorsAreSteadyAndKeepClaudesAccents() {
+        #expect(UsageModelColor.color(for: "Opus 5.5") == JC.blue)
+        #expect(UsageModelColor.color(for: "gpt-6-luna") == UsageModelColor.color(for: "gpt-5.5-codex"))
+        #expect(UsageModelColor.color(for: "gpt-6-luna") != JC.idle)
+        #expect(UsageModelColor.color(for: "kimi-k3") == UsageModelColor.color(for: "kimi-k3"))
+        #expect(UsageModelColor.stableIndex("kimi-k3", count: 6) == UsageModelColor.stableIndex("kimi-k3", count: 6))
+        #expect(UsageModelColor.color(for: "Unknown model") == JC.idle)
+        #expect(UsageAgentColor.color(for: "claude") == JC.claude)
+        #expect(UsageAgentColor.color(for: "codex") != UsageAgentColor.color(for: "agy"))
+    }
+
+    private func inbox(_ snapshot: OverviewSnapshot, working: Int = 3, width: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 22) {
-            Text("Overview").pageTitle()
-            OverviewBody(snapshot: snapshot, actions: .none, live: OverviewFixtures.live(sessions),
-                         devices: devices, deviceLimit: 2, holderName: { id in sessions.first { $0.id == id }?.title }) { EmptyView() }
+            Text("Needs you").pageTitle()
+            OverviewBody(snapshot: snapshot, working: working, actions: .none, live: OverviewFixtures.live(OverviewFixtures.sessions))
         }
         .padding(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
         .frame(width: width, alignment: .topLeading)
     }
 
-    @Test func overviewBusy() throws {
-        let sessions = OverviewFixtures.sessions
-        let devices = [DeviceLease(id: "duo", platform: .ios, name: "iPhone Duo", holderSessionID: "b-agent1")]
-        try render("overview-busy", overview(OverviewFixtures.snapshot(), sessions: sessions, devices: devices, width: 1180))
-        try render("overview-busy-narrow", overview(OverviewFixtures.snapshot(), sessions: sessions, devices: devices, width: 760))
+    @Test func inboxBusy() throws {
+        try render("inbox-busy", inbox(OverviewFixtures.snapshot(), width: 760))
     }
 
     /// The slim sidebar: icons only, one project needing you, one selected.
@@ -118,22 +173,18 @@ import JoinerProtocol
             RailProject(id: "p2", name: "jobs", colorHex: "#E5A23B", selected: true),
             RailProject(id: "p3", name: "JoinerCode", colorHex: "#3FB68B"),
         ]
-        try render("sidebar-rail", SidebarRail(attentionCount: 2, projects: projects, openMenu: .constant(nil), scrolls: false) { _ in EmptyView() }
+        try render("sidebar-rail", SidebarRail(attentionCount: { 2 }, projects: projects, openMenu: .constant(nil), scrolls: false) { _ in EmptyView() }
             .frame(height: 520)
             .background(JC.Fill.card))
     }
 
-    @Test func overviewEmpty() throws {
-        let quiet = [OverviewFixtures.bible, OverviewFixtures.jobs]
-        try render("overview-empty", overview(OverviewFixtures.snapshot(projects: quiet, sessions: [], attention: [], proposals: [],
-                                                                         accounts: []), sessions: [], width: 1000))
-        try render("overview-no-projects", overview(OverviewFixtures.snapshot(projects: [], sessions: [], attention: [],
-                                                                              proposals: [], accounts: []), sessions: [], width: 1000))
+    @Test func inboxEmpty() throws {
+        try render("inbox-empty", inbox(OverviewFixtures.snapshot(sessions: [], attention: [], proposals: []), working: 0, width: 760))
     }
 }
 
 /// The whole window hosted for real with the Overview fixtures, at a wide (1800 pt) and a narrow (1100 pt)
-/// size: Overview, an agent's terminal with its attention card, the build queue, side panels and Usage.
+/// size: Inbox, an agent's terminal with its attention card, the build queue, side panels and Usage.
 /// Writes only when JOINER_SNAPSHOT_DIR is set.
 @MainActor
 @Suite(.serialized) struct WindowSnapshots {
@@ -144,14 +195,15 @@ import JoinerProtocol
     static var dir: String? { ProcessInfo.processInfo.environment["JOINER_SNAPSHOT_DIR"] }
 
     static func host(_ selection: Selection, width: CGFloat, height: CGFloat, agent: SessionID? = nil,
-                     attention extra: [Attention] = [],
+                     attention extra: [Attention] = [], quiet: Bool = false,
                      system: SystemSnapshot? = nil, setup: (AppModel) -> Void = { _ in }) async -> AppAtRestPerfTests.Hosted {
         let model = AppModel(offline: ())
-        let list = AppAtRestPerfTests.sessions
+        // Quiet: no go-ahead messages either, so the Inbox is truly empty.
+        let list = quiet ? AppAtRestPerfTests.sessions.map { var s = $0; s.lastMessage = nil; return s } : AppAtRestPerfTests.sessions
         model.store.apply(.snapshot(FullState(projects: [F.bible, F.tennis, F.mow, F.walkie, F.jobs], accounts: F.accounts,
-                                              sessions: list, attention: F.attention + extra, system: system ?? AppAtRestPerfTests.system(0.2),
+                                              sessions: list, attention: quiet ? [] : F.attention + extra, system: system ?? AppAtRestPerfTests.system(0.2),
                                               policy: .recommended,
-                                              tasks: [], proposals: F.proposals)))
+                                              tasks: [], proposals: quiet ? [] : F.proposals)))
         model.rebuildRows()
         if let agent, let s = list.first(where: { $0.id == agent }) { model.selectedSession[s.projectID] = s.id }
         model.selection = selection
@@ -181,8 +233,11 @@ import JoinerProtocol
                                               AttentionOption(id: "2", label: "Only the smoke test", keystrokes: "2")],
                                     acceptsText: true, createdAt: F.ago(2))
 
-    @Test func overview() async throws {
-        for (n, w, h) in Self.sizes { try await Self.shoot(await Self.host(.overview, width: w, height: h), "overview-\(n)") }
+    @Test func inbox() async throws {
+        for (n, w, h) in Self.sizes {
+            try await Self.shoot(await Self.host(.overview, width: w, height: h, attention: [Self.question]), "inbox-\(n)")
+            try await Self.shoot(await Self.host(.overview, width: w, height: h, quiet: true), "inbox-empty-\(n)")
+        }
     }
 
     @Test func terminalBanner() async throws {
@@ -290,6 +345,25 @@ import JoinerProtocol
 
     @Test func usageLoading() async throws {
         try await Self.shoot(await Self.host(.usage, width: 1800, height: 1000), "usage-loading-wide")
+    }
+
+    /// The whole window one black at Solid and at 0.7: Overview, an agent's terminal and an agent in
+    /// the Reader. The host's gray stands in for the desktop, so at 0.7 every region shows it evenly.
+    @Test func pureBlack() async throws {
+        guard Self.dir != nil else { return }
+        let d = UserDefaults.standard
+        let saved = d.object(forKey: GlassSettings.key)
+        defer { if let saved { d.set(saved, forKey: GlassSettings.key) } else { d.removeObject(forKey: GlassSettings.key) } }
+        for t in [0.0, 0.7] {
+            d.set(t, forKey: GlassSettings.key)
+            let label = "black-\(Int(t * 100))"
+            try await Self.shoot(await Self.host(.overview, width: 1440, height: 900), label + "-overview")
+            try await Self.shoot(await Self.host(.project(F.bible.id), width: 1440, height: 900, agent: "b-reader"),
+                                 label + "-terminal")
+            try await Self.shoot(await Self.host(.project(F.bible.id), width: 1440, height: 900, agent: "b-reader") { m in
+                if var s = m.store.session("b-reader") { s.chatMode = true; m.store.apply(.sessionUpserted(s)) }
+            }, label + "-reader")
+        }
     }
 }
 

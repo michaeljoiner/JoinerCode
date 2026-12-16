@@ -88,4 +88,14 @@ import JoinerSystem
         #expect(XcodeMCP.heavyCommand(forTool: XcodeMCP.toolPrefix + "DeviceInteractionStartSession",
                                       input: ["deviceIdentifier": ""]) == nil)
     }
+
+    @Test func aBuildBundledWithCapturesIsTurnedBackOnceThenLetThrough() async {
+        let gov = SystemGovernor(admission: admission(), holdTimeout: .milliseconds(200))
+        let cmd = "./gradlew :app:assembleDebug && adb exec-out screencap -p > a.png"
+        guard case .deny(let why) = await gov.acquireHeavySlot(sessionID: "s1", command: cmd, onWait: { _ in }) else {
+            Issue.record("expected a deny"); return
+        }
+        #expect(why.contains("adb screencap"))
+        #expect(await gov.acquireHeavySlot(sessionID: "s1", command: cmd, onWait: { _ in }) == .allow)
+    }
 }

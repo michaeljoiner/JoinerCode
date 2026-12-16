@@ -160,16 +160,21 @@ final class ThumbnailCache: @unchecked Sendable {
 
     func load(_ path: String, maxPixel: Int = 360) async -> NSImage? {
         if let hit = cached(path) { return hit }
-        let result = await Task.detached(priority: .utility) { () -> SendableImage? in
+        let img = await Self.decode(path, maxPixel: maxPixel)
+        if let img { cache.setObject(img, forKey: path as NSString) }
+        return img
+    }
+
+    /// Decodes a bounded thumbnail off the main thread without consulting or writing the shared cache.
+    static func decode(_ path: String, maxPixel: Int = 360) async -> NSImage? {
+        await Task.detached(priority: .utility) { () -> SendableImage? in
             let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                                          kCGImageSourceCreateThumbnailWithTransform: true,
                                          kCGImageSourceThumbnailMaxPixelSize: maxPixel]
             guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
                   let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
             return SendableImage(NSImage(cgImage: cg, size: NSSize(width: cg.width / 2, height: cg.height / 2)))
-        }.value
-        if let img = result?.image { cache.setObject(img, forKey: path as NSString) }
-        return result?.image
+        }.value?.image
     }
 }
 
@@ -187,7 +192,7 @@ struct ShotThumb: View {
             } else if shot.path == nil {
                 DemoShot(shot: shot)
             } else {
-                Rectangle().fill(Color.white.opacity(0.05))
+                Rectangle().fill(QI.text.opacity(0.05))
             }
         }
         .frame(width: width, height: height)
@@ -213,7 +218,7 @@ struct DemoShot: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(hex: "#0b0b0d"))
                 .clipShape(UnevenRoundedRectangle(topLeadingRadius: 12, topTrailingRadius: 12))
-                .overlay(UnevenRoundedRectangle(topLeadingRadius: 12, topTrailingRadius: 12).strokeBorder(Color(hex: "#2c2c2e"), lineWidth: 3))
+                .overlay(UnevenRoundedRectangle(topLeadingRadius: 12, topTrailingRadius: 12).strokeBorder(QI.separator, lineWidth: 3))
                 .padding(.horizontal, 12)
         }
         .padding(.top, 10)

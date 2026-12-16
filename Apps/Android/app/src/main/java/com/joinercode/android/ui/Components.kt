@@ -17,7 +17,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.border
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -43,14 +52,65 @@ import java.time.format.FormatStyle
 
 /** A turning ring while the agent works; it only animates while on screen. */
 @Composable
-fun SpinningRing(color: Color, size: Dp = 13.dp) {
+fun SpinningRing(color: Color, size: Dp = QI.Metric.markSpinner, stroke: Dp? = null) {
     val t = rememberInfiniteTransition(label = "ring")
     val angle = t.animateFloat(0f, 360f, infiniteRepeatable(tween(1100, easing = LinearEasing), RepeatMode.Restart), label = "angle")
     Canvas(Modifier.size(size)) {
-        val w = this.size.minDimension * 0.16f
-        drawArc(color.copy(alpha = 0.25f), 0f, 360f, false, style = Stroke(w))
+        val w = stroke?.toPx() ?: (this.size.minDimension * 0.16f)
+        drawArc(color.copy(alpha = QI.Metric.markSpinnerTrackAlpha), 0f, 360f, false, style = Stroke(w))
         drawArc(color, angle.value, 100f, false, style = Stroke(w, cap = StrokeCap.Round))
     }
+}
+
+/**
+ * The one status mark on an agent row (5.3.2): a spinner while working, an attention dot with its halo when
+ * it needs you, a muted check when done, an error dot when it failed, an hourglass while held, a pause glyph
+ * when parked. Color only for needs you and failures.
+ */
+@Composable
+fun StatusMarkView(mark: StatusMark, description: String?) {
+    val q = JC.qi
+    val sem = Modifier.semantics { if (description != null) contentDescription = description }
+    val box = QI.Metric.markDot + QI.Metric.markHalo * 2
+    when (mark) {
+        StatusMark.NONE -> Unit
+        StatusMark.SPINNER -> Box(sem.size(box), contentAlignment = Alignment.Center) {
+            SpinningRing(q.accent, QI.Metric.markSpinner, QI.Metric.markSpinnerStroke)
+        }
+        StatusMark.ATTENTION -> Box(sem.size(box), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(box).clip(CircleShape).background(q.attentionHalo))
+            Box(Modifier.size(QI.Metric.markDot).clip(CircleShape).background(q.attention))
+        }
+        StatusMark.FAILED -> Box(sem.size(box), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(QI.Metric.markDot).clip(CircleShape).background(q.error))
+        }
+        StatusMark.CHECK -> Icon(Icons.Filled.Check, null, sem.size(box), tint = q.textMuted)
+        StatusMark.HOURGLASS -> Canvas(sem.size(box)) {
+            val w = size.width; val h = size.height; val line = w * 0.1f
+            val top = Path().apply { moveTo(w * 0.22f, h * 0.12f); lineTo(w * 0.78f, h * 0.12f); lineTo(w * 0.5f, h * 0.5f); close() }
+            val bottom = Path().apply { moveTo(w * 0.5f, h * 0.5f); lineTo(w * 0.78f, h * 0.88f); lineTo(w * 0.22f, h * 0.88f); close() }
+            drawPath(top, q.textMuted, style = Stroke(line))
+            drawPath(bottom, q.textMuted)
+        }
+        StatusMark.PAUSE -> Canvas(sem.size(box)) {
+            val w = size.width; val h = size.height
+            drawRect(q.textMuted, Offset(w * 0.24f, h * 0.18f), Size(w * 0.18f, h * 0.64f))
+            drawRect(q.textMuted, Offset(w * 0.58f, h * 0.18f), Size(w * 0.18f, h * 0.64f))
+        }
+    }
+}
+
+/** A small rounded label: the state chip ("Needs you", "Failed") or quiet status text. */
+@Composable
+fun StateChipView(chip: StateChip) {
+    val q = JC.qi
+    val (ink, edge) = when (chip) {
+        StateChip.NEEDS_YOU -> q.attentionText to q.attention.copy(alpha = 0.4f)
+        StateChip.FAILED -> q.errorText to q.error.copy(alpha = 0.4f)
+        else -> q.textMuted to q.separator
+    }
+    Text(chip.text, Modifier.border(1.dp, edge, RoundedCornerShape(QI.Metric.radiusPill))
+        .padding(horizontal = 8.dp, vertical = 2.dp), style = QI.Typo.chip, color = ink, maxLines = 1)
 }
 
 /** What an agent is doing at a glance: shapes differ as well as colours, as on the Mac. */
@@ -68,7 +128,7 @@ fun StateBadge(state: SessionState, size: Dp = 13.dp) {
                     SessionState.READY -> drawCircle(color, r * 0.85f, style = Stroke(r * 0.28f))
                     SessionState.EXITED, SessionState.PARKED -> {
                         drawCircle(color, r)
-                        drawRect(Color.Black.copy(alpha = 0.55f), topLeft = center.copy(x = center.x - r * 0.38f, y = center.y - r * 0.38f),
+                        drawRect(c.qi.bg.copy(alpha = 0.55f), topLeft = center.copy(x = center.x - r * 0.38f, y = center.y - r * 0.38f),
                             size = androidx.compose.ui.geometry.Size(r * 0.76f, r * 0.76f))
                     }
                     else -> drawCircle(color, r)
@@ -89,7 +149,7 @@ fun StateLabel(session: Session) {
             limited ?: state.label,
             fontSize = 13.sp,
             fontWeight = if (state == SessionState.NEEDS_INPUT || state == SessionState.ERROR) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (limited != null) c.orange else state.labelColor(c),
+            color = if (limited != null) c.text2 else state.labelColor(c),
             maxLines = 1,
         )
     }
@@ -126,33 +186,34 @@ fun HarnessMark(colorHex: String?, glyph: String, size: Dp = 28.dp) {
     }
 }
 
+/** A list section label, in sentence case in code and drawn uppercase (5.1.2). */
 @Composable
 fun SectionLabel(text: String, color: Color = JC.c.text2, modifier: Modifier = Modifier) {
-    Text(text, modifier = modifier, color = color, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+    Text(text.uppercase(), modifier = modifier, color = color, style = QI.Typo.section, letterSpacing = 0.6.sp)
 }
 
 @Composable
 fun PrimaryButton(text: String, modifier: Modifier = Modifier, tint: Color = JC.c.accent, ink: Color = JC.c.onAccent,
                   enabled: Boolean = true, onClick: () -> Unit) {
-    Button(onClick, modifier.heightIn(min = 50.dp), enabled = enabled, shape = RoundedCornerShape(16.dp),
+    Button(onClick, modifier.heightIn(min = QI.Metric.buttonHeight), enabled = enabled, shape = RoundedCornerShape(QI.Metric.radiusButton),
         colors = ButtonDefaults.buttonColors(containerColor = tint, contentColor = ink)) {
-        Text(text, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(text, style = QI.Typo.button, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
 @Composable
 fun NeutralButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
-    Button(onClick, modifier.heightIn(min = 50.dp), enabled = enabled, shape = RoundedCornerShape(16.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = JC.c.surface, contentColor = JC.c.text)) {
-        Text(text, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Button(onClick, modifier.heightIn(min = QI.Metric.buttonHeight), enabled = enabled, shape = RoundedCornerShape(QI.Metric.radiusButton),
+        colors = ButtonDefaults.buttonColors(containerColor = JC.qi.control, contentColor = JC.c.text)) {
+        Text(text, style = QI.Typo.button, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
 @Composable
 fun GhostButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
-    Button(onClick, modifier.fillMaxWidth().heightIn(min = 46.dp), enabled = enabled, shape = RoundedCornerShape(14.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = JC.c.surface, contentColor = JC.c.text)) {
-        Text(text, Modifier.fillMaxWidth(), textAlign = TextAlign.Start, fontSize = 16.sp)
+    Button(onClick, modifier.fillMaxWidth().heightIn(min = QI.Metric.buttonHeight), enabled = enabled, shape = RoundedCornerShape(QI.Metric.radiusButton),
+        colors = ButtonDefaults.buttonColors(containerColor = JC.qi.control, contentColor = JC.c.text)) {
+        Text(text, Modifier.fillMaxWidth(), textAlign = TextAlign.Start, style = QI.Typo.row)
     }
 }
 
@@ -161,7 +222,7 @@ fun Dot(color: Color, size: Dp = 8.dp) = Box(Modifier.size(size).clip(CircleShap
 
 @Composable
 fun CodeBox(text: String, modifier: Modifier = Modifier, maxLines: Int = Int.MAX_VALUE) {
-    Text(text, modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(JC.c.codeFill).padding(12.dp),
-        color = JC.c.text, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontSize = 13.sp,
+    Text(text, modifier.fillMaxWidth().clip(RoundedCornerShape(QI.Metric.radiusCard)).background(JC.c.codeFill).padding(12.dp),
+        color = JC.c.text, style = QI.Typo.code,
         maxLines = maxLines, overflow = TextOverflow.Ellipsis)
 }

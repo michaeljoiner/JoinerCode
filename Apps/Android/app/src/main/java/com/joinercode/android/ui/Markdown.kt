@@ -14,7 +14,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -31,6 +35,12 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.joinercode.android.feed.CommitLatticeMarkdown
+import com.joinercode.android.feed.MarkdownBlock
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /** A small Markdown reader for agent replies: headings, lists, quotes, fenced code, rules and inline styles. */
 object Markdown {
@@ -45,6 +55,8 @@ object Markdown {
 
     private val ordered = Regex("^(\\s*)(\\d+[.)])\\s+(.*)$")
     private val bullet = Regex("^(\\s*)[-*+]\\s+(.*)$")
+    private val rule = Regex("^([-*_])(\\s*\\1){2,}$")
+    private val linkPattern = java.util.regex.Pattern.compile("\\[([^\\]]+)]\\(([^)\\s]+)\\)")
 
     fun parse(src: String): List<Block> {
         val out = ArrayList<Block>()
@@ -67,7 +79,7 @@ object Markdown {
             }
             if (t.startsWith("```") || t.startsWith("~~~")) { flush(); fence = t.takeWhile { it == t[0] }; continue }
             if (t.isEmpty()) { flush(); continue }
-            if (t.matches(Regex("^([-*_])(\\s*\\1){2,}$"))) { flush(); out.add(Block.Rule); continue }
+            if (rule.matches(t)) { flush(); out.add(Block.Rule); continue }
             if (t.startsWith("#")) {
                 val level = t.takeWhile { it == '#' }.length
                 if (level <= 6 && t.getOrNull(level) == ' ') { flush(); out.add(Block.Heading(level, t.drop(level).trim())); continue }
@@ -90,73 +102,150 @@ object Markdown {
 
     /** Inline Markdown: **bold**, *italic*, `code`, ~~strike~~, [links](url) and bare URLs. */
     fun inline(s: String, code: Color, codeBg: Color, link: Color): AnnotatedString = buildAnnotatedString {
-        var i = 0
         val linkStyle = TextLinkStyles(SpanStyle(color = link, textDecoration = TextDecoration.Underline))
-        while (i < s.length) {
-            val rest = s.substring(i)
+        appendInline(s, 0, s.length, code, codeBg, linkStyle)
+    }
+
+    /** Scans `s[lo, hi)` by index; no substrings are cut per character. */
+    private fun AnnotatedString.Builder.appendInline(s: String, lo: Int, hi: Int, code: Color, codeBg: Color, linkStyle: TextLinkStyles) {
+        var i = lo
+        while (i < hi) {
+            val ch = s[i]
             when {
-                rest.startsWith("`") && rest.indexOf('`', 1) > 0 -> {
-                    val end = rest.indexOf('`', 1)
-                    withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = codeBg, color = code, fontSize = 0.92.em())) { append(rest.substring(1, end)) }
-                    i += end + 1
+                ch == '`' && s.indexOf('`', i + 1).let { it in (i + 1) until hi } -> {
+                    val end = s.indexOf('`', i + 1)
+                    withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = codeBg, color = code, fontSize = 0.92.em())) { append(s, i + 1, end) }
+                    i = end + 1
                 }
-                (rest.startsWith("**") || rest.startsWith("__")) && rest.indexOf(rest.take(2), 2) > 2 -> {
-                    val end = rest.indexOf(rest.take(2), 2)
-                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(inline(rest.substring(2, end), code, codeBg, link)) }
-                    i += end + 2
+                (ch == '*' || ch == '_') && i + 1 < hi && s[i + 1] == ch && s.indexOf("$ch$ch", i + 2).let { it in (i + 3) until (hi - 1) } -> {
+                    val end = s.indexOf("$ch$ch", i + 2)
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { appendInline(s, i + 2, end, code, codeBg, linkStyle) }
+                    i = end + 2
                 }
-                rest.startsWith("~~") && rest.indexOf("~~", 2) > 2 -> {
-                    val end = rest.indexOf("~~", 2)
-                    withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { append(rest.substring(2, end)) }
-                    i += end + 2
+                ch == '~' && i + 1 < hi && s[i + 1] == '~' && s.indexOf("~~", i + 2).let { it in (i + 3) until (hi - 1) } -> {
+                    val end = s.indexOf("~~", i + 2)
+                    withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { append(s, i + 2, end) }
+                    i = end + 2
                 }
-                (rest.startsWith("*") || rest.startsWith("_")) && rest.length > 2 && rest[1] != ' ' && rest.indexOf(rest[0], 1) > 1 &&
-                    (i == 0 || !s[i - 1].isLetterOrDigit()) -> {
-                    val end = rest.indexOf(rest[0], 1)
-                    withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(rest.substring(1, end)) }
-                    i += end + 1
+                (ch == '*' || ch == '_') && hi - i > 2 && s[i + 1] != ' ' && s.indexOf(ch, i + 1).let { it in (i + 2) until hi } &&
+                    (i == lo || !s[i - 1].isLetterOrDigit()) -> {
+                    val end = s.indexOf(ch, i + 1)
+                    withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(s, i + 1, end) }
+                    i = end + 1
                 }
-                rest.startsWith("[") && Regex("^\\[([^\\]]+)]\\(([^)\\s]+)\\)").containsMatchIn(rest) -> {
-                    val m = Regex("^\\[([^\\]]+)]\\(([^)\\s]+)\\)").find(rest)!!
-                    withLink(LinkAnnotation.Url(m.groupValues[2], linkStyle)) { append(m.groupValues[1]) }
-                    i += m.value.length
+                ch == '[' && linkPattern.matcher(s).region(i, hi).lookingAt() -> {
+                    val m = linkPattern.matcher(s).region(i, hi)
+                    m.lookingAt()
+                    withLink(LinkAnnotation.Url(m.group(2) ?: "", linkStyle)) { append(m.group(1) ?: "") }
+                    i = m.end()
                 }
-                rest.startsWith("http://") || rest.startsWith("https://") -> {
-                    val url = rest.takeWhile { !it.isWhitespace() && it != ')' }.trimEnd('.', ',', ';', ':')
+                ch == 'h' && (s.startsWith("http://", i) || s.startsWith("https://", i)) -> {
+                    var j = i
+                    while (j < hi && !s[j].isWhitespace() && s[j] != ')') j++
+                    while (j > i && s[j - 1] in TRAILING) j--
+                    val url = s.substring(i, j)
                     withLink(LinkAnnotation.Url(url, linkStyle)) { append(url) }
-                    i += url.length
+                    i = j
                 }
-                else -> { append(s[i]); i++ }
+                else -> { append(ch); i++ }
             }
         }
     }
 
+    private val TRAILING = charArrayOf('.', ',', ';', ':')
+
     private fun Double.em() = (this * 15).sp
+}
+
+/** A block as it is drawn: parsed, with its inline styling already built. */
+sealed interface RenderedPart {
+    data class Heading(val level: Int, val text: AnnotatedString) : RenderedPart
+    data class Paragraph(val text: AnnotatedString) : RenderedPart
+    data class Item(val marker: String, val depth: Int, val text: AnnotatedString) : RenderedPart
+    data class Quote(val text: AnnotatedString) : RenderedPart
+    data class Code(val text: String) : RenderedPart
+    data object Rule : RenderedPart
+}
+
+/** What the block cache keys on besides the text: the colours baked into each AnnotatedString. */
+data class MarkdownStyleKey(val code: Color, val codeBg: Color, val link: Color)
+
+/**
+ * Parsed, styled blocks keyed by content hash. A closed block is parsed once; only the streaming tail
+ * misses. Safe to call from any thread.
+ */
+class MarkdownBlockCache(private val capacity: Int = 600) {
+    private data class Key(val hash: Long, val length: Int, val style: MarkdownStyleKey)
+
+    private val map = object : LinkedHashMap<Key, List<RenderedPart>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Key, List<RenderedPart>>?) = size > capacity
+    }
+
+    @Volatile var hits = 0; private set
+    @Volatile var misses = 0; private set
+
+    fun render(block: MarkdownBlock, style: MarkdownStyleKey): List<RenderedPart> {
+        val key = Key(block.contentHash, block.raw.length, style)
+        synchronized(map) { map[key] }?.let { hits++; return it }
+        misses++
+        val parts = Markdown.parse(block.raw).map { b ->
+            when (b) {
+                is Markdown.Block.Heading -> RenderedPart.Heading(b.level, Markdown.inline(b.text, style.code, style.codeBg, style.link))
+                is Markdown.Block.Paragraph -> RenderedPart.Paragraph(Markdown.inline(b.text, style.code, style.codeBg, style.link))
+                is Markdown.Block.Item -> RenderedPart.Item(b.marker, b.depth, Markdown.inline(b.text, style.code, style.codeBg, style.link))
+                is Markdown.Block.Quote -> RenderedPart.Quote(Markdown.inline(b.text, style.code, style.codeBg, style.link))
+                is Markdown.Block.Code -> RenderedPart.Code(b.text)
+                Markdown.Block.Rule -> RenderedPart.Rule
+            }
+        }
+        synchronized(map) { map[key] = parts }
+        return parts
+    }
+}
+
+private val blockCache = MarkdownBlockCache()
+
+/** Streams one reply's Markdown: closed blocks come from the cache, only the tail is parsed, off the main thread. */
+private class MarkdownStream {
+    val engine = CommitLatticeMarkdown()
+    val lock = Mutex()
+
+    fun render(markdown: String, style: MarkdownStyleKey): List<RenderedPart> {
+        engine.update(markdown)
+        return engine.blocks.flatMap { blockCache.render(it, style) }
+    }
 }
 
 @Composable
 fun MarkdownText(markdown: String, modifier: Modifier = Modifier, color: Color = JC.c.text, fontSize: Int = 16) {
     val c = JC.c
-    val blocks = remember(markdown) { Markdown.parse(markdown) }
-    val codeBg = if (c.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)
+    val codeBg = c.qi.control
+    val style = MarkdownStyleKey(color, codeBg, c.link)
+    val stream = remember { MarkdownStream() }
+    // Short text is ready on the first frame; longer text is parsed on Dispatchers.Default and swapped in.
+    var parts by remember { mutableStateOf(if (markdown.length <= 3000) stream.render(markdown, style) else emptyList()) }
+    LaunchedEffect(markdown, style) {
+        val next = stream.lock.withLock { withContext(Dispatchers.Default) { stream.render(markdown, style) } }
+        if (next != parts) parts = next
+    }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (b in blocks) {
+        for (b in parts) {
             when (b) {
-                is Markdown.Block.Heading -> Text(Markdown.inline(b.text, color, codeBg, c.link), color = color,
+                is RenderedPart.Heading -> Text(b.text, color = color,
                     fontSize = when (b.level) { 1 -> 21.sp; 2 -> 19.sp; else -> 17.sp }, fontWeight = FontWeight.SemiBold)
-                is Markdown.Block.Paragraph -> Text(Markdown.inline(b.text, color, codeBg, c.link), color = color, fontSize = fontSize.sp, lineHeight = (fontSize * 1.38).sp)
-                is Markdown.Block.Item -> Row(Modifier.padding(start = (b.depth * 16).dp)) {
+                is RenderedPart.Paragraph -> Text(b.text, color = color, fontSize = fontSize.sp, lineHeight = (fontSize * 1.38).sp)
+                is RenderedPart.Item -> Row(Modifier.padding(start = (b.depth * 16).dp)) {
                     Text(b.marker, Modifier.width(if (b.marker == "•") 16.dp else 26.dp), color = c.text2, fontSize = fontSize.sp)
-                    Text(Markdown.inline(b.text, color, codeBg, c.link), color = color, fontSize = fontSize.sp, lineHeight = (fontSize * 1.38).sp)
+                    Text(b.text, color = color, fontSize = fontSize.sp, lineHeight = (fontSize * 1.38).sp)
                 }
-                is Markdown.Block.Quote -> Row {
+                is RenderedPart.Quote -> Row {
                     Box(Modifier.width(3.dp).height(20.dp).background(c.line))
-                    Text(Markdown.inline(b.text, color, codeBg, c.link), Modifier.padding(start = 10.dp), color = c.text2, fontSize = fontSize.sp)
+                    Text(b.text, Modifier.padding(start = 10.dp), color = c.text2, fontSize = fontSize.sp)
                 }
-                is Markdown.Block.Code -> Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(c.codeFill).horizontalScroll(rememberScrollState()).padding(12.dp)) {
+                is RenderedPart.Code -> Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(c.codeFill).horizontalScroll(rememberScrollState()).padding(12.dp)) {
                     Text(b.text, color = c.text, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
                 }
-                Markdown.Block.Rule -> Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
+                RenderedPart.Rule -> Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
             }
         }
     }

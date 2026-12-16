@@ -47,6 +47,9 @@ public final class DaemonHandle: Sendable {
     /// The MCP token for a session (`JOINER_SESSION_TOKEN`); nil before the daemon is bound.
     public func sessionToken(for id: SessionID) -> String? { box.withLock { $0 }?.sessionToken(for: id) }
 
+    /// Where Claude posts its HTTP hooks (nil unless the daemon runs with `JOINER_HTTP_HOOKS=1`).
+    public var httpHookEndpoint: HTTPHookEndpoint? { box.withLock { $0 }?.httpHookEndpoint }
+
     public func publishHarnesses(_ infos: [HarnessInfo]) {
         box.withLock { $0 }?.setHarnessInfos(infos)
     }

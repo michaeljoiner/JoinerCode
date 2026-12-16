@@ -24,6 +24,7 @@ public enum WorkspaceError: Error, CustomStringConvertible, Sendable {
 public struct Workspace: Sendable {
     public let git: Git
     public let worktrees: WorktreeManager
+    public let checkpoints: TurnCheckpointStore
     public let diff: GitDiff
     public let github: GitHubCLI
     public let home: String
@@ -34,6 +35,7 @@ public struct Workspace: Sendable {
         let git = Git(runner: runner)
         self.git = git
         self.worktrees = WorktreeManager(git: git)
+        self.checkpoints = TurnCheckpointStore(git: git)
         self.diff = GitDiff(git: git)
         self.github = GitHubCLI(git: git)
         self.home = home

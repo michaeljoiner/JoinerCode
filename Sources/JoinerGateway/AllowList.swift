@@ -21,8 +21,24 @@ enum AllowList {
         case .revokeDevice(let id):
             guard let id, let deviceID, id == deviceID else { return .refuse("not allowed from a phone") }
             return .revokeSelf
-        case .listChanges, .readableTurns, .subagentTurns, .readableImage, .listFolders, .readFile, .listAgentFiles:
+        case .listChanges, .readableTurns, .subagentTurns, .readableImage, .listFolders, .readFile, .listAgentFiles,
+             .listPages, .readPage:
             return .forward
+        case .removePage:
+            // The saved copy only; the file it came from stays.
+            return readOnly ? .refuse("this device is read-only") : .forward
+        case .listCheckpoints, .checkpointDiff:
+            // Reads of a session's saved file states, like `.listChanges`.
+            return .forward
+        case .interruptSession, .messageWithMode, .editQueuedMessage, .handoffSession, .restoreCheckpoint, .startTournament:
+            // Reader v2: stop a turn, send or edit a queued message, move between chat and terminal, put
+            // files back at a checkpoint, start a Best-of-N run. All change state, so never read-only.
+            return readOnly ? .refuse("this device is read-only") : .forward
+        case .telemetryReport, .listTournaments, .backgroundTaskOutput:
+            // Reads: figures, recent runs, the end of a background task's output.
+            return .forward
+        case .mergeTournamentWinner, .setPermissionMode, .forkFromCheckpoint:
+            return readOnly ? .refuse("this device is read-only") : .forward
         case .addProject:
             return readOnly ? .refuse("this device is read-only") : .forward
         case .answer, .message, .newSession, .stopSession, .resumeSession, .restartSession, .setSessionModel, .removeSession,
@@ -63,7 +79,9 @@ enum AllowList {
     static func isRead(_ command: Command) -> Bool {
         switch command {
         case .hello, .listChanges, .readableTurns, .subagentTurns, .readableImage, .listFolders, .readFile, .listAgentFiles,
-             .buildHosts, .remoteJobs, .remoteJobLog, .watchRemoteJob: true
+             .listPages, .readPage,
+             .buildHosts, .remoteJobs, .remoteJobLog, .watchRemoteJob,
+             .listCheckpoints, .checkpointDiff, .telemetryReport, .listTournaments, .backgroundTaskOutput: true
         default: false
         }
     }

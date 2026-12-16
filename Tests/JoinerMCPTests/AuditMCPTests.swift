@@ -87,13 +87,15 @@ private final class LongBackend: ToolBackend {
         }
         #expect(first.count == 600)
         #expect(c.content[1] == r.content[1])
-        #expect(second.hasPrefix(String(repeating: "b", count: 400)) && second.contains("[Truncated: this result was 600 bytes"))
-        #expect(third.hasPrefix("\n[Truncated"))
+        // The 400 bytes left keep 30% of the head and 70% of the tail, with a note in the middle.
+        #expect(second.hasPrefix(String(repeating: "b", count: 120) + "\n[Truncated: omitted 200 middle bytes of 600 total"))
+        #expect(second.hasSuffix("]\n" + String(repeating: "b", count: 280)))
+        #expect(third.hasPrefix("[Truncated: 4 bytes omitted"))
         // Small results pass untouched, and a cut never splits a UTF-8 sequence into garbage.
         #expect(MCPServer.capped(.text("ok"), limit: limit) == .text("ok"))
         let emoji = MCPServer.capped(.text(String(repeating: "é", count: 10)), limit: 5)
         guard case .text(let e) = emoji.content[0] else { Issue.record("no text"); return }
-        #expect(e.hasPrefix("éé\n[Truncated") && !e.contains("\u{FFFD}"))
+        #expect(e.contains("[Truncated") && e.hasSuffix("é") && !e.contains("\u{FFFD}"))
     }
 
     @Test func aHugeBackendResultReachesTheAgentCapped() async {

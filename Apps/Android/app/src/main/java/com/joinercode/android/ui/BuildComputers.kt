@@ -40,7 +40,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -176,7 +175,7 @@ private fun BuildHostCard(model: AppModel, link: MacLink, h: BuildHostState, job
                 Text(listOfNotNull(h.host.address, health?.osVersion?.let { "${osName(platform)} $it" }).joinToString(" · "),
                     color = c.text2, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Dot(when { !reachable -> c.red; health.healthy -> c.green; else -> c.amber })
+            Dot(when { !reachable -> c.red; else -> c.text2 })
         }
         Text(RemoteBuildWords.status(h), color = if (reachable) c.text2 else c.red, fontSize = 13.sp)
         if (health != null && reachable) {
@@ -194,7 +193,7 @@ private fun BuildHostCard(model: AppModel, link: MacLink, h: BuildHostState, job
                     tools.forEach { (name, version) -> Chip("$name $version") }
                 }
             }
-            health.warnings.forEach { Text(it, color = c.amber, fontSize = 12.sp) }
+            health.warnings.forEach { Text(it, color = c.text, fontSize = 12.sp) }
         }
         if (job != null) ActiveJob(model, link, job)
     }
@@ -283,7 +282,7 @@ private fun JobRow(model: AppModel, link: MacLink, job: RemoteJob) {
     val c = JC.c
     val end = runningClock(job)
     val color = when (job.jobPhase) {
-        RemoteJobPhase.SUCCEEDED -> c.green
+        RemoteJobPhase.SUCCEEDED -> c.text2
         RemoteJobPhase.FAILED, RemoteJobPhase.TIMED_OUT -> c.red
         RemoteJobPhase.CANCELLED -> c.text2
         else -> c.accent
@@ -366,11 +365,11 @@ fun RemoteJobLogScreen(model: AppModel, link: MacLink, jobID: String) {
         val lines = remember(text) { text.split('\n').let { if (it.lastOrNull()?.isEmpty() == true) it.dropLast(1) else it } }
         val list = rememberLazyListState()
         LaunchedEffect(lines.size) { if (lines.isNotEmpty() && !finished) list.scrollToItem(lines.size - 1) }
-        Box(Modifier.weight(1f).fillMaxWidth().padding(top = 8.dp).background(Color.Black)) {
+        Box(Modifier.weight(1f).fillMaxWidth().padding(top = 8.dp).background(TerminalColors.background)) {
             when {
-                problem != null -> Text(problem ?: "", Modifier.padding(16.dp), color = Color(0xFFBBBBBB), fontSize = 14.sp)
+                problem != null -> Text(problem ?: "", Modifier.padding(16.dp), color = TerminalColors.dim, fontSize = 14.sp)
                 !loaded -> CircularProgressIndicator(Modifier.align(Alignment.Center), color = c.accent)
-                lines.isEmpty() -> Text("No output yet.", Modifier.padding(16.dp), color = Color(0xFF999999), fontSize = 14.sp)
+                lines.isEmpty() -> Text("No output yet.", Modifier.padding(16.dp), color = TerminalColors.dim, fontSize = 14.sp)
                 else -> LazyColumn(Modifier.fillMaxSize().navigationBarsPadding().padding(horizontal = 10.dp), state = list) {
                     item { Spacer(Modifier.height(8.dp)) }
                     itemsIndexed(lines) { _, line ->

@@ -59,7 +59,7 @@ struct PairingView: View {
     @ViewBuilder private var scanner: some View {
         VStack(spacing: 20) {
             ZStack {
-                RoundedRectangle(cornerRadius: 24, style: .continuous).fill(Color.black)
+                RoundedRectangle(cornerRadius: 24, style: .continuous).fill(QI.inset)
                 if cameraAllowed == true, QRScanner.isSupported {
                     QRScanner { begin(qr: $0) }
                         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))

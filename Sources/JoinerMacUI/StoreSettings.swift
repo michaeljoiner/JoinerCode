@@ -27,10 +27,10 @@ struct StoreCredentialStatus: Equatable {
     }
 }
 
-/// Settings › App Store Connect: the API key (key ID, issuer ID, .p8) and an optional Google Play service
+/// Settings > Advanced, App Store Connect: the API key (key ID, issuer ID, .p8) and an optional Google Play service
 /// account. The daemon reads the chosen files and stores them in the Keychain, so the secret never
 /// goes through a tool call.
-struct AppStoreConnectSettings: View {
+struct AppStoreConnectCards: View {
     @Environment(AppModel.self) private var model
     @State private var status: StoreCredentialStatus?
     @State private var keyID = ""
@@ -45,8 +45,8 @@ struct AppStoreConnectSettings: View {
     @State private var busy = false
 
     var body: some View {
-        SettingsPage(title: "App Store Connect") {
-            SettingsCard("API key", footer: ascFooter) {
+        VStack(alignment: .leading, spacing: 24) {
+            SettingsCard("App Store Connect", footer: ascFooter) {
                 if let id = status?.ascKeyID {
                     SettingsRow(title: "Connected key", subtitle: status?.ascIssuerID.map { "Issuer \($0)" } ?? "Individual key, no issuer") {
                         Text(id).font(JC.mono(JC.Size.bodySmall)).foregroundStyle(JC.secondaryStrong)

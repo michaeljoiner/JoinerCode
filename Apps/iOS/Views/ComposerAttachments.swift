@@ -219,7 +219,7 @@ struct AttachmentChips: View {
                         if uploading {
                             ProgressView().controlSize(.small)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .background(QI.bg.opacity(0.6), in: RoundedRectangle(cornerRadius: QI.Metric.radiusButton, style: .continuous))
                         } else if failed {
                             Image(systemName: "arrow.clockwise").font(.body.weight(.semibold))
                                 .foregroundStyle(.white)
@@ -233,7 +233,7 @@ struct AttachmentChips: View {
             .accessibilityHint(failed ? "Tries the upload again" : "")
             Button { composer.remove(item.id) } label: {
                 Image(systemName: "xmark.circle.fill").font(.body)
-                    .symbolRenderingMode(.palette).foregroundStyle(.white, .black.opacity(0.7))
+                    .symbolRenderingMode(.palette).foregroundStyle(QI.text, QI.bg.opacity(0.7))
             }
             .offset(x: 6, y: -6)
             .accessibilityLabel("Remove \(item.name)")
@@ -270,15 +270,15 @@ struct AttachMenuButton: View {
 
     var body: some View {
         Menu {
-            Button { pickingPhotos = true } label: { Label("Photo Library", systemImage: "photo.on.rectangle") }
+            Button { pickingPhotos = true } label: { Label("Photo library", systemImage: "photo.on.rectangle") }
             if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                Button { takingPhoto = true } label: { Label("Take Photo", systemImage: "camera") }
+                Button { takingPhoto = true } label: { Label("Take photo", systemImage: "camera") }
             }
             Button { pickingFiles = true } label: { Label("Files", systemImage: "folder") }
             if UIPasteboard.general.hasImages {
                 Button {
                     if let image = UIPasteboard.general.image { composer.add(image: image, store: computer?.store) }
-                } label: { Label("Paste Image", systemImage: "doc.on.clipboard") }
+                } label: { Label("Paste image", systemImage: "doc.on.clipboard") }
             }
         } label: {
             Image(systemName: "plus")

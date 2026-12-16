@@ -16,6 +16,7 @@ func flag(_ name: String) -> String? {
 }
 
 var configuration = Daemon.Configuration()
+configuration.terminalFirst = ProcessInfo.processInfo.environment["JOINER_LEGACY_CHAT"] != "1"
 configuration.resumeInterrupted = true
 configuration.autoTitle = true
 var supportRoot = HarnessPaths.default.supportRoot

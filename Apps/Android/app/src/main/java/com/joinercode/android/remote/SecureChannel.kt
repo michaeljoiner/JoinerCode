@@ -71,6 +71,13 @@ class SecureChannel private constructor(
     @Volatile var closed = false
         private set
 
+    /**
+     * When the last record arrived (ms), whole message or not. A big reply on a slow link takes many seconds
+     * to finish; its records still prove the link is alive.
+     */
+    @Volatile var lastRecordAt = 0L
+        private set
+
     fun send(message: ByteArray) {
         if (message.size > MAX_MESSAGE) throw RemoteException("frame too large")
         val out = ByteArrayOutputStream(message.size + (message.size / MAX_CHUNK + 1) * 24)
@@ -99,6 +106,7 @@ class SecureChannel private constructor(
         while (true) {
             val ct = readRaw(input)
             val record = receiveState.decrypt(ByteArray(0), ct)
+            lastRecordAt = System.currentTimeMillis()
             if (record.isEmpty()) throw RemoteException("malformed frame")
             assembled.write(record, 1, record.size - 1)
             if (assembled.size() > MAX_MESSAGE) throw RemoteException("frame too large")

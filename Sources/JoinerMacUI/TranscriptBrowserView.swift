@@ -275,7 +275,7 @@ private struct TranscriptDetail: View {
             }
         }
         .padding(8)
-        .background(RoundedRectangle(cornerRadius: JC.Radius.row, style: .continuous).fill(Color.white.opacity(0.05)))
+        .background(RoundedRectangle(cornerRadius: JC.Radius.row, style: .continuous).fill(QI.text.opacity(0.05)))
     }
 
     private func rewind(_ p: TranscriptCheckpoint, files: Bool) {

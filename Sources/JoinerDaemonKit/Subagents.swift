@@ -314,6 +314,11 @@ extension Daemon {
         }
     }
 
+    /// Whether a subagent of this session is still running. Queue-confined.
+    func hasRunningSubagents(_ sid: SessionID) -> Bool {
+        subagents.trackers[sid]?.entries.values.contains { $0.info.isRunning } ?? false
+    }
+
     /// Running subagents per agent ("kernel (atlas)", 3), for system_status.
     public func runningSubagents() -> [(String, Int)] {
         queue.sync {

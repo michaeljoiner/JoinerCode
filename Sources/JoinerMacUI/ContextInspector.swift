@@ -45,7 +45,7 @@ struct SegmentBar: View {
                 Spacer(minLength: 0)
             }
             .frame(width: geo.size.width, alignment: .leading)
-            .background(Color.white.opacity(0.08))
+            .background(QI.text.opacity(0.08))
             .clipShape(RoundedRectangle(cornerRadius: height / 2))
         }
         .frame(height: height)
@@ -112,7 +112,7 @@ struct ContextInspector: View {
         }
         .scrollIndicators(.never)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(Color.white.opacity(0.025))
+        .background(QI.text.opacity(0.025))
         .task(id: session.id) { await loadStack() }
         .confirmationDialog("Clear \(model.displayTitle(session))?", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("Clear conversation", role: .destructive) { run(.clear) }
@@ -158,7 +158,7 @@ struct ContextInspector: View {
         HStack(spacing: JC.z(18)) {
             let pct = m?.contextPercent
             ZStack {
-                Circle().stroke(Color.white.opacity(0.10), lineWidth: 9)
+                Circle().stroke(QI.text.opacity(0.10), lineWidth: 9)
                 Circle().trim(from: 0, to: min(1, (pct ?? 0) / 100))
                     .stroke((pct ?? 0) >= 85 ? JC.amber : JC.blue, style: StrokeStyle(lineWidth: 9, lineCap: .round))
                     .rotationEffect(.degrees(-90))
@@ -379,7 +379,7 @@ struct CompactionSparkline: View {
             for i in marks where i < pts.count {
                 var l = Path()
                 l.move(to: CGPoint(x: CGFloat(i) * step, y: 2)); l.addLine(to: CGPoint(x: CGFloat(i) * step, y: size.height - 2))
-                ctx.stroke(l, with: .color(.white.opacity(0.25)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                ctx.stroke(l, with: .color(QI.text.opacity(0.25)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
             }
         }
         .accessibilityLabel("Context use across \(events.count) compactions")

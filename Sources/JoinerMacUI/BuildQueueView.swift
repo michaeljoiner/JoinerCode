@@ -10,9 +10,10 @@ struct BuildQueueView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        let data = BuildQueueData.build(system: model.store.system, policy: model.store.policy,
+        let data = BuildQueueData.build(system: model.store.system, policy: model.store.policy, remote: model.store.remoteJobs,
                                         who: { id in model.store.session(id).map { model.displayTitle($0) } },
-                                        project: { id in model.store.session(id).flatMap { model.store.project($0.projectID)?.name } })
+                                        project: { id in model.store.session(id).flatMap { model.store.project($0.projectID)?.name } },
+                                        projectName: { model.store.project($0)?.name })
         HStack(spacing: 0) {
             BuildQueueBody(data: data, showsRemote: true,
                            act: { [model] id, action in model.send(.heavyJobAction(id: id, action: action)) }).equatable()
@@ -61,23 +62,31 @@ struct BuildQueueData: Equatable {
     var memoryLine = ""
     var running: [Job] = []
     var waiting: [Job] = []
+    /// Jobs on the build computers, in the same two lists as this Mac's: a page that says "nothing
+    /// running" while another computer builds is wrong.
+    var remoteRunning: [RemoteJobRow] = []
+    var remoteWaiting: [RemoteJobRow] = []
     var devices: [Device] = []
     var maxDevices = 0
     var recent: [Finished] = []
 
-    static func build(system: SystemSnapshot?, policy: AdmissionPolicy, who: (SessionID) -> String?,
-                      project: (SessionID) -> String?) -> BuildQueueData {
+    static func build(system: SystemSnapshot?, policy: AdmissionPolicy, remote: [RemoteJob] = [],
+                      who: (SessionID) -> String?, project: (SessionID) -> String?,
+                      projectName: (ProjectID) -> String? = { _ in nil }) -> BuildQueueData {
         var d = BuildQueueData()
         d.policyLine = switch policy.heavyJobMode {
         case .strict: "One heavy job at a time (strict)"
         case .shared: "Up to \(policy.heavyJobLimit) heavy jobs at once while memory allows; exclusive jobs run alone"
         case nil: "Up to \(policy.heavyJobLimit) heavy \(policy.heavyJobLimit == 1 ? "job" : "jobs") at once"
         }
+        let live = RemoteJobLists.build(jobs: remote, project: projectName, agent: who).live
+        d.remoteRunning = live.filter { $0.job.phase != .queued }
+        d.remoteWaiting = live.filter { $0.job.phase == .queued }
         guard let s = system else { return d }
         d.loaded = true
         let gb = { (b: UInt64) in String(format: "%.1f", Double(b) / 1_073_741_824) }
         let pressure = switch s.memoryPressure { case .normal: "pressure normal"; case .warning: "memory tight"; case .critical: "memory critical" }
-        d.memoryLine = "\(gb(s.memoryUsedBytes)) of \(Int((Double(s.memoryTotalBytes) / 1_073_741_824).rounded())) GB used, \(pressure)"
+        d.memoryLine = "This Mac: \(gb(s.memoryUsedBytes)) of \(Int((Double(s.memoryTotalBytes) / 1_073_741_824).rounded())) GB used, \(pressure)"
         func job(_ j: HeavyJob) -> Job {
             Job(id: j.id, agent: j.sessionID.flatMap(who) ?? (j.sessionID == nil ? "Outside JoinerCode" : "Agent"),
                 project: j.sessionID.flatMap(project), label: j.command, kind: j.kind.rawValue, weight: j.weight,
@@ -118,15 +127,17 @@ struct BuildQueueBody: View, Equatable {
                 if !data.loaded {
                     Text("Waiting for the daemon").font(JC.ui(JC.Size.body)).foregroundStyle(JC.secondary)
                 } else {
-                    section("Running", count: data.running.count) {
-                        if data.running.isEmpty { empty("Nothing running.") }
+                    section("Running", count: data.running.count + data.remoteRunning.count) {
+                        if data.running.isEmpty, data.remoteRunning.isEmpty { empty("Nothing running.") }
                         ForEach(data.running) { j in RunningRow(job: j, stop: { act(j.id, .stop) }) }
+                        ForEach(data.remoteRunning) { RemoteQueueRow(row: $0) }
                     }
-                    section("Waiting", count: data.waiting.count) {
-                        if data.waiting.isEmpty { empty("Nobody is waiting.") }
+                    section("Waiting", count: data.waiting.count + data.remoteWaiting.count) {
+                        if data.waiting.isEmpty, data.remoteWaiting.isEmpty { empty("Nobody is waiting.") }
                         ForEach(Array(data.waiting.enumerated()), id: \.element.id) { i, j in
                             WaitingRow(place: i + 1, count: data.waiting.count, job: j, act: { act(j.id, $0) })
                         }
+                        ForEach(data.remoteWaiting) { RemoteQueueRow(row: $0) }
                     }
                     if !data.devices.isEmpty {
                         section("Devices", count: nil, trailing: "\(data.devices.count) of \(data.maxDevices)") {
@@ -153,7 +164,7 @@ struct BuildQueueBody: View, Equatable {
             Text("Build queue").pageTitle()
             Text(data.policyLine).font(JC.ui(JC.Size.small)).foregroundStyle(JC.secondaryStrong)
             if !data.memoryLine.isEmpty {
-                Text(data.memoryLine + ". Change the limit in Settings, Policy.").font(JC.ui(JC.Size.small)).foregroundStyle(JC.secondary)
+                Text(data.memoryLine + ". Change the limit in Settings, Advanced.").font(JC.ui(JC.Size.small)).foregroundStyle(JC.secondary)
             }
         }
     }
@@ -268,6 +279,65 @@ private struct RunningRow: View {
     }
 }
 
+/// A job running on, or waiting for, a build computer. A click opens its log beside the page.
+private struct RemoteQueueRow: View {
+    @Environment(AppModel.self) private var model
+    let row: RemoteJobRow
+    @State private var confirm = false
+
+    var body: some View {
+        let job = row.job
+        let waiting = job.phase == .queued
+        let cancelling = model.builds.cancelling.contains(job.id)
+        HStack(alignment: .top, spacing: JC.Space.m) {
+            Button { Task { await model.builds.openLog(job.id) } } label: {
+                HStack(alignment: .top, spacing: JC.Space.m) {
+                    if waiting {
+                        Image(systemName: "hourglass").font(JC.ui(JC.Size.caption)).foregroundStyle(JC.secondary)
+                            .frame(width: 11).padding(.top, 3)
+                    } else {
+                        JCSpinner(size: 11, color: JC.blue).padding(.top, 3)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(row.agent ?? "Agent").font(JC.ui(JC.Size.body, weight: .medium)).lineLimit(1)
+                            if let p = row.project { Text(p).font(JC.ui(JC.Size.label)).foregroundStyle(JC.secondary).lineLimit(1) }
+                            if !job.host.isEmpty { BuildsChip(text: waiting ? "for \(job.host)" : "on \(job.host)", tint: JC.blueText) }
+                        }
+                        Text(job.label).font(JC.mono(JC.Size.label)).foregroundStyle(JC.secondaryStrong).lineLimit(1).truncationMode(.middle)
+                    }
+                    Spacer(minLength: JC.Space.m)
+                    VStack(alignment: .trailing, spacing: 2) {
+                        ElapsedClock(since: waiting ? job.queuedAt : job.startedAt ?? job.queuedAt, size: JC.Size.small, color: JC.secondaryStrong).fixedSize()
+                        Text(cancelling ? "Cancelling" : waiting ? "waiting" : BuildsFormat.phase(job.phase))
+                            .font(JC.ui(JC.Size.label)).foregroundStyle(JC.secondary).lineLimit(1)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(job.command)
+            .accessibilityHint("Opens the log")
+            QueueIconButton(symbol: waiting ? "xmark" : "stop.fill", help: waiting ? "Cancel this job" : "Stop this job",
+                            tint: waiting ? JC.secondaryStrong : JC.red) { confirm = true }
+                .disabled(cancelling)
+                .padding(.top, 1)
+        }
+        .padding(.horizontal, JC.Space.m).padding(.vertical, JC.Space.s)
+        .contextMenu {
+            Button("Open log") { Task { await model.builds.openLog(job.id) } }
+            Button("Copy command") { copyToPasteboard(job.command) }
+            Button(waiting ? "Cancel…" : "Stop…", role: .destructive) { confirm = true }.disabled(cancelling)
+        }
+        .confirmationDialog(waiting ? "Cancel this job?" : "Stop this job?", isPresented: $confirm, titleVisibility: .visible) {
+            Button(waiting ? "Cancel job" : "Stop", role: .destructive) { Task { await model.builds.cancel(job.id) } }
+            Button(waiting ? "Keep waiting" : "Keep running", role: .cancel) {}
+        } message: {
+            Text("\(job.label.prefix(80)) on \(job.host.isEmpty ? "a build computer" : job.host). The agent that started it sees it as cancelled.")
+        }
+    }
+}
+
 private struct WaitingRow: View {
     let place: Int
     let count: Int
@@ -303,9 +373,9 @@ private struct WaitingRow: View {
         .padding(.horizontal, JC.Space.m).padding(.vertical, JC.Space.s)
         .contentShape(Rectangle())
         .contextMenu {
-            Button("Run Next") { act(.moveTop) }.disabled(place == 1)
-            Button("Move Up") { act(.moveUp) }.disabled(place == 1)
-            Button("Move Down") { act(.moveDown) }.disabled(place == count)
+            Button("Run next") { act(.moveTop) }.disabled(place == 1)
+            Button("Move up") { act(.moveUp) }.disabled(place == 1)
+            Button("Move down") { act(.moveDown) }.disabled(place == count)
             Button("Move to End") { act(.moveBottom) }.disabled(place == count)
             Divider()
             Button("Remove from Line", role: .destructive) { act(.remove) }
@@ -385,28 +455,3 @@ private struct FinishedRow: View {
     }
 }
 
-/// Overview's one line about the build queue: "Builds: 2 running, 3 waiting". Opens the queue.
-struct BuildQueueLine: View {
-    let running: Int
-    let waiting: Int
-    let open: () -> Void
-
-    var body: some View {
-        Button(action: open) {
-            HStack(spacing: JC.Space.s) {
-                Image(systemName: "hammer").font(JC.ui(JC.Size.small)).foregroundStyle(JC.secondaryStrong)
-                Text(text).font(JC.ui(JC.Size.bodySmall)).foregroundStyle(Color.primary).lineLimit(1)
-                Spacer(minLength: 4)
-                Image(systemName: "chevron.right").font(JC.ui(JC.Size.caption)).foregroundStyle(JC.secondary)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help("Open the build queue")
-    }
-
-    var text: String {
-        if running == 0 && waiting == 0 { return "Builds: none running" }
-        return "Builds: \(running) running" + (waiting > 0 ? ", \(waiting) waiting" : "")
-    }
-}

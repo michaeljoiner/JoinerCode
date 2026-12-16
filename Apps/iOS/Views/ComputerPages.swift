@@ -100,7 +100,10 @@ struct ComputerHeader: View {
                     .tracking(-0.3)
                     .foregroundStyle(JC.text)
                     .lineLimit(1)
-                Circle().fill(computer.isReachable ? JC.green : JC.red).frame(width: 8, height: 8)
+                // Color only when something is wrong.
+                if !computer.isReachable {
+                    Circle().fill(QI.error).frame(width: QI.Metric.markDot, height: QI.Metric.markDot)
+                }
             }
             .fixedSize()
             .accessibilityElement(children: .ignore)

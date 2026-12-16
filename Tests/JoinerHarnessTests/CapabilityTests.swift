@@ -12,12 +12,12 @@ import JoinerProtocol
         var claudeJSON: URL { registry.paths.claudeHomeDir.appending(path: ".claude.json") }
 
         /// `plan` is the account's `oauthAccount.organizationType`; nil leaves the field out.
-        init(off: [HarnessID: [String]] = [:], plan: String? = "claude_max") throws {
+        init(off: [HarnessID: [String]] = [:], on: [HarnessID: [String]]? = nil, plan: String? = "claude_max") throws {
             root = tempDir("caps")
             registry = HarnessRegistry(paths: HarnessPaths(supportRoot: root), searchDirs: [fakeBin(["claude", "codex", "pi"])],
                                        loadUserManifests: false)
-            if !off.isEmpty {
-                try JSONEncoder().encode(CapabilitySettings(off: off)).write(to: registry.paths.capabilitiesURL)
+            if !off.isEmpty || on != nil {
+                try JSONEncoder().encode(CapabilitySettings(off: off, on: on)).write(to: registry.paths.capabilitiesURL)
             }
             try FileManager.default.createDirectory(at: registry.paths.claudeHomeDir, withIntermediateDirectories: true)
             var config: [String: Any] = ["numStartups": 3, "projects": ["/tmp/proj": ["hasTrustDialogAccepted": true]]]
@@ -158,6 +158,9 @@ import JoinerProtocol
         #expect(HarnessCapabilities.toolKinds(kinds, coordinator: true, settings: on) == [.browser])
         let off = CapabilitySettings(off: ["joiner": ["joinerComputerUse"]])
         #expect(HarnessCapabilities.toolKinds([], coordinator: false, settings: off) == ToolKind.allCases.filter { $0 != .computerUse })
+        #expect(HarnessCapabilities.effectiveToolProfile(manifestProfile: "full", settings: on) == "full")
+        let nanoOn = CapabilitySettings(on: ["joiner": ["nanoMCP"]])
+        #expect(HarnessCapabilities.effectiveToolProfile(manifestProfile: "full", settings: nanoOn) == "nano")
     }
 
     @Test func foregroundFallbackDefaultsOffAndRoundTrips() throws {
@@ -180,18 +183,21 @@ import JoinerProtocol
 
     // MARK: Codex and Pi
 
-    @Test func codexGetsSearchMemoriesAndSubagents() throws {
+    @Test func codexGetsSearchAndMemoriesAndSubagentsAreOptIn() throws {
         let args = try Setup().launch("codex").arguments
         #expect(args.contains("--search"))
         #expect(args.contains(["--enable", "memories"]))
-        #expect(args.contains(["--enable", "multi_agent_v2"]))
+        #expect(!args.contains(["--enable", "multi_agent_v2"]))
         #expect(!args.contains { $0.contains("sandbox") || $0.contains("approval") })
+
+        let optIn = try Setup(on: ["codex": ["subagents"]]).launch("codex").arguments
+        #expect(optIn.contains(["--enable", "multi_agent_v2"]))
     }
 
     @Test func codexSwitchesOffAndCoordinatorKeepsOnlyMemories() throws {
-        let off = try Setup(off: ["codex": ["webSearch", "memories", "subagents"]]).launch("codex").arguments
+        let off = try Setup(off: ["codex": ["webSearch", "memories"]]).launch("codex").arguments
         #expect(!off.contains("--search") && !off.contains("--enable"))
-        let coord = try Setup().launch("codex", coordinator: true).arguments
+        let coord = try Setup(on: ["codex": ["subagents"]]).launch("codex", coordinator: true).arguments
         #expect(!coord.contains("--search"))
         #expect(coord.contains(["--enable", "memories"]))
         #expect(!coord.contains(["--enable", "multi_agent_v2"]))

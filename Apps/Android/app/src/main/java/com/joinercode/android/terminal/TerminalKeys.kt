@@ -2,13 +2,14 @@ package com.joinercode.android.terminal
 
 /** The bytes a key sends to the agent's terminal, as a string for `sendInput`. */
 object TerminalKeys {
-    enum class Key { ESC, TAB, ENTER, UP, DOWN, LEFT, RIGHT, CTRL_C, BACKSPACE }
+    enum class Key { ESC, TAB, SHIFT_TAB, ENTER, UP, DOWN, LEFT, RIGHT, CTRL_C, BACKSPACE }
 
     const val ESC = "\u001b"
 
     fun key(k: Key, modes: TerminalModes): String = when (k) {
         Key.ESC -> ESC
         Key.TAB -> "\t"
+        Key.SHIFT_TAB -> ESC + "[Z"
         Key.ENTER -> "\r"
         Key.CTRL_C -> "\u0003"
         Key.BACKSPACE -> "\u007f"

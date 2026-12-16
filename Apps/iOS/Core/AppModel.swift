@@ -6,7 +6,9 @@ import JoinerProtocol
 import JoinerCore
 import JoinerRemoteKit
 
-enum AppTab: Hashable { case agents, inbox, mac, settings }
+/// The phone's three tabs, in order: Inbox, Agents, Settings. The computer's page lives under
+/// Settings > Computers. The raw value is what `lastTab` stores.
+enum AppTab: String, Hashable { case inbox, agents, settings }
 
 struct SheetItem: Identifiable, Hashable { let id: String }
 
@@ -62,7 +64,12 @@ final class AppModel {
     // MARK: State
     /// Every paired computer, in the owner's order. All are connected while the app is in front.
     private(set) var computers: [Computer] = []
-    var selectedTab: AppTab = .agents
+    /// The tab on screen. Remembered, so the app comes back on the last tab used unless something
+    /// waits in the Inbox.
+    var selectedTab: AppTab = .agents {
+        didSet { if selectedTab != oldValue { UserDefaults.standard.set(selectedTab.rawValue, forKey: Self.lastTabKey) } }
+    }
+    static let lastTabKey = "lastTab"
     var homePath: [AgentRoute] = []
     /// The computer whose page the Agents and computer tabs show (and New Agent starts on).
     private(set) var currentID: String?
@@ -156,6 +163,7 @@ final class AppModel {
     @ObservationIgnored let isDemo: Bool
     @ObservationIgnored private let backend: AppBackend
     @ObservationIgnored private let glance = GlanceWriter()
+    @ObservationIgnored private let runningActivity = RunningActivityController()
     @ObservationIgnored private var bannerTask: Task<Void, Never>?
     /// The APNs token to keep registered with each computer. Sent on every reconnect and on change.
     @ObservationIgnored private var pushToken: Data?
@@ -226,16 +234,19 @@ final class AppModel {
         }
         currentID = UserDefaults.standard.string(forKey: "currentComputer")
         reconcile(connectNew: false)
+        // Opens on the Inbox when something waits (from the saved state), else on the last tab used.
+        let saved = UserDefaults.standard.string(forKey: Self.lastTabKey).flatMap(AppTab.init(rawValue:)) ?? .agents
+        selectedTab = inboxTotal > 0 ? .inbox : saved
         if demo { applyDemoLaunchOptions() }
     }
 
-    /// Demo only, for screenshots: `-demoTab inbox|mac|settings`, `-demoComputer pc|add` and `-demoOpen <sessionID>`.
+    /// Demo only, for screenshots: `-demoTab inbox|agents|settings` (`mac` opens Settings), `-demoComputer pc|add` and `-demoOpen <sessionID>`.
     private func applyDemoLaunchOptions() {
         let d = UserDefaults.standard
         switch d.string(forKey: "demoTab") {
         case "inbox": selectedTab = .inbox
-        case "mac": selectedTab = .mac
-        case "settings": selectedTab = .settings
+        case "agents": selectedTab = .agents
+        case "mac", "settings": selectedTab = .settings
         default: break
         }
         switch d.string(forKey: "demoComputer") {
@@ -389,6 +400,8 @@ final class AppModel {
             GlanceWriter.part(link: c.link, name: c.name, live: live ?? (c.isReachable && !background))
         }
         glance.update(parts)
+        // The Live Activity follows the app too; the app can't refresh it once it is suspended, so it goes stale on its own.
+        if !parts.isEmpty { runningActivity.update(GlanceWriter.merge(parts)) }
     }
 
     private func sendPushToken(_ token: Data, over c: Computer) {
@@ -642,9 +655,10 @@ final class AppModel {
         }
     }
 
-    /// The daemon says "already resolved" or "stale answer" when someone answered first.
+    /// The daemon says "already resolved", "stale answer" or "no longer open/on the agent's screen" when someone answered first.
     static func answeredElsewhere(_ message: String) -> Bool {
         let m = message.lowercased()
         return m.contains("already resolved") || m.contains("stale")
+            || m.contains("no longer open") || m.contains("no longer on")
     }
 }

@@ -5,6 +5,11 @@ import Foundation
 /// - Xcode DerivedData folders whose workspace no longer exists (agent worktrees come and go and each
 ///   leaves one behind), and ones untouched for `staleAfter`.
 /// - Files the phone sent (`phone-*` in the attachments folder) older than `attachmentsAfter`.
+/// - Android emulator quickboot snapshots (`<avd>/snapshots/default_boot`, 1 to 4 GB each) untouched for
+///   `snapshotAfter`, for emulators that aren't running. The next boot of that AVD is a cold boot and saves
+///   a new one. Named snapshots an agent saved are kept.
+/// - iOS DeviceSupport folders (about 6 GB each, rebuilt when that device is next plugged in) untouched for
+///   `deviceSupportAfter`, keeping the newest folder for each device model.
 public enum DiskRelief {
     public struct Result: Sendable {
         public var freedBytes: UInt64 = 0
@@ -15,13 +20,27 @@ public enum DiskRelief {
 
     public static let staleAfter: TimeInterval = 7 * 86_400
     public static let attachmentsAfter: TimeInterval = 14 * 86_400
+    public static let snapshotAfter: TimeInterval = 2 * 86_400
+    public static let deviceSupportAfter: TimeInterval = 30 * 86_400
+
+    public static var avdHome: URL {
+        if let h = ProcessInfo.processInfo.environment["ANDROID_AVD_HOME"], !h.isEmpty { return URL(filePath: h) }
+        return FileManager.default.homeDirectoryForCurrentUser.appending(path: ".android/avd")
+    }
+
+    public static var deviceSupport: URL {
+        FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Developer/Xcode/iOS DeviceSupport")
+    }
 
     public static var derivedData: URL {
         FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Developer/Xcode/DerivedData")
     }
 
     /// Runs one pass. `attachments`: the folder phone uploads land in, nil to leave it alone.
-    public static func run(derivedData: URL = derivedData, attachments: URL?, now: Date = Date()) -> Result {
+    /// `runningAVDs`: names of emulators running now; nil (unknown) leaves every snapshot alone.
+    public static func run(derivedData: URL = derivedData, attachments: URL?,
+                           avdHome: URL = avdHome, runningAVDs: Set<String>? = currentAVDs(),
+                           deviceSupport: URL = deviceSupport, now: Date = Date()) -> Result {
         var r = Result()
         let fm = FileManager.default
         for dir in (try? fm.contentsOfDirectory(at: derivedData, includingPropertiesForKeys: nil)) ?? [] {
@@ -40,7 +59,71 @@ public enum DiskRelief {
                 if now.timeIntervalSince(m) > attachmentsAfter { remove(f, label: f.lastPathComponent, into: &r) }
             }
         }
+        if let runningAVDs { removeSnapshots(avdHome: avdHome, running: runningAVDs, now: now, into: &r) }
+        removeDeviceSupport(deviceSupport, now: now, into: &r)
         return r
+    }
+
+    static func removeSnapshots(avdHome: URL, running: Set<String>, now: Date, into r: inout Result) {
+        let fm = FileManager.default
+        for avd in (try? fm.contentsOfDirectory(at: avdHome, includingPropertiesForKeys: nil)) ?? []
+        where avd.pathExtension == "avd" {
+            let name = avd.deletingPathExtension().lastPathComponent
+            guard !running.contains(name) else { continue }
+            let snap = avd.appending(path: "snapshots/default_boot")
+            guard isDirectory(snap), now.timeIntervalSince(newestModification(snap)) > snapshotAfter else { continue }
+            remove(snap, label: "\(name) quickboot snapshot", into: &r)
+        }
+    }
+
+    static func removeDeviceSupport(_ root: URL, now: Date, into r: inout Result) {
+        let fm = FileManager.default
+        // Real folders only: a link points at a copy kept elsewhere on purpose.
+        let dirs = ((try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isSymbolicLinkKey])) ?? []).filter {
+            (try? $0.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink != true && isDirectory($0)
+        }
+        // "iPhone14,4 27.0 (24A437)": the model is the part before the first space.
+        let byModel = Dictionary(grouping: dirs) { String($0.lastPathComponent.prefix { $0 != " " }) }
+        for (_, group) in byModel {
+            let dated = group.map { ($0, lastUsed($0)) }.sorted { $0.1 > $1.1 }
+            for (dir, used) in dated.dropFirst() where now.timeIntervalSince(used) > deviceSupportAfter {
+                remove(dir, label: "DeviceSupport/\(dir.lastPathComponent)", into: &r)
+            }
+        }
+    }
+
+    /// The newest modification time of a folder and the files directly in it.
+    static func newestModification(_ dir: URL) -> Date {
+        let key: Set<URLResourceKey> = [.contentModificationDateKey]
+        let items = [dir] + ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: Array(key))) ?? [])
+        return items.compactMap { (try? $0.resourceValues(forKeys: key))?.contentModificationDate }.max() ?? .distantPast
+    }
+
+    /// The AVD names of running emulators, from their `-avd NAME` or `@NAME` argument; nil when `ps` fails.
+    public static func currentAVDs() -> Set<String>? {
+        let p = Process()
+        p.executableURL = URL(filePath: "/bin/ps")
+        p.arguments = ["-axww", "-o", "args="]
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return nil }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        guard p.terminationStatus == 0, let text = String(data: data, encoding: .utf8) else { return nil }
+        return avdNames(inProcessList: text)
+    }
+
+    static func avdNames(inProcessList text: String) -> Set<String> {
+        var names = Set<String>()
+        for line in text.split(separator: "\n") where line.contains("emulator") || line.contains("qemu-system") {
+            let words = line.split(separator: " ").map(String.init)
+            for (i, w) in words.enumerated() {
+                if w == "-avd", i + 1 < words.count { names.insert(words[i + 1]) }
+                else if w.hasPrefix("@"), w.count > 1, i > 0 { names.insert(String(w.dropFirst())) }
+            }
+        }
+        return names
     }
 
     /// The workspace or project a DerivedData folder was made for (its info.plist), nil when unreadable.

@@ -27,8 +27,12 @@ public struct RemoteWelcome: Codable, Sendable {
     /// True when the events after the phone's last sequence follow; false when a fresh snapshot follows.
     public var resumed: Bool
     public var readOnly: Bool
-    public init(wireVersion: Int = JoinerWire.version, runID: String, resumed: Bool, readOnly: Bool) {
+    /// `DaemonFeature` strings from the Mac daemon's latest welcome, as the gateway saw it. Nil when the
+    /// gateway has not seen one yet (a later welcome on the open link carries them) and from older Macs.
+    public var features: [String]?
+    public init(wireVersion: Int = JoinerWire.version, runID: String, resumed: Bool, readOnly: Bool, features: [String]? = nil) {
         self.wireVersion = wireVersion; self.runID = runID; self.resumed = resumed; self.readOnly = readOnly
+        self.features = features
     }
 }
 

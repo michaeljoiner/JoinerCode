@@ -3,6 +3,7 @@ package com.joinercode.android.feed
 import com.joinercode.android.protocol.ReadableEvent
 import com.joinercode.android.protocol.ReadablePeer
 import com.joinercode.android.protocol.ReadablePeerText
+import com.joinercode.android.protocol.ReadableToolCall
 import com.joinercode.android.protocol.ReadableToolName
 import com.joinercode.android.protocol.ReadableTurn
 import com.joinercode.android.protocol.ToolKind
@@ -24,13 +25,23 @@ sealed interface FeedItem {
     data class Event(val turn: ReadableTurn) : FeedItem { override val id get() = turn.id }
     data class Peer(val turn: ReadableTurn) : FeedItem { override val id get() = turn.id }
 
+    /** The agent's thinking while it streams; folds into a [Tools] run only once it has finished. */
+    data class Thinking(val turn: ReadableTurn) : FeedItem { override val id get() = turn.id }
+
     companion object {
         /**
-         * Consecutive tool calls fold into one group; only the newest plan gets its own card. The clean view
-         * (`detailed` false) leaves out thinking and the CLI's chatter. Peer messages that reached the agent
-         * as user text become chat bubbles, not the owner's.
+         * Consecutive tool calls fold into one group; only the newest plan gets its own card. [visibility]
+         * sets how much else shows: Show all keeps thinking and every CLI note; Hide successful leaves out
+         * finished thinking and the CLI's chatter and lets failed steps stand on their own; Zen keeps your
+         * messages, the agent's replies, errors, questions and plan proposals. A thinking turn that is still
+         * streaming gets its own live row (in Zen too, as on the iPhone). Peer messages that reached the agent as user text
+         * become chat bubbles, not the owner's.
          */
-        fun build(turns: List<ReadableTurn>, isSubagent: Boolean, detailed: Boolean): List<FeedItem> {
+        fun build(rawTurns: List<ReadableTurn>, isSubagent: Boolean, visibility: ReaderVisibility): List<FeedItem> {
+            // One Thought row per run of thinking blocks, however many the model sent.
+            val turns = ReadableThinking.merged(rawTurns)
+            val zen = visibility == ReaderVisibility.ZEN
+            val showAll = visibility == ReaderVisibility.SHOW_ALL
             val out = ArrayList<FeedItem>()
             var run = ArrayList<ReadableTurn>()
             val lastPlan = turns.lastOrNull { ReadableToolName.kind(it.tool) == ToolKind.PLAN && it.call?.todos?.isNotEmpty() == true }?.id
@@ -38,15 +49,25 @@ sealed interface FeedItem {
             // Picture paths the owner's messages attached so far (ReadableAttachments).
             val owned = HashSet<String>()
             for (t in turns) {
-                if (!detailed) {
-                    if (t.turnKind == TurnKind.EVENT && !cleanShows(t.event?.style ?: "info")) continue
-                    if (t.tool == ReadableToolName.THINKING) continue
+                val liveThinking = t.tool == ReadableToolName.THINKING && t.streaming == true
+                if (t.turnKind == TurnKind.EVENT) {
+                    val style = t.event?.style ?: "info"
+                    if (zen && style != "error") continue
+                    if (!showAll && !zen && !cleanShows(style)) continue
+                }
+                if (t.tool == ReadableToolName.THINKING) {
+                    if (liveThinking) {
+                        flush(); out.add(Thinking(t))
+                        continue
+                    }
+                    if (!showAll) continue
                 }
                 when (t.turnKind) {
                     TurnKind.OWNER -> {
                         flush()
                         val messages = if (isSubagent) null else ReadablePeerText.parse(t.text)
                         if (messages != null) {
+                            if (zen) continue
                             messages.forEachIndexed { i, m ->
                                 if (m.body.isEmpty()) return@forEachIndexed
                                 out.add(Peer(ReadableTurn(
@@ -65,6 +86,9 @@ sealed interface FeedItem {
                         val own = standalone(t)
                         when {
                             own != null -> { flush(); out.add(own) }
+                            // A failed step stands on its own when the successful ones are hidden.
+                            t.failed && !showAll -> { flush(); out.add(Tools(listOf(ReadableAttachments.hidingOwnerImages(t, owned)))) }
+                            zen -> {}
                             t.id == lastPlan -> { flush(); out.add(Plan(t)) }
                             t.call?.peer != null -> { flush(); out.add(Peer(t)) }
                             // A step that read the owner's picture: it shows on their bubble, not here.
@@ -99,6 +123,7 @@ val FeedItem.turnIDs: List<String>
         is FeedItem.Question -> listOf(turn.id)
         is FeedItem.Proposal -> listOf(turn.id)
         is FeedItem.Event -> listOf(turn.id)
+        is FeedItem.Thinking -> listOf(turn.id)
     }
 
 /** What kind of row a peer turn is (PeerKind in ReadablePeers.swift). */
@@ -146,6 +171,7 @@ data class PeerRun(val first: Boolean = true, val last: Boolean = true, val reci
             is FeedItem.Proposal -> item.turn.at to item.turn.at
             is FeedItem.Event -> item.turn.at to item.turn.at
             is FeedItem.Peer -> item.turn.at to item.turn.at
+            is FeedItem.Thinking -> item.turn.at to item.turn.at
         }
 
         /** Runs for every bubble and the rows that get a time line above them, keyed by item id. Linear. */
@@ -196,8 +222,67 @@ data class PeerRun(val first: Boolean = true, val last: Boolean = true, val reci
     }
 }
 
+/** Thinking blocks as the Reader shows them: one row for a run of thought (the Mac does the same). */
+object ReadableThinking {
+    fun isThinking(t: ReadableTurn) = t.turnKind == TurnKind.TOOL && t.tool == ReadableToolName.THINKING
+
+    /**
+     * Consecutive thinking turns folded into the first, which keeps its id so the row stays put as more
+     * thought arrives. It streams only while the newest block does; the thoughts are joined.
+     */
+    fun merged(turns: List<ReadableTurn>): List<ReadableTurn> {
+        if (turns.none { isThinking(it) }) return turns
+        val out = ArrayList<ReadableTurn>(turns.size)
+        for (t in turns) {
+            val last = out.lastOrNull()
+            if (last != null && isThinking(t) && isThinking(last)) out[out.size - 1] = fold(last, t) else out.add(t)
+        }
+        return out
+    }
+
+    private fun fold(a: ReadableTurn, b: ReadableTurn): ReadableTurn {
+        val parts = listOf(a.call?.output, b.call?.output).mapNotNull { it?.trim() }.filter { it.isNotEmpty() }
+        val call = if (parts.isEmpty()) a.call ?: b.call else (a.call ?: b.call ?: ReadableToolCall()).let {
+            it.copy(output = parts.joinToString("\n\n"), truncated = if (b.call?.truncated == true) true else it.truncated)
+        }
+        return a.copy(streaming = b.streaming, failed = a.failed || b.failed, text = label(a.text, b.text), call = call)
+    }
+
+    /** "Thought for 4s" when only one block says how long it took, else "Thought". */
+    private fun label(a: String, b: String): String {
+        if (a == b) return a
+        val timed = listOf(a, b).filter { it.startsWith("Thought for") }
+        return if (timed.size == 1) timed[0] else "Thought"
+    }
+}
+
 /** Labels for folded tool runs (ReadableToolInfo). */
 object ToolInfo {
+    /** A tool's name as people read it: `mcp__claude-in-chrome__browser_batch` is "claude-in-chrome: browser_batch". */
+    fun displayName(tool: String): String {
+        if (!tool.startsWith("mcp__")) return tool
+        val parts = tool.removePrefix("mcp__").split("__")
+        return if (parts.size >= 2) parts[0] + ": " + parts.drop(1).joinToString("__") else tool.removePrefix("mcp__")
+    }
+
+    /** A step's text with a leading MCP tool name shortened ("mcp__github__create_issue #4" reads "github: create_issue #4"). */
+    fun shortened(text: String): String {
+        if (!text.startsWith("mcp__")) return text
+        val name = text.takeWhile { !it.isWhitespace() }
+        return displayName(name) + text.substring(name.length)
+    }
+
+    /** What the working line says: the newest turn while it streams, else what the harness reported, else null ("Working"). */
+    fun workingActivity(turns: List<ReadableTurn>, session: String?): String? {
+        val t = turns.lastOrNull()
+        if (t != null && t.streaming == true) {
+            if (ReadableThinking.isThinking(t)) return "Thinking"
+            if (t.turnKind == TurnKind.AGENT) return "Writing"
+            if (!t.tool.isNullOrEmpty() && t.turnKind == TurnKind.TOOL) return "Running " + displayName(t.tool)
+        }
+        return session?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
     /** "Read 3 files, ran 2 commands, edited 2 files +40 −3, called joiner 3 times". */
     fun label(ts: List<ReadableTurn>): String {
         var thought = 0.0; var thoughts = 0; var reads = 0; var searches = 0; var commands = 0; var fetches = 0; var agents = 0; var other = 0
@@ -240,7 +325,7 @@ object ToolInfo {
     }
 
     /** A step in one line: the agent's own description of a command, else the tool line. */
-    fun line(t: ReadableTurn): String = t.call?.summary ?: t.text
+    fun line(t: ReadableTurn): String = t.call?.summary ?: shortened(t.text)
 
     private fun seconds(text: String): Double {
         var total = 0.0

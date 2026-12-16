@@ -24,7 +24,7 @@ extension Daemon {
         if a == b { return .timeOnly }
         // Same session apart from its live status fields?
         b.state = a.state; b.lastMessage = a.lastMessage; b.activity = a.activity
-        b.metrics = a.metrics; b.residentBytes = a.residentBytes
+        b.metrics = a.metrics; b.residentBytes = a.residentBytes; b.backgroundTasks = a.backgroundTasks
         return a == b ? .statusOnly : .other
     }
 }

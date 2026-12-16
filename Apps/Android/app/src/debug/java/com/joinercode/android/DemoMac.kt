@@ -7,6 +7,7 @@ import android.graphics.Paint
 import com.joinercode.android.protocol.Attention
 import com.joinercode.android.protocol.AttentionOption
 import com.joinercode.android.protocol.BuildHost
+import com.joinercode.android.protocol.ChatFailure
 import com.joinercode.android.protocol.BuildHostHealth
 import com.joinercode.android.protocol.BuildHostState
 import com.joinercode.android.protocol.RemoteJob
@@ -80,6 +81,11 @@ private class DemoComputer(private val pc: Boolean) {
         Attention("at1", "s2", "permission", "Bash", "xcodebuild -scheme Mow -destination 'platform=iOS Simulator,name=iPhone 17' test",
             listOf(AttentionOption("yes", "Yes", "1", true, "allow"), AttentionOption("always", "Yes, don't ask again", "2", role = "allowAlways"),
                 AttentionOption("no", "No", "\u001b", role = "deny")), createdAt = ago(40), version = 2, risk = "high"),
+        // A chat session that lost its login: the failure card on the Inbox and on the agent.
+        Attention("at2", "s5", "error", "Claude Code is signed out", "Not logged in. Please run /login.",
+            listOf(AttentionOption(ChatFailure.RETRY_OPTION, "Retry"), AttentionOption(ChatFailure.TERMINAL_OPTION, "Open in Terminal"),
+                AttentionOption(ChatFailure.DISMISS_OPTION, "Dismiss")),
+            createdAt = ago(120), failure = ChatFailure(ChatFailure.AUTH, accountID = "acc1")),
     )
     // Build computers and jobs: on the Mac a Windows PC running a cargo build and an idle MacBook; on the PC a
     // Mac for Apple builds. The running job prints a line a second while someone watches it.
@@ -172,6 +178,8 @@ private class DemoComputer(private val pc: Boolean) {
                 }
                 "readableImage" -> reply("""{"mediaType":"image/png","data":"${picture()}"}""")
                 "readFile" -> reply("""{"path":"notes/plan.md","kind":"markdown","mediaType":"text/markdown","text":"# Plan\n\n- Fix the timer\n- Ship 1.2"}""")
+                "listPages" -> reply("""[{"id":"pg1","title":"Launch readiness report","path":"/Users/o/app/report.html","kind":"html","size":18432,"createdAt":"2026-12-16T15:00:00Z","updatedAt":"2026-12-16T15:00:00Z","projectName":"Trail Notes","agentTitle":"Release"},{"id":"pg2","title":"Paywall options, side by side","path":"/Users/o/app/paywall.html","kind":"html","size":48120,"createdAt":"2026-12-15T15:00:00Z","updatedAt":"2026-12-15T15:00:00Z","projectName":"Trail Notes","agentTitle":"Design"}]""")
+                "readPage" -> reply("""{"path":"report.html","kind":"html","mediaType":"text/html","text":"<html><head><meta name='viewport' content='width=device-width, initial-scale=1'><style>body{font:17px sans-serif;margin:20px}</style></head><body><h1>Launch readiness</h1><p>Two checks are left before 1.2 ships.</p></body></html>"}""")
                 "message" -> {
                     val text = body["text"]!!.jsonPrimitive.content
                     reply("""{"delivery":"sent"}""")
@@ -347,8 +355,9 @@ private class DemoComputer(private val pc: Boolean) {
         sessions = listOf(
             Session("s1", "p1", "claude", title = "Coordinator", state = "working", role = "coordinator", startedAt = ago(5000), updatedAt = ago(20),
                 activity = "Reading Gateway.swift", metrics = SessionMetrics(model = "claude-opus-5-5", contextPercent = 38.0)),
-            Session("s2", "p2", "claude", title = "timer tests", state = "needsInput", startedAt = ago(4000), updatedAt = ago(40)),
-            Session("s3", "p1", "claude", title = "android client", state = "done", lastMessage = "Built the debug APK.", startedAt = ago(3000), updatedAt = ago(600)),
+            Session("s2", "p2", "claude", title = "timer tests", state = "needsInput", startedAt = ago(4000), updatedAt = ago(40), chatMode = true),
+            Session("s3", "p1", "claude", title = "android client", state = "done", lastMessage = "Built the debug APK.", startedAt = ago(3000), updatedAt = ago(600), chatMode = true),
+            Session("s5", "p1", "claude", title = "release notes", state = "exited", endReason = "failed", startedAt = ago(1200), updatedAt = ago(120), chatMode = true),
             Session("s4", "p2", "opencode", title = "store listing", state = "exited", endReason = "stopped", startedAt = ago(30000), updatedAt = ago(20000)),
         ),
         attention = attention,

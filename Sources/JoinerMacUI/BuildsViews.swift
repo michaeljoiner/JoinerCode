@@ -132,12 +132,12 @@ struct BuildsStateNotice: View {
         case .notReady:
             JCNotice(icon: "hourglass", tint: JC.blue, title: Text("Remote builds are not available yet"),
                      detail: "This Mac's JoinerCode service doesn't run build computers yet. Builds keep running on this Mac, and computers you add will show here once it does.") {
-                Button("Check Again", action: retry).buttonStyle(RectButtonStyle(kind: .quiet, height: 26))
+                Button("Check again", action: retry).buttonStyle(RectButtonStyle(kind: .quiet, height: 26))
             }
         case .failed(let message):
             JCNotice(icon: "exclamationmark.triangle.fill", tint: JC.red, title: Text("Couldn't load build computers"),
                      detail: message) {
-                Button("Try Again", action: retry).buttonStyle(RectButtonStyle(kind: .outline, height: 26))
+                Button("Try again", action: retry).buttonStyle(RectButtonStyle(kind: .outline, height: 26))
             }
         case .idle, .loading:
             VStack(alignment: .leading) { SkeletonRows(rows: 2) }
@@ -224,7 +224,7 @@ struct BuildHostCardView: View {
         .opacity(card.status == .off ? 0.7 : 1)
         .contextMenu { menuItems }
         .confirmationDialog("Delete the mirrors on \(card.host.name)?", isPresented: $confirmClean, titleVisibility: .visible) {
-            Button("Delete Mirrors", role: .destructive, action: clean)
+            Button("Delete mirrors", role: .destructive, action: clean)
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Deletes the copies of your projects in \(card.host.resolvedRemoteRoot) on \(card.host.name)"
@@ -238,8 +238,8 @@ struct BuildHostCardView: View {
             Text("Agents stop sending builds to \(card.host.name). Its mirrors and this Mac's key stay on it until you delete them there.")
         }
         .confirmationDialog("Cancel this build?", isPresented: $confirmCancel, titleVisibility: .visible) {
-            if let j = card.activeJob { Button("Cancel Build", role: .destructive) { cancel(j.id) } }
-            Button("Keep Running", role: .cancel) {}
+            if let j = card.activeJob { Button("Cancel build", role: .destructive) { cancel(j.id) } }
+            Button("Keep running", role: .cancel) {}
         } message: {
             Text("Stops \(card.activeJob?.label ?? "the job") on \(card.host.name). The agent that started it sees it as cancelled.")
         }
@@ -277,10 +277,10 @@ struct BuildHostCardView: View {
 
     @ViewBuilder private var menuItems: some View {
         Button("Edit…", action: edit)
-        Button("Check Now", action: check).disabled(card.status == .off)
-        Button(card.host.enabled ? "Turn Off" : "Turn On") { setEnabled(!card.host.enabled) }
+        Button("Check now", action: check).disabled(card.status == .off)
+        Button(card.host.enabled ? "Turn off" : "Turn on") { setEnabled(!card.host.enabled) }
         Divider()
-        Button("Clean Up Mirrors…") { confirmClean = true }.disabled(!card.reachable)
+        Button("Clean up mirrors…") { confirmClean = true }.disabled(!card.reachable)
         Button("Remove…", role: .destructive) { confirmRemove = true }
     }
 
@@ -339,7 +339,7 @@ struct BuildHostCardView: View {
         HStack(spacing: JC.Space.s) {
             if let b = card.mirrorBytes, b > 0 {
                 Text("Mirrors use \(BuildsFormat.bytes(b))").font(JC.ui(JC.Size.label)).foregroundStyle(JC.secondary)
-                Button("Clean Up…") { confirmClean = true }.buttonStyle(RectButtonStyle(kind: .quiet, height: 22))
+                Button("Clean up…") { confirmClean = true }.buttonStyle(RectButtonStyle(kind: .quiet, height: 22))
                     .font(JC.ui(JC.Size.label)).disabled(!card.reachable || busy)
             }
             Spacer(minLength: 0)
@@ -397,10 +397,10 @@ struct RemoteJobRowView: View {
         .accessibilityHint("Opens the log")
         .accessibilityAddTraits(selected ? .isSelected : [])
         .contextMenu {
-            Button("Open Log", action: open)
-            Button("Copy Command") { copyToPasteboard(j.command) }
-            if j.phase.isFinished { Button("Run Again", action: rerun) }
-            if !j.phase.isFinished { Button("Cancel Build", role: .destructive, action: cancel).disabled(cancelling) }
+            Button("Open log", action: open)
+            Button("Copy command") { copyToPasteboard(j.command) }
+            if j.phase.isFinished { Button("Run again", action: rerun) }
+            if !j.phase.isFinished { Button("Cancel build", role: .destructive, action: cancel).disabled(cancelling) }
         }
     }
 }

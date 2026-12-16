@@ -5,35 +5,20 @@ import JoinerHarness
 
 /// Launch-time pieces of the coordination layer for Claude sessions.
 enum CoordinatorLaunch {
-    /// Extra Claude flags for a coordinator. (The system prompt is appended by the launcher.)
-    ///
-    /// The coordinator's guard lives in the synchronous PreToolUse hook, which only sees Bash, the
-    /// Xcode build tools and the edit tools. Anything else that can run or write would go around it, so:
-    /// - `--strict-mcp-config`: only the servers in JoinerCode's `--mcp-config` file load (joiner, and
-    ///   Xcode's when present); user, project and plugin MCP servers are ignored.
-    /// - `--tools`: the built-in tools are an allowlist (`allowedBuiltinTools`); MCP tools are not affected.
-    /// - `--disallowedTools`: the edit tools, the subagent tool and every Xcode MCP tool, kept as a
-    ///   second fence in case a built-in is renamed or `--tools` is ignored.
+    /// Extra Claude flags for a coordinator, in the terminal and in chat. (The system prompt is appended
+    /// by the launcher.) The fence itself, and why each flag is there, is `CoordinatorTools` in
+    /// JoinerDaemonKit, where the daemon's tests check it against the chat stream flags (section 4.6).
+    /// In chat the launcher adds `ClaudePipeDriver.streamArguments` after these, so the `--tools` and
+    /// `--disallowedTools` lists end at `-p`.
     static func coordinatorArguments(for session: Session) -> [String] {
         guard session.isCoordinator else { return [] }
-        return ["--strict-mcp-config",
-                "--tools", allowedBuiltinTools.joined(separator: ","),
-                "--disallowedTools", deniedTools.joined(separator: ",")]
+        return CoordinatorTools.arguments(xcodeServer: XcodeMCP.serverName)
     }
 
-    /// The only built-in tools a coordinator gets. Bash is gated by the sync hook (the coordination
-    /// guard). The rest read files, keep Claude's own to-do list, ask the user, load deferred MCP tools
-    /// or schedule a prompt (CronCreate and ScheduleWakeup queue a message to itself, not a command).
-    /// Left out on purpose: Agent/Task (a subagent), Skill (a skill can run shell lines when loaded),
-    /// Monitor, PowerShell, TaskOutput/TaskStop, NotebookEdit, Edit/Write/MultiEdit, EnterWorktree,
-    /// WebFetch, WebSearch and anything Claude adds later.
-    static let allowedBuiltinTools = [
-        "Bash", "Read", "Grep", "Glob",
-        "ToolSearch", "TodoWrite", "TaskCreate", "TaskGet", "TaskList", "TaskUpdate", "AskUserQuestion",
-        "CronCreate", "CronDelete", "CronList", "ScheduleWakeup",
-    ]
+    /// The only built-in tools a coordinator gets (`CoordinatorTools.allowedBuiltinTools`).
+    static let allowedBuiltinTools = CoordinatorTools.allowedBuiltinTools
 
-    static let deniedTools = ["Edit", "Write", "NotebookEdit", "Agent", "Task", "mcp__" + XcodeMCP.serverName]
+    static let deniedTools = CoordinatorTools.deniedTools(xcodeServer: XcodeMCP.serverName)
 
     static let editTools = ["Edit", "Write", "MultiEdit", "NotebookEdit"]
 

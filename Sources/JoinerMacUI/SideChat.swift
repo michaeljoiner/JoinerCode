@@ -69,7 +69,7 @@ struct SideChat: View {
         .padding(JC.z(14))
         .frame(width: JC.z(380))
         .glassSurface(.overlay, cornerRadius: JC.Radius.composer)
-        .shadow(color: .black.opacity(0.45), radius: 30, y: 14)
+        .shadow(color: QI.scrim.opacity(0.45), radius: 30, y: 14)
         .onAppear { focused = true }
         .onDisappear { task?.cancel() }
         // Escape while waiting stops waiting (and says so); a second Escape closes.
@@ -92,7 +92,7 @@ struct SideChat: View {
                 .foregroundStyle(m.role == .failure ? JC.redText : Color.primary)
                 .padding(.horizontal, JC.z(12)).padding(.vertical, JC.z(8))
                 .background(UnevenRoundedRectangle(topLeadingRadius: 14, bottomLeadingRadius: 4, bottomTrailingRadius: 14, topTrailingRadius: 14)
-                    .fill(Color.white.opacity(0.08)))
+                    .fill(QI.text.opacity(0.08)))
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }

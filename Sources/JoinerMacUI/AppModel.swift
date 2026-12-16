@@ -52,11 +52,20 @@ public final class AppModel {
     /// devices read these: they change only when the list or the limit does.
     private(set) var bootedDevices: [DeviceLease] = []
     private(set) var deviceLimit: Int?
-    /// Whether the latest snapshot lists heavy jobs (the Overview shows its rail for them).
+    /// Whether the latest snapshot lists heavy jobs (Builds shows them).
     private(set) var hasHeavyJobs = false
 
     public var selection: Selection = .overview
     var selectedSession: [ProjectID: SessionID] = [:]
+    var expandedDevices = false
+    @ObservationIgnored private var studios: [ProjectID: DeviceStudioState] = [:]
+
+    func studio(for project: ProjectID) -> DeviceStudioState {
+        if let cached = studios[project] { return cached }
+        let studio = DeviceStudioState()
+        studios[project] = studio
+        return studio
+    }
     var panels: [ProjectID: SidePanel] = [:]
     var pages: [ProjectID: ProjectPage] = [:]
     var sessionPanes: [SessionID: SessionPane] = [:]
@@ -126,6 +135,7 @@ public final class AppModel {
     /// in), the agents page.
     func pick(_ s: Session, subagent: String? = nil) {
         PerfProbe.tabSwitchBegin()
+        revealAgent(in: s.projectID)
         if let split = splits[s.projectID], !split.contains(s.id) { splits[s.projectID] = nil }
         selectedSession[s.projectID] = s.id
         pages[s.projectID] = nil
@@ -233,6 +243,8 @@ public final class AppModel {
     var launcherCoordinator = false
     /// Open the launcher with this message already written (a task another screen hands off).
     var launcherPrompt: String?
+    var launcherTask: BoardTask?
+    var boardSearchTask: BoardTask?
     /// `--open-project=<name>`: select that project once the daemon reports it (used for scripted checks).
     private var openProjectName: String?
     /// `--open-devices`: with `--open-project`, also show its Devices panel. `--pop-device=<udid>`:
@@ -245,6 +257,13 @@ public final class AppModel {
     @ObservationIgnored var awaitingNewSession: (project: ProjectID, known: Set<SessionID>, id: SessionID?)?
     /// A launch is on its way to the daemon. The launcher can't start a second one meanwhile.
     var launching = false
+    /// Tournament runs fetched with `.listTournaments`; live ones arrive in `store.tournaments` and win by `runID`.
+    var listedTournaments: [TournamentRunSummary] = []
+    /// What the last merge or tournament start said, shown on the Board.
+    var tournamentNote: String?
+    /// A merge is in flight for this run.
+    var mergingRunID: String?
+    @ObservationIgnored var fetchedTournaments = false
 
     // MARK: Connection (see AppModel+Connection.swift)
 
@@ -275,9 +294,6 @@ public final class AppModel {
     /// Attention items the user dismissed, with the session's state at the time. The dismissal holds
     /// until that state changes (see AppModel+Attention.swift).
     var dismissedAttention: [AttentionID: SessionState] = [:]
-    /// The card that has the keyboard: clicked, so plain 1 to 9 pick its options (see AttentionKeys).
-    /// Cleared when a key lands in a terminal or a text field.
-    var cardFocus: AttentionID?
     /// Cards folded down to a pill so the terminal under them shows. Still open, still counted.
     var collapsedAttention: Set<AttentionID> = []
     /// "Waiting for your go-ahead" rows the user dismissed or opened, by the message they showed. A new
@@ -295,6 +311,8 @@ public final class AppModel {
     @ObservationIgnored private var lastAttention: [Attention]?
     @ObservationIgnored private var lastSessions: [Session]?
     @ObservationIgnored private var primed = false
+    /// Demo mode: the chat agents and the failure card are in (AppModel+Demo.swift).
+    @ObservationIgnored var demoChatPatched = false
     @ObservationIgnored private var defaultsObserver: DefaultsKeysObserver?
     /// The daemon connection (nil in demo mode), told when the app is hidden or covered.
     @ObservationIgnored private var socket: UnixSocketTransport?
@@ -508,6 +526,8 @@ public final class AppModel {
         case "launcher": selection = .project("studio"); launcherProject = "studio"; showLauncher = true
         case "launcher-overview": selection = .overview; showLauncher = true
         case "launcher-coordinator": selection = .project("studio"); launcherProject = "studio"; launcherCoordinator = true; showLauncher = true
+        // chat, chat-question, chat-failure, overview (AppModel+Demo.swift).
+        case let name where applyChatDemoScreen(name): break
         default: selection = .overview
         }
     }
@@ -621,6 +641,7 @@ public final class AppModel {
 
     /// Selects a project (and agent) and brings the main window back, opening it if it was closed.
     func openProject(_ id: ProjectID, session: SessionID? = nil) {
+        if session != nil { revealAgent(in: id) }
         select(.project(id))
         if let session { selectedSession[id] = session }
         showMainWindow()
@@ -639,14 +660,21 @@ public final class AppModel {
         }
     }
 
+    private func revealAgent(in id: ProjectID) {
+        pages[id] = nil
+        if panels[id] == .board { panels[id] = nil }
+        if panels[id] == .devices { expandedDevices = false }
+    }
+
     func togglePanel(_ panel: SidePanel, in id: ProjectID) {
         withAnimation(.smooth(duration: 0.25)) { panels[id] = panels[id] == panel ? nil : panel }
     }
 
-    func openLauncher(project: ProjectID? = nil, coordinator: Bool = false, prompt: String? = nil) {
+    func openLauncher(project: ProjectID? = nil, coordinator: Bool = false, prompt: String? = nil, task: BoardTask? = nil) {
         if let project { launcherProject = project }
         else if case .project(let id) = selection { launcherProject = id } else { launcherProject = nil }
         launcherCoordinator = coordinator
+        launcherTask = task
         launcherPrompt = prompt
         withAnimation(.smooth(duration: 0.2)) { showLauncher = true }
     }
@@ -655,6 +683,41 @@ public final class AppModel {
 
     /// What the session shows: its terminal unless Changes was picked for it.
     func pane(for s: Session) -> SessionPane { sessionPanes[s.id] ?? .terminal }
+
+    // MARK: Reader and keyboard (handshake H3)
+
+    /// Which steps the Reader shows. One value for the window, saved under the defaults key "readerSteps".
+    var readerVisibility: ReaderVisibilityMode = AppModel.loadReaderVisibility() {
+        didSet {
+            guard readerVisibility != oldValue, !isDemo else { return }
+            UserDefaults.standard.set(readerVisibility.rawValue, forKey: Self.readerStepsKey)
+        }
+    }
+    static let readerStepsKey = "readerSteps"
+    private static func loadReaderVisibility() -> ReaderVisibilityMode {
+        UserDefaults.standard.string(forKey: readerStepsKey).flatMap(ReaderVisibilityMode.init(rawValue:)) ?? .collapsed
+    }
+    /// Changes when the Reader's composer should take the keyboard.
+    private(set) var composerFocusTick = 0
+    /// Changes when the Reader should open its find field.
+    private(set) var readerFindTick = 0
+
+    /// Whether the keyboard should go to the composer (a chat session) or the terminal. Pure, for tests.
+    nonisolated static func focusesComposer(_ s: Session?) -> Bool { s?.chatMode == true }
+
+    /// The session on screen in the selected project, if any.
+    var selectedProjectSession: Session? {
+        guard case .project(let id) = selection else { return nil }
+        return currentSession(in: id)
+    }
+
+    /// Keyboard to the agent on screen: the composer for a chat session, the terminal otherwise.
+    func focusAgentInput() {
+        if Self.focusesComposer(selectedProjectSession) { composerFocusTick &+= 1 }
+        else { TerminalPool.shared.requestFocus() }
+    }
+
+    func showReaderFind() { readerFindTick &+= 1 }
 
     /// Shows the session's terminal (in place of Changes or a subagent) and gives it the keyboard.
     func openTerminal(_ id: SessionID) {
@@ -697,6 +760,7 @@ public final class AppModel {
         guard !launching else { return false }
         guard canSend else { showError(Self.notConnectedText); return false }
         launching = true
+        revealAgent(in: request.projectID)
         awaitingNewSession = (request.projectID, Set(store.sessions.map(\.id)), nil)
         select(.project(request.projectID))
         closeLauncher()
@@ -743,7 +807,7 @@ public final class AppModel {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
-        panel.prompt = "Add Project"
+        panel.prompt = "Add project"
         panel.message = "Choose the project folder"
         guard panel.runModal() == .OK, let url = panel.url else { return nil }
         if let existing = store.projects.first(where: { $0.rootPath == url.path }) { return existing }
@@ -758,12 +822,12 @@ public final class AppModel {
     /// Another computer's folders aren't on this Mac's disk, so its path is typed in.
     private func addRemoteProject(on r: RemoteComputer) -> Project? {
         let alert = NSAlert()
-        alert.messageText = "Add a Project on \(r.name)"
+        alert.messageText = "Add a project on \(r.name)"
         alert.informativeText = "The project folder's full path on \(r.name), like /Users/you/Code/App."
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
         field.placeholderString = "/Users/\(r.user ?? NSUserName())/"
         alert.accessoryView = field
-        alert.addButton(withTitle: "Add Project")
+        alert.addButton(withTitle: "Add project")
         alert.addButton(withTitle: "Cancel")
         alert.window.initialFirstResponder = field
         guard alert.runModal() == .alertFirstButtonReturn else { return nil }
@@ -847,8 +911,10 @@ public final class AppModel {
         guard canSend else { showError(Self.notConnectedText); return }
         awaitingNewSession = (project.id, Set(store.sessions.map(\.id)), nil)
         select(.project(project.id))
+        // Logging in happens in the harness's own terminal UI, so this always starts in the terminal
+        // (a daemon that defaults to chat would otherwise start a print-mode session with no /login).
         let request = NewSessionRequest(projectID: project.id, harnessID: account.harnessID, accountID: account.id,
-                                        title: "Log in: \(account.label)")
+                                        title: "Log in: \(account.label)", chatMode: false)
         Task {
             var reply: CommandReply?
             if await perform(.upsertProject(project)) != nil {
@@ -941,6 +1007,7 @@ public final class AppModel {
 
     private func storeChanged() {
         PerfProbe.driveIfRequested(model: self)
+        patchDemoForChatIfNeeded()
         if let name = openProjectName, let p = store.projects.first(where: { $0.name == name }) {
             openProjectName = nil
             select(.project(p.id))

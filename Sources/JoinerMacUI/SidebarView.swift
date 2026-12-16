@@ -22,27 +22,6 @@ extension AppModel {
     }
 }
 
-extension AppModel {
-    /// "3 agents · 1 needs you", "2 working", "3 ready"; nil when the project has no live sessions.
-    func sidebarSubtitle(for project: Project) -> String? {
-        let rows = agents(in: project.id)
-        let live = rows.all.filter { $0.state != .exited }
-        guard !live.isEmpty else { return nil }
-        let needs = max(rows.needYou, live.filter { $0.state == .needsInput }.count)
-        func count(_ states: Set<SessionState>) -> Int { live.filter { states.contains($0.state) }.count }
-        // The amber badge already shows how many need you; keep the subtitle short.
-        if needs > 0 { return "\(live.count) \(live.count == 1 ? "agent" : "agents")" }
-        let (n, word): (Int, String) =
-            needs > 0 ? (needs, "needs you")
-            : count([.error]) > 0 ? (count([.error]), "need a look")
-            : count([.working, .starting, .waitingForResources]) > 0 ? (count([.working, .starting, .waitingForResources]), "working")
-            : count([.ready]) > 0 ? (count([.ready]), "ready")
-            : (live.count, "done")
-        return n == live.count && needs == 0 ? "\(n) \(word)"
-            : "\(live.count) \(live.count == 1 ? "agent" : "agents") \u{00B7} \(n) \(word)"
-    }
-}
-
 struct SidebarView: View {
     @Environment(AppModel.self) private var model
     /// The window's width, so the sidebar never takes the main pane's minimum (`PaneLayout`).
@@ -89,32 +68,45 @@ struct SidebarView: View {
         }
         .frame(width: width, alignment: .leading)
         .clipped()
-        // A slightly lighter tone than the main pane, so its edge reads without a divider line.
-        .background(JC.Fill.card)
+        // No fill of its own: the window's black (`WindowGlassBackground`) is under the sidebar and
+        // the main pane alike, so both are one shade at every Glass setting.
+        .overlay(alignment: .trailing) { Rectangle().fill(QI.separator).frame(width: QI.Metric.hairline) }
         .overlay(alignment: .trailing) { resizeHandle }
         .zIndex(1)   // the handle straddles the edge; keep it above the main pane (and its terminal view)
     }
 
+    /// Room for the traffic lights (they end 69 points in) after the sidebar's own left padding, and a
+    /// small gap. Fixed, since the system draws them at one size whatever the zoom.
+    private static let trafficLights: CGFloat = 62
+
     private var full: some View {
         VStack(alignment: .leading, spacing: JC.z(4)) {
             // Traffic lights on the left; the sidebar toggle at the trailing edge, level with them.
-            HStack(spacing: JC.z(6)) {
-                Spacer()
-                ComputerMenu().padding(.top, -6)
+            HStack(spacing: 0) {
+                Color.clear.frame(width: Self.trafficLights, height: 1)
+                Spacer(minLength: 0)
+                // The spacer takes only what it leaves.
+                ComputerMenu().padding(.top, -6).padding(.trailing, JC.z(4)).layoutPriority(1)
                 SidebarToggleButton().padding(.top, -6)
             }
                 .frame(height: 38, alignment: .top)   // level with the traffic lights, which don't zoom
-            overviewRow
+            VStack(spacing: Self.rowSpacing) {
+                overviewRow
+            }
+            .padding(.bottom, JC.z(QI.Metric.space3))
             HStack {
-                SectionLabel("Projects")
+                Text("Projects")
+                    .font(QI.Typo.section).textCase(.uppercase).tracking(QI.Typo.sectionTracking)
+                    .foregroundStyle(QI.textMuted)
                 Spacer()
                 Button { if let p = model.addProjectFromFolder() { model.select(.project(p.id)) } } label: {
-                    Image(systemName: "folder.badge.plus").font(JC.ui(JC.Size.caption, weight: .semibold)).foregroundStyle(JC.secondary)
+                    Image(systemName: "plus").font(JC.ui(JC.Size.caption, weight: .semibold)).foregroundStyle(QI.textMuted)
                         .frame(width: JC.z(22), height: JC.z(22)).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).help("Add project")
+                .accessibilityLabel("Add project")
             }
-            .padding(.leading, JC.z(8)).padding(.trailing, JC.z(4)).padding(.bottom, JC.z(4))
+            .padding(.leading, JC.z(8)).padding(.trailing, JC.z(4)).padding(.bottom, JC.z(2))
             ScrollView {
                 VStack(spacing: JC.z(2)) {
                     ForEach(model.visibleProjects) { p in
@@ -123,8 +115,9 @@ struct SidebarView: View {
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowHeights[p.id] = $0 }
                             .background {
                                 if lifted {
-                                    RoundedRectangle(cornerRadius: JC.Radius.card, style: .continuous).fill(Color(white: 0.16))
-                                        .shadow(color: .black.opacity(0.4), radius: 10, y: 4)
+                                    RoundedRectangle(cornerRadius: QI.Metric.radiusCard, style: .continuous).fill(QI.panel)
+                                        .overlay(RoundedRectangle(cornerRadius: QI.Metric.radiusCard, style: .continuous)
+                                            .strokeBorder(QI.separator, lineWidth: 1))
                                 }
                             }
                             .offset(y: lifted ? dragY : 0)
@@ -170,7 +163,7 @@ struct SidebarView: View {
             reset: { withAnimation(Self.snap) { slim = false; width = Double(PaneLayout.sidebarDefault) } })
             .frame(width: JC.z(10))
             .background {
-                Capsule().fill(Color.white.opacity(lit ? 0.16 : 0)).frame(width: 3).padding(.vertical, JC.z(10))
+                Capsule().fill(QI.text.opacity(lit ? 0.16 : 0)).frame(width: 3).padding(.vertical, JC.z(10))
                     .animation(.easeOut(duration: 0.15), value: lit)
                     .allowsHitTesting(false)
             }
@@ -208,48 +201,112 @@ struct SidebarView: View {
         model.saveProjectOrder()
     }
 
-    private var overviewRow: some View {
-        let on = model.selection == .overview
-        return Button { model.select(.overview) } label: {
-            HStack(spacing: JC.z(9)) {
-                Image(systemName: "square.grid.2x2").font(JC.ui(JC.Size.body)).frame(width: JC.z(20))
-                Text("Overview").font(JC.ui(JC.Size.bodyLarge, weight: .medium)).lineLimit(1).truncationMode(.tail)
-                Spacer()
-                if model.attentionCount > 0 {
-                    Text("\(model.attentionCount)").font(JC.ui(JC.Size.footnote, weight: .bold)).foregroundStyle(JC.amberInk)
-                        .frame(minWidth: JC.z(17), minHeight: JC.z(17)).background(Capsule().fill(JC.amber))
+    static let rowSpacing: CGFloat = 1
+
+    private var overviewRow: some View { InboxRow() }
+
+    /// Settings, Usage and Builds as icons, in one line under a hairline.
+    private var footer: some View {
+        let running = model.store.remoteJobs.filter { !$0.phase.isFinished }
+        return VStack(spacing: 0) {
+            Rectangle().fill(QI.separator).frame(height: QI.Metric.hairline)
+            HStack(spacing: JC.z(QI.Metric.space3)) {
+                SettingsLink {
+                    Image(systemName: "gearshape").font(QI.Typo.row)
+                        .frame(width: JC.z(22), height: JC.z(22)).contentShape(Rectangle())
                 }
+                .buttonStyle(.plain).help("Settings (⌘,)").accessibilityLabel("Settings")
+                footerIcon("chart.bar", selected: model.selection == .usage) { model.select(.usage) }
+                    .help("Usage").accessibilityLabel("Usage")
+                footerIcon("hammer", count: running.count, selected: model.selection == .builds) { model.select(.builds) }
+                    .help(Self.buildsText(hosts: running.map(\.host))).accessibilityLabel(Self.buildsText(hosts: running.map(\.host)))
+                Spacer(minLength: 0)
             }
-            .foregroundStyle(on ? Color.primary : Color.primary.opacity(0.8))
-            .padding(.leading, JC.z(6)).padding(.trailing, JC.z(6)).frame(height: JC.z(32))
-            .background(RoundedRectangle(cornerRadius: JC.Radius.row, style: .continuous).fill(on ? JC.Fill.selected : Color.clear))
+            .font(QI.Typo.secondary)
+            .foregroundStyle(QI.textMuted)
+            .padding(EdgeInsets(top: JC.z(8), leading: JC.z(6), bottom: 0, trailing: JC.z(6)))
+        }
+    }
+
+    /// An icon button in the footer; `count` shows beside it when above zero (running builds).
+    private func footerIcon(_ symbol: String, count: Int = 0, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: JC.z(3)) {
+                Image(systemName: symbol).font(QI.Typo.row)
+                if count > 0 { Text("\(count)").font(QI.Typo.secondary).monospacedDigit() }
+            }
+            .foregroundStyle(selected ? QI.text : QI.textMuted)
+            .frame(minWidth: JC.z(22), minHeight: JC.z(22)).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// "Builds", or "Builds · mini 1" while builds run: the host (or how many hosts) and the count.
+    static func buildsText(hosts: [String]) -> String {
+        guard !hosts.isEmpty else { return "Builds" }
+        let distinct = Set(hosts)
+        let place = distinct.count == 1 ? (distinct.first ?? "") : "\(distinct.count) Macs"
+        return "Builds · \(place) \(hosts.count)"
+    }
+}
+
+/// The Inbox row, in its own view: counting reads agents' latest messages, so only this row redraws
+/// when one changes, not the sidebar.
+private struct InboxRow: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        SidebarNavRow(title: "Inbox", symbol: "tray", selected: model.selection == .overview,
+                      badge: model.inboxCount) { model.select(.overview) }
+    }
+}
+
+/// A top row of the sidebar (Inbox): glyph, title and, when something needs you, the count.
+struct SidebarNavRow: View {
+    let title: String
+    let symbol: String
+    let selected: Bool
+    var badge = 0
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: JC.z(8)) {
+                Image(systemName: symbol).font(QI.Typo.row).foregroundStyle(QI.textMuted).frame(width: JC.z(QI.Metric.tile))
+                Text(title).font(QI.Typo.row).foregroundStyle(QI.text).lineLimit(1).truncationMode(.tail)
+                Spacer()
+                if badge > 0 { NeedsYouBadge(count: badge) }
+            }
+            .padding(.horizontal, JC.z(6)).frame(height: JC.z(QI.Metric.rowHeight))
+            .background(RoundedRectangle(cornerRadius: QI.Metric.radiusRow, style: .continuous)
+                .fill(selected ? QI.selection : (hover ? QI.hover : Color.clear)))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .padding(.bottom, JC.z(12))
+        .onHover { hover = $0 }
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
+}
 
-    private var footer: some View {
-        HStack(spacing: JC.z(2)) {
-            SettingsLink {
-                Image(systemName: "gearshape").font(JC.ui(JC.Size.large))
-                    .foregroundStyle(JC.secondaryStrong)
-                    .frame(width: JC.z(30), height: JC.z(30)).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain).help("Settings (⌘,)").accessibilityLabel("Settings")
-            Button { model.select(.usage) } label: {
-                Image(systemName: "chart.bar").font(JC.ui(JC.Size.large))
-                    .foregroundStyle(model.selection == .usage ? Color.primary : JC.secondaryStrong)
-                    .frame(width: JC.z(30), height: JC.z(30)).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain).help("Usage").accessibilityLabel("Usage")
-            Button { model.select(.builds) } label: {
-                Image(systemName: "hammer").font(JC.ui(JC.Size.large))
-                    .foregroundStyle(model.selection == .builds ? Color.primary : JC.secondaryStrong)
-                    .frame(width: JC.z(30), height: JC.z(30)).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain).help("Build queue").accessibilityLabel("Build queue")
-        }
-        .padding(EdgeInsets(top: 8, leading: 2, bottom: 2, trailing: 10))
+/// The needs-you count: `onAttention` on an `attention` pill.
+struct NeedsYouBadge: View {
+    let count: Int
+    var body: some View {
+        Text("\(count)").font(QI.Typo.badge).monospacedDigit().foregroundStyle(QI.onAttention)
+            .padding(.horizontal, JC.z(4))
+            .frame(minWidth: JC.z(17), minHeight: JC.z(17)).background(Capsule().fill(QI.attention))
+            .accessibilityLabel("\(count) need\(count == 1 ? "s" : "") you")
+    }
+}
+
+extension AppModel {
+    /// Opens the Board of the project on screen, or of the most recently active project when none is
+    /// (from ⌥⌘B, View > Board, or the "..." menu).
+    func openBoard() {
+        let id: ProjectID? = if case .project(let p) = selection { p } else { recentProjects.first?.id }
+        guard let id else { return }
+        if selection != .project(id) { select(.project(id)) }
+        pages[id] = nil
+        if panels[id] != .board { togglePanel(.board, in: id) }
     }
 }

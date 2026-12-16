@@ -24,22 +24,21 @@ enum DevicesTab: String, CaseIterable, Sendable {
     }
 }
 
-/// Icon-only tab row (names in tooltips) so the narrow devices panel never truncates.
+/// The panel's five views as one labeled segmented control. `TabsAndTools` moves the tools to a row of
+/// their own when the panel is too narrow for both, so the labels never truncate.
 struct DeviceTabIcons: View {
     @Binding var selection: DevicesTab
     var body: some View {
-        HStack(spacing: 8) {
-            JCSegmented(items: DevicesTab.allCases.map { JCSegment(value: $0, symbol: $0.symbol, help: $0.title) },
-                        selection: selection) { selection = $0 }
-            Text(selection.title).font(JC.ui(JC.Size.bodySmall, weight: .semibold))
-        }
+        JCSegmented(items: DevicesTab.allCases.map { JCSegment(value: $0, title: $0.title) },
+                    selection: selection) { selection = $0 }
+            .accessibilityLabel("Devices view")
     }
 }
 
 /// A panel header: the first view at the leading edge and the rest at the trailing edge, on one row
-/// when their natural widths fit, else each on a row of its own (the rest right-aligned). Nothing is
-/// squeezed below its natural width, so labels never truncate or run past the panel's edge, and the
-/// views keep their identity (and state) when the layout changes.
+/// when their natural widths fit, else each on a row of its own, all from the leading edge. A stacked
+/// view is offered the panel's width, so one that can shorten itself does; labels never truncate or run
+/// past the panel's edge, and the views keep their identity (and state) when the layout changes.
 struct TabsAndTools: Layout {
     var spacing: CGFloat = 8
 
@@ -51,11 +50,17 @@ struct TabsAndTools: Layout {
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
         let shown = sizes.filter { $0.width > 0 }
-        let one = Self.fitsOnOneRow(shown.map(\.width), spacing: spacing, in: proposal.width)
         let natural = shown.map(\.width).reduce(0, +) + spacing * CGFloat(max(0, shown.count - 1))
-        let height = one ? (sizes.map(\.height).max() ?? 0)
-            : shown.map(\.height).reduce(0, +) + spacing * CGFloat(max(0, shown.count - 1))
-        return CGSize(width: proposal.width ?? natural, height: height)
+        guard !Self.fitsOnOneRow(shown.map(\.width), spacing: spacing, in: proposal.width) else {
+            return CGSize(width: proposal.width ?? natural, height: sizes.map(\.height).max() ?? 0)
+        }
+        let rows = stacked(subviews, width: proposal.width).filter { $0.width > 0 }
+        return CGSize(width: proposal.width ?? natural,
+                      height: rows.map(\.height).reduce(0, +) + spacing * CGFloat(max(0, rows.count - 1)))
+    }
+
+    private func stacked(_ subviews: Subviews, width: CGFloat?) -> [CGSize] {
+        subviews.map { $0.sizeThatFits(ProposedViewSize(width: width, height: nil)) }
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
@@ -74,10 +79,11 @@ struct TabsAndTools: Layout {
             }
         } else {
             var y = bounds.minY
+            let rows = stacked(subviews, width: bounds.width)
             for (i, v) in subviews.enumerated() {
-                let s = sizes[i]
-                v.place(at: CGPoint(x: i == 0 ? bounds.minX : bounds.maxX, y: y), anchor: i == 0 ? .topLeading : .topTrailing,
-                        proposal: ProposedViewSize(s))
+                let s = rows[i]
+                v.place(at: CGPoint(x: bounds.minX, y: y), anchor: .topLeading,
+                        proposal: ProposedViewSize(width: bounds.width, height: s.height))
                 if s.width > 0 { y += s.height + spacing }
             }
         }
@@ -90,7 +96,7 @@ struct TabsAndTools: Layout {
 struct DevicesPanel: View {
     @Environment(AppModel.self) private var model
     let project: Project
-    @State private var studio = DeviceStudioState()
+    private var studio: DeviceStudioState { model.studio(for: project.id) }
     /// Device zoom; 0 is Fit (the phones fill the panel).
     @AppStorage("deviceZoom") private var zoom: Double = 0
     @State private var area: CGSize = .zero
@@ -120,6 +126,25 @@ struct DevicesPanel: View {
         let devices = sortedDevices
         VStack(spacing: 12) {
             header(count: devices.count)
+            if tab == .flows || tab == .logs || tab == .perf {
+                ForEach([DevicePlatform.ios, .android], id: \.self) { platform in
+                    let available = devices.filter { $0.platform == platform }
+                    if !available.isEmpty || studio.targets[platform] != nil {
+                        Picker(platform == .ios ? "iPhone or iPad" : "Android", selection: Binding(
+                            get: { studio.targets[platform] ?? available.first?.id ?? "" },
+                            set: { studio.targets[platform] = $0 })) {
+                            if let id = studio.targets[platform], !available.contains(where: { $0.id == id }) {
+                                Text("Disconnected").tag(id)
+                            }
+                            ForEach(available) { device in Text(device.name).tag(device.id) }
+                        }
+                        .disabled(studio.busy || studio.logsBusy)
+                        .onChange(of: available.map(\.id), initial: true) { _, ids in
+                            if studio.targets[platform] == nil, let first = ids.first { studio.targets[platform] = first }
+                        }
+                    }
+                }
+            }
             switch tab {
             case .live: liveContent(devices)
             case .flows: FlowsTab(project: project, devices: devices, studio: studio)
@@ -130,7 +155,7 @@ struct DevicesPanel: View {
         }
         .padding(16)
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(Color.white.opacity(0.02))
+        .background(QI.text.opacity(0.02))
     }
 
     private func header(count: Int) -> some View {
@@ -138,23 +163,50 @@ struct DevicesPanel: View {
             withAnimation(.smooth(duration: 0.25)) { model.deviceTabs[project.id] = new }
         })
         let max = model.deviceLimit ?? model.store.policy.maxBootedDevices
-        return VStack(alignment: .leading, spacing: 6) {
-            // One row when the tabs and the tools fit side by side, else the tools on a row of their own.
-            TabsAndTools(spacing: 8) {
+        return VStack(alignment: .leading, spacing: 8) {
+            // One row when the tabs and the tools fit side by side, else the tools on a row of their own,
+            // from the same edge as the tabs.
+            TabsAndTools(spacing: 10) {
                 DeviceTabIcons(selection: binding)
-                HStack(spacing: 8) {
-                    if tab == .live { MuteButton() }
-                    if tab == .live && allDevices.count < max { AndroidStartMenu(running: allDevices) }
-                    if tab == .live && count > 0 { zoomControls(count: count) }
+                // Labels when they fit, icons with tooltips when not, two rows in the narrowest panel.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) { deviceTools(count: count, max: max); simTools(titled: true); expandButton }
+                    HStack(spacing: 8) { deviceTools(count: count, max: max); simTools(titled: false); expandButton }
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) { deviceTools(count: count, max: max) }
+                        HStack(spacing: 8) { simTools(titled: false); expandButton }
+                    }
                 }
             }
             if tab == .live && allDevices.count >= max {
                 Text("All \(max) device slots in use. Agents that need another wait for one to shut down.")
                     .font(JC.ui(JC.Size.caption)).foregroundStyle(JC.secondary)
             }
-            if tab == .live { SimSlimHeader(project: project) }
+            if tab == .live { SimSlimHeader() }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private func deviceTools(count: Int, max: Int) -> some View {
+        if tab == .live {
+            if allDevices.count < max { AndroidStartMenu(running: allDevices) }
+            if count > 0 { zoomControls(count: count) }
+            MuteButton()
+        }
+    }
+
+    @ViewBuilder private func simTools(titled: Bool) -> some View {
+        if tab == .live, model.store.system?.simslimInstalled == true { SimToolButtons(project: project, titled: titled) }
+    }
+
+    private var expandButton: some View {
+        Button { model.expandedDevices.toggle() } label: {
+            Image(systemName: model.expandedDevices ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                .frame(width: 22, height: 22).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(model.expandedDevices ? "Show alongside agents" : "Expand devices")
+        .accessibilityLabel(model.expandedDevices ? "Show alongside agents" : "Expand devices")
     }
 
     @ViewBuilder private func liveContent(_ devices: [DeviceLease]) -> some View {
@@ -366,38 +418,53 @@ struct DeviceTile: View {
         }
     }
 
+    /// "Take control" and a "..." menu with everything else. A recording in progress keeps its stop
+    /// button in view.
     private var controls: some View {
-        let android = lease.platform == .android
-        return HStack(spacing: 2) {
-            iconButton(.home, enabled: true, help: "Home") { home() }
-            iconButton(.rotate, enabled: true, help: "Rotate a quarter turn") { rotate() }
-            if folds { foldButton }
-            if android { AndroidTileControls(lease: lease, flash: flash, nudge: nudgePreview) }
-            iconButton(.screenshot, enabled: true, help: "Save a screenshot to .joiner/screenshots") { screenshot() }
-            iconButton(.record, enabled: true, help: recording ? "Stop recording" : (android ? "Record (up to 3 minutes)" : "Record"),
-                       tint: recording ? JC.red : nil) { toggleRecording() }
+        HStack(spacing: 2) {
             Button { driving.toggle() } label: {
                 Text(driving ? "Release" : "Take control").font(JC.ui(JC.Size.label, weight: .medium)).lineLimit(1).fixedSize().padding(.horizontal, 9)
             }
             .buttonStyle(QuietButtonStyle(active: driving))
             .help(driving ? "Give control back: your input stops going to the device" : "Take control: click, drag, scroll and type on the device")
+            if recording {
+                iconButton(.record, enabled: true, help: "Stop recording", tint: JC.red) { toggleRecording() }
+            }
+            if lease.platform == .android {
+                AndroidTileControls(lease: lease, flash: flash, nudge: nudgePreview) { sharedMenuItems }
+            } else {
+                Menu { sharedMenuItems } label: {
+                    Image(systemName: "ellipsis").font(JC.ui(JC.Size.bodySmall)).frame(width: 28, height: 28)
+                }
+                .menuStyle(.button)
+                .menuIndicator(.hidden)
+                .buttonStyle(QuietButtonStyle())
+                .fixedSize()
+                .help("Home, rotate, screenshot and record")
+                .accessibilityLabel("More")
+            }
         }
     }
 
-    /// Folds or unfolds a folding phone, one button next to rotate. The tile follows whichever
-    /// screen lights up. A partly open hinge is left to agents (sim_fold angle).
-    private var foldButton: some View {
-        let folded = SimFoldControl.folded(hingeAngle: lease.hingeAngle)
-        let help = SimFoldControl.help(folded: folded)
-        return Button { fold(SimFoldControl.request(folded: folded)) } label: {
-            Image(systemName: SimFoldControl.symbol(folded: folded)).font(JC.ui(JC.Size.bodySmall))
-                .frame(width: 28, height: 28)
-                .contentTransition(.symbolEffect(.replace))
+    /// The device actions every platform has, for the tile's "..." menu.
+    @ViewBuilder private var sharedMenuItems: some View {
+        Button("Home") { home() }
+        Button("Rotate") { rotate() }
+        if folds {
+            let folded = SimFoldControl.folded(hingeAngle: lease.hingeAngle)
+            Button(SimFoldControl.help(folded: folded)) { fold(SimFoldControl.request(folded: folded)) }
+                .disabled(folding)
         }
-        .buttonStyle(QuietButtonStyle())
-        .disabled(folding)
-        .help(help)
-        .accessibilityLabel(help)
+        Divider()
+        Button("Show flows for this device") {
+            let studio = model.studio(for: project.id)
+            studio.targets[lease.platform] = lease.id
+            model.openProject(project.id)
+            model.panels[project.id] = .devices
+            model.deviceTabs[project.id] = .flows
+        }.disabled(model.studio(for: project.id).busy)
+        Button("Save a screenshot") { screenshot() }
+        Button(recording ? "Stop recording" : (lease.platform == .android ? "Record (up to 3 minutes)" : "Record")) { toggleRecording() }
     }
 
     private func iconButton(_ a: DeviceAction, enabled: Bool, help: String, tint: Color? = nil, _ action: @escaping () -> Void) -> some View {
@@ -482,12 +549,14 @@ struct DeviceTile: View {
     private func screenshot() {
         let dir = project.rootPath + "/.joiner/screenshots"
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        let stamp = Int(Date().timeIntervalSince1970)
-        let path = "\(dir)/\(lease.name.replacingOccurrences(of: " ", with: "-"))-\(stamp).png"
+        let stamp = UUID().uuidString
+        let device = lease.name.replacingOccurrences(of: "/", with: "-")
+        let path = "\(dir)/\(device)--\(stamp).png"
         let name = lease.platform == .ios ? "sim_screenshot" : "emu_screenshot"
         Task {
             let r = await model.tools.call(name, deviceArgs.merging(["savePath": path, "fullSize": true]) { $1 }, timeout: .seconds(30))
-            flash(r.ok ? "Saved \((path as NSString).lastPathComponent)" : r.text)
+            if r.ok { model.studio(for: project.id).captureRevision += 1 }
+            flash(r.ok ? "Saved to Screenshots" : r.text)
         }
     }
 
@@ -585,7 +654,7 @@ struct DeviceFrame: View {
             // The shadow sits on this static shape, not on the stack with the live screen above it,
             // so it isn't recomputed for every frame.
             RoundedRectangle(cornerRadius: outer, style: .continuous).fill(Color(hex: ios ? "#0b0b0d" : "#101012"))
-                .shadow(color: .black.opacity(0.5), radius: 20, y: 18)
+                .shadow(color: QI.scrim.opacity(0.5), radius: 20, y: 18)
             if let framebuffer {
                 SimSurfaceView(framebuffer: framebuffer, turns: turns, cornerRadius: outer - inset)
                     .frame(width: screen.width, height: screen.height)
@@ -610,7 +679,7 @@ struct DeviceFrame: View {
             }
         }
         .frame(width: screen.width + 2 * inset, height: screen.height + 2 * inset)
-        .overlay(RoundedRectangle(cornerRadius: outer, style: .continuous).strokeBorder(Color(hex: "#2c2c2e"), lineWidth: inset))
+        .overlay(RoundedRectangle(cornerRadius: outer, style: .continuous).strokeBorder(QI.separator, lineWidth: inset))
         .overlay {
             if driving || (ios && working) {
                 RoundedRectangle(cornerRadius: outer + 2, style: .continuous)
@@ -730,7 +799,7 @@ struct DeviceFrame: View {
     @ViewBuilder private var simulatorMenu: some View {
         if let fb = framebuffer, fb.folds {
             Section("Screen") {
-                Toggle("Follow the Screen in Use", isOn: Binding(get: { fb.manual == nil }, set: { if $0 { fb.select(nil) } }))
+                Toggle("Follow the screen in use", isOn: Binding(get: { fb.manual == nil }, set: { if $0 { fb.select(nil) } }))
                 ForEach(fb.screens.indices, id: \.self) { i in
                     Toggle(Self.screenTitle(i, of: fb.screens.count), isOn: Binding(get: { fb.manual == i }, set: { if $0 { fb.select(i) } }))
                 }
@@ -746,7 +815,7 @@ struct DeviceFrame: View {
     }
 
     static func screenTitle(_ i: Int, of count: Int) -> String {
-        count == 2 ? (i == 0 ? "Outer Screen" : "Inner Screen") : "Screen \(i + 1)"
+        count == 2 ? (i == 0 ? "Outer screen" : "Inner screen") : "Screen \(i + 1)"
     }
 
     private func press(_ b: SimButton) {

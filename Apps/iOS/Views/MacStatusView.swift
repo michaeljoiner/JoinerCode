@@ -2,67 +2,52 @@ import SwiftUI
 import JoinerProtocol
 import JoinerCore
 
-/// The computer tab: one page per paired computer, following the same current page as the Agents
-/// tab. With a single computer it looks as it always has, titled with that computer's name.
-struct MacStatusView: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        NavigationStack {
-            if model.computers.count > 1 {
-                ComputerPager(includeAdd: false) { _ in ComputerStatusPage() }
-                    .computerScreenTitle(includeAdd: false)
-            } else {
-                ComputerStatusPage()
-                    .environment(model.current)
-                    .screenTitle(model.current.map(Self.title) ?? "Computer")
-            }
-        }
-    }
-
-    /// The computer's name (the owner's, the pairing record's, then `FullState.host`), falling back
-    /// to "Mac mini" or "PC" before any is known.
-    static func title(_ c: Computer) -> String {
+/// The computer's title: the owner's name, the pairing record's, then `FullState.host`, falling back
+/// to "Mac mini" or "PC" before any is known.
+@MainActor
+enum ComputerTitle {
+    static func of(_ c: Computer) -> String {
         let name = c.name.trimmingCharacters(in: .whitespacesAndNewlines)
         if !name.isEmpty { return name }
         return c.kind == .mac ? "Mac mini" : c.kindWord
     }
 }
 
-/// One computer's health, simulators and usage.
-struct ComputerStatusPage: View {
+/// One computer's health, simulators, usage and build computers, as sections of the list on its
+/// Settings > Computers page. Reads the computer from the environment.
+struct ComputerStatusSections: View {
     @Environment(Computer.self) private var computer: Computer?
 
     var body: some View {
-        List {
-            if let computer {
-                let store = computer.store
+        if let computer {
+            let store = computer.store
+            Section {
                 hero(store, computer: computer).hairlineRow()
                 if let s = store.system {
                     gauges(s, store: store).hairlineRow()
                     spark(computer.history).hairlineRow()
                     runningLine(s, store: store).hairlineRow()
-                    Section {
-                        ForEach(s.devices) { d in deviceRow(d, store: store).hairlineRow() }
-                        if s.devices.isEmpty { Text("None booted").foregroundStyle(JC.text2).hairlineRow() }
-                    } header: { SectionLabel("Simulators · \(s.devices.count) of \(s.maxDevices)") }
                 }
+            } header: { SectionLabel("Status") }
+            if let s = store.system {
                 Section {
-                    ForEach(store.accounts.filter { $0.usage != nil }) { a in usageRow(a).hairlineRow() }
-                } header: { SectionLabel("Usage") }
-                BuildComputersSection(computer: computer)
+                    ForEach(s.devices) { d in deviceRow(d, store: store).hairlineRow() }
+                    if s.devices.isEmpty { Text("None booted").foregroundStyle(QI.textMuted).hairlineRow() }
+                } header: { SectionLabel("Simulators · \(s.devices.count) of \(s.maxDevices)") }
             }
+            Section {
+                ForEach(store.accounts.filter { $0.usage != nil }) { a in usageRow(a).hairlineRow() }
+            } header: { SectionLabel("Usage") }
+            BuildComputersSection(computer: computer)
         }
-        .hairlineList()
-        .refreshable { await computer?.reconnect() }
     }
 
     private func hero(_ store: ClientStore, computer: Computer) -> some View {
         let v = store.system?.verdict.level
         let (text, color): (String, Color) = switch v {
-        case .go?: ("Healthy", JC.green)
+        case .go?: ("Healthy", QI.textMuted)
         case .caution?: ("Busy", JC.text)
-        case .hold?: ("Holding new work", JC.red)
+        case .hold?: ("Holding new work", QI.error)
         case nil: ("Unknown", JC.text2)
         }
         return VStack(alignment: .leading, spacing: 4) {
@@ -141,7 +126,7 @@ struct ComputerStatusPage: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(d.name).foregroundStyle(JC.text)
                 if let sid = d.holderSessionID, let s = store.session(sid) {
-                    Text("Held by \(s.title)").font(.footnote).foregroundStyle(JC.text2)
+                    Text("Held by \(s.displayTitle)").font(.footnote).foregroundStyle(JC.text2)
                 }
             }
             Spacer()
@@ -158,7 +143,7 @@ struct ComputerStatusPage: View {
                 Text(a.label).foregroundStyle(JC.text)
                 Spacer()
                 if f >= 1 {
-                    Text("Limit reached").foregroundStyle(JC.orange).fontWeight(.semibold)
+                    Text("Limit reached").foregroundStyle(QI.textMuted)
                 } else if let r = u?.resetsAt {
                     Text("resets \(r.timeText)").font(.footnote).foregroundStyle(JC.text2)
                 }
@@ -179,7 +164,7 @@ struct ProgressBar: View {
     var body: some View {
         GeometryReader { g in
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.14))
+                Capsule().fill(QI.control)
                 Capsule().fill(JC.text).frame(width: g.size.width * min(max(fraction, 0), 1))
             }
         }
@@ -198,9 +183,9 @@ struct RingGauge: View {
     var body: some View {
         VStack(spacing: 8) {
             ZStack {
-                Circle().stroke(Color.white.opacity(0.12), lineWidth: 7)
+                Circle().stroke(QI.control, lineWidth: 7)
                 Circle().trim(from: 0, to: min(max(fraction, 0.003), 1))
-                    .stroke(alert ? JC.red : JC.text, style: StrokeStyle(lineWidth: 7, lineCap: .round))
+                    .stroke(alert ? QI.error : QI.text, style: StrokeStyle(lineWidth: 7, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                 VStack(spacing: 0) {
                     Text(number).font(.system(.title2, design: .rounded, weight: .semibold)).monospacedDigit()

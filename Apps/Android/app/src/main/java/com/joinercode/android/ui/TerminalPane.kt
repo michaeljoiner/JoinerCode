@@ -62,7 +62,6 @@ import com.joinercode.android.terminal.TerminalMirror
 import com.joinercode.android.terminal.TerminalRow
 import kotlinx.coroutines.launch
 import android.view.HapticFeedbackConstants
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
@@ -70,6 +69,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
+import com.joinercode.android.protocol.SessionState
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -93,10 +95,12 @@ class TerminalParts(val screen: @Composable (Modifier) -> Unit, val keys: @Compo
  * the pane's width, with the agent's colors, at the size set in Settings or by pinching: an unfolded pane shows more of each line, and the Mac's PTY is
  * never resized (the Mac's own window owns its size). Streams only while the screen is started: leaving it or
  * sending the app to the background detaches, and coming back replays the Mac's saved output. Unless the phone
- * is watch only, a tap opens the keyboard and what is typed goes to the agent, with a row of keys a phone lacks.
+ * is watch only, Direct keys opens a keyboard that sends each keystroke to the agent.
  */
 @Composable
-fun rememberTerminalParts(model: AppModel, link: MacLink, session: Session): TerminalParts {
+fun rememberTerminalParts(model: AppModel, link: MacLink, session: Session,
+                          directKeys: Boolean, setDirectKeys: (Boolean) -> Unit,
+                          canSuggest: Boolean, onCommand: (String) -> Unit): TerminalParts {
     val mirror = remember(session.id) { TerminalMirror() }
     var attempt by remember { mutableIntStateOf(0) }
     val owner = LocalLifecycleOwner.current
@@ -116,15 +120,25 @@ fun rememberTerminalParts(model: AppModel, link: MacLink, session: Session): Ter
 
     val readOnly by link.transport.readOnly.collectAsState()
     // A new input when the Mac flips read-only, so a refusal from before the flip doesn't keep the keys hidden.
-    val input = remember(session.id, readOnly) { TerminalInput { link.store.request(Command.SendInput(session.id, it), 15_000) } }
+    val online by link.transport.connected.collectAsState()
+    val input = remember(runKey, readOnly, online, session.isRunning) { TerminalInput { link.store.request(Command.SendInput(session.id, it), 15_000) } }
     val refused by input.refused.collectAsState()
     LaunchedEffect(input) { input.run() }
-    val interactive = !readOnly && refused == null && session.isRunning
-    var ctrl by remember { mutableStateOf(false) }
+    val interactive = online && !readOnly && refused == null && session.isRunning
+    val focusManager = LocalFocusManager.current
+    val commands = when {
+        directKeys || !canSuggest || session.sessionState !in listOf(SessionState.READY, SessionState.DONE) -> emptyList()
+        session.harnessID == "claude" -> listOf("/usage", "/model", "/compact", "/resume")
+        session.harnessID == "codex" -> listOf("/status", "/model", "/compact", "/resume")
+        else -> emptyList()
+    }
+    LaunchedEffect(interactive) { if (!interactive) setDirectKeys(false) }
+    var ctrl by remember(input) { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val view = LocalView.current
     fun type(bytes: String) {
+        if (!link.transport.connected.value || link.transport.readOnly.value || !session.isRunning) return
         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         input.type(bytes)
         scope.launch { listState.scrollToItem(0) }
@@ -135,9 +149,6 @@ fun rememberTerminalParts(model: AppModel, link: MacLink, session: Session): Ter
             val s by mirror.state.collectAsState()
             LaunchedEffect(s.revision) { if (atEnd) listState.scrollToItem(0) }
             Box(modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.Black)
-                .pointerInput(interactive) {
-                    if (interactive) detectTapGestures(onTap = { focus.requestFocus(); keyboard?.show() })
-                }
                 .pointerInput(Unit) {
                     // Two fingers change the text size; one finger scrolls as usual.
                     awaitEachGesture {
@@ -185,7 +196,12 @@ fun rememberTerminalParts(model: AppModel, link: MacLink, session: Session): Ter
                     }
                 }
                 // Invisible, under the terminal: it only holds the keyboard's focus.
-                if (interactive) KeyCatcher(focus) { typed -> type(TerminalKeys.typed(typed, ctrl)); ctrl = false }
+                if (interactive) androidx.compose.runtime.key(runKey) {
+                    KeyCatcher(focus, setDirectKeys) { typed ->
+                        type(TerminalKeys.typed(typed, ctrl))
+                        ctrl = false
+                    }
+                }
             }
         },
         keys = {
@@ -195,7 +211,17 @@ fun rememberTerminalParts(model: AppModel, link: MacLink, session: Session): Ter
                     key = { ctrl = false; type(TerminalKeys.key(it, modes())) },
                     text = { ctrl = false; type(it) },
                     paste = { ctrl = false; type(TerminalKeys.paste(it, modes())) },
-                    keyboard = { focus.requestFocus(); keyboard?.show() })
+                    directKeys = directKeys, working = session.sessionState == SessionState.WORKING,
+                    commands = commands, onCommand = onCommand,
+                    keyboard = {
+                        if (directKeys) {
+                            focusManager.clearFocus()
+                            keyboard?.hide()
+                        } else {
+                            focus.requestFocus()
+                            keyboard?.show()
+                        }
+                    })
             } else if (refused != null && !readOnly) {
                 Text("This computer doesn't take keys from this phone. Messages still work.", Modifier.padding(top = 6.dp, start = 4.dp),
                     color = JC.c.text2, fontSize = 12.sp)
@@ -209,7 +235,7 @@ fun rememberTerminalParts(model: AppModel, link: MacLink, session: Session): Ter
  * on "nothing" still shows up as a change, and sends everything else that appears as typed text.
  */
 @Composable
-private fun KeyCatcher(focus: FocusRequester, onText: (String) -> Unit) {
+private fun KeyCatcher(focus: FocusRequester, onFocus: (Boolean) -> Unit, onText: (String) -> Unit) {
     var value by remember { mutableStateOf(SENTINEL) }
     BasicTextField(value, { new ->
         val t = new.text
@@ -218,16 +244,17 @@ private fun KeyCatcher(focus: FocusRequester, onText: (String) -> Unit) {
             t != SENTINEL.text -> onText(if (t.startsWith(" ")) t.substring(1) else t)
         }
         value = SENTINEL
-    }, Modifier.size(1.dp).alpha(0f).focusRequester(focus),
+    }, Modifier.size(1.dp).alpha(0f).focusRequester(focus).onFocusChanged { onFocus(it.isFocused) },
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii))
 }
 
 private val SENTINEL = TextFieldValue(" ", TextRange(1))
 
-/** Esc, Tab, a sticky Ctrl, arrows, Enter, Ctrl-C, 1 to 3 for TUI menus, paste, and the keyboard. */
+/** Only slash commands fill the draft. Every other key goes straight to the terminal. */
 @Composable
 private fun KeyRow(ctrl: Boolean, onCtrl: () -> Unit, key: (TerminalKeys.Key) -> Unit, text: (String) -> Unit,
-                   paste: (String) -> Unit, keyboard: () -> Unit) {
+                   paste: (String) -> Unit, directKeys: Boolean, working: Boolean,
+                   commands: List<String>, onCommand: (String) -> Unit, keyboard: () -> Unit) {
     val c = JC.c
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
@@ -239,9 +266,12 @@ private fun KeyRow(ctrl: Boolean, onCtrl: () -> Unit, key: (TerminalKeys.Key) ->
     }
     Row(Modifier.fillMaxWidth().padding(top = 6.dp).horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        chip("⌨", "Keyboard", action = keyboard)
-        chip("esc", "Escape") { key(TerminalKeys.Key.ESC) }
+        chip(if (directKeys) "Direct keys · Done" else "Direct keys",
+            if (directKeys) "Return to draft" else "Send each key immediately", on = directKeys, action = keyboard)
+        chip(if (working) "Esc · Interrupt" else "Esc", "Escape") { key(TerminalKeys.Key.ESC) }
+        commands.forEach { command -> chip(command, "Insert $command into draft") { onCommand(command) } }
         chip("tab", "Tab") { key(TerminalKeys.Key.TAB) }
+        chip("⇧ tab", "Shift Tab") { key(TerminalKeys.Key.SHIFT_TAB) }
         chip("ctrl", "Control", on = ctrl, action = onCtrl)
         chip("←", "Left") { key(TerminalKeys.Key.LEFT) }
         chip("↑", "Up") { key(TerminalKeys.Key.UP) }
@@ -249,9 +279,7 @@ private fun KeyRow(ctrl: Boolean, onCtrl: () -> Unit, key: (TerminalKeys.Key) ->
         chip("→", "Right") { key(TerminalKeys.Key.RIGHT) }
         chip("⏎", "Enter") { key(TerminalKeys.Key.ENTER) }
         chip("^C", "Control C") { key(TerminalKeys.Key.CTRL_C) }
-        chip("1") { text("1") }
-        chip("2") { text("2") }
-        chip("3") { text("3") }
+        for (digit in 1..9) chip(digit.toString()) { text(digit.toString()) }
         chip("paste", "Paste") {
             scope.launch {
                 val t = clipboard.getClipEntry()?.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
@@ -277,6 +305,10 @@ private fun TerminalLineText(row: TerminalRow, fontSize: Float) {
 /** The agent's colors on a black background, as on the iPhone. */
 object TerminalColors {
     val foreground = Color(0xFFF5F5F7)
+    /** The terminal's own background, for terminal output shown outside the pane (build logs, the text size sample). */
+    val background = Color(0xFF000000)
+    /** Notes inside terminal output ("No output yet."). */
+    val dim = foreground.copy(alpha = 0.62f)
 
     /** The 16 ANSI colors, tuned for a black background and the app's palette. */
     private val ansi16 = listOf(

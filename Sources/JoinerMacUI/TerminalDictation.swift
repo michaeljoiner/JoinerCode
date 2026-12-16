@@ -18,8 +18,18 @@ final class TerminalDictation {
     /// A note after a run: where the text went, or why nothing did. Cleared on the next start.
     private(set) var note: String?
     @ObservationIgnored private var noteClear: Task<Void, Never>?
+    /// ⌥⌘V on a chat agent: its composer's mic starts or stops (`ReaderComposer` follows this).
+    private(set) var composerRequest: ComposerRequest?
+
+    /// Which chat agent's composer should toggle its mic; `tick` makes each press a change.
+    struct ComposerRequest: Equatable { var sessionID: String; var tick: Int }
 
     private init() {}
+
+    /// Starts or stops dictation in a chat agent's composer, which puts the words in its box.
+    func toggleComposer(sessionID: String) {
+        composerRequest = ComposerRequest(sessionID: sessionID, tick: (composerRequest?.tick ?? 0) &+ 1)
+    }
 
     func isTarget(_ runKey: String) -> Bool { self.runKey == runKey && (voice.isActive || note != nil || isFailed) }
     var isFailed: Bool { if case .failed = voice.phase { true } else { false } }
@@ -82,7 +92,8 @@ final class TerminalDictation {
 }
 
 extension AppModel {
-    /// ⌥⌘V dictates to the agent on screen; Esc drops a dictation in progress. Installed once.
+    /// ⌥⌘V dictates to the agent on screen: into the composer for a chat agent, into the terminal
+    /// otherwise. Esc drops a terminal dictation in progress. Installed once.
     func installDictationKeys() {
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let took = MainActor.assumeIsolated { () -> Bool in
@@ -95,6 +106,7 @@ extension AppModel {
                       let window = event.window, window.sheetParent == nil, window.attachedSheet == nil else { return false }
                 if dictation.voice.isActive { dictation.toggle(runKey: dictation.runKey ?? ""); return true }
                 guard let self, let s = self.paletteCurrentSession, s.state != .exited else { TerminalSound.beep(); return true }
+                if s.chatMode == true { dictation.toggleComposer(sessionID: s.id); return true }
                 dictation.start(runKey: s.runKey)
                 return true
             }
@@ -114,11 +126,11 @@ struct TerminalDictationOverlay: View {
             if active { bar }
             Button { dictation.toggle(runKey: runKey) } label: {
                 Image(systemName: active && dictation.voice.isActive ? "mic.fill" : "mic")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(active && dictation.voice.isActive ? Color.red : Color.primary.opacity(0.75))
+                    .font(JC.ui(JC.Size.body, weight: .medium))
+                    .foregroundStyle(active && dictation.voice.isActive ? QI.accent : QI.text.opacity(0.75))
                     .frame(width: 28, height: 28)
-                    .background(Circle().fill(.black.opacity(0.55)))
-                    .overlay(Circle().strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
+                    .background(Circle().fill(QI.panel.opacity(0.9)))
+                    .overlay(Circle().strokeBorder(QI.separator, lineWidth: 1))
             }
             .buttonStyle(.plain)
             .help(active && dictation.voice.isActive ? "Paste what you said (⌥⌘V). Esc drops it." : "Dictate to this agent (⌥⌘V)")
@@ -131,13 +143,13 @@ struct TerminalDictationOverlay: View {
         let voice = dictation.voice
         return HStack(alignment: .center, spacing: 8) {
             LevelBars(level: voice.phase == .listening ? voice.level : 0)
-            Text(line).font(.system(size: 12)).foregroundStyle(lineColor)
+            Text(line).font(JC.ui(JC.Size.small)).foregroundStyle(lineColor)
                 .lineLimit(3).truncationMode(.head)
                 .frame(maxWidth: 420, alignment: .leading)
         }
         .padding(.horizontal, 10).padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.black.opacity(0.8)))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: JC.Radius.card, style: .continuous).fill(QI.panel.opacity(0.95)))
+        .overlay(RoundedRectangle(cornerRadius: JC.Radius.card, style: .continuous).strokeBorder(QI.separator, lineWidth: 1))
     }
 
     private var line: String {
@@ -153,8 +165,8 @@ struct TerminalDictationOverlay: View {
     }
 
     private var lineColor: Color {
-        if dictation.isFailed { return .red }
-        return dictation.voice.text.isEmpty || dictation.note != nil ? Color.primary.opacity(0.6) : .primary
+        if dictation.isFailed { return QI.errorText }
+        return dictation.voice.text.isEmpty || dictation.note != nil ? QI.textMuted : QI.text
     }
 }
 
@@ -164,7 +176,7 @@ private struct LevelBars: View {
         HStack(spacing: 2) {
             ForEach(0..<4, id: \.self) { i in
                 let on = level > Float(i) * 0.22
-                Capsule().fill(on ? Color.red : Color.white.opacity(0.25))
+                Capsule().fill(on ? QI.accent : QI.text.opacity(0.25))
                     .frame(width: 3, height: 5 + CGFloat(i) * 3)
             }
         }

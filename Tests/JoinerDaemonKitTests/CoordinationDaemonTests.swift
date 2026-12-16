@@ -270,6 +270,14 @@ import JoinerCore
         #expect(!taken.ok)
         #expect(toolText(ctl, session: a.id, "task_complete", #"{"id":"1","summary":"done"}"#).ok)
         #expect(toolText(ctl, session: a.id, "task_list").text.contains("#1 [review]"))
+        // task_get with no id: the caller's one task in progress.
+        #expect(!toolText(ctl, session: a.id, "task_get").ok)
+        #expect(toolText(ctl, session: a.id, "task_create", #"{"title":"Third"}"#).ok)
+        #expect(toolText(ctl, session: a.id, "task_claim", #"{"id":"3"}"#).ok)
+        #expect(toolText(ctl, session: a.id, "task_get").text.contains("Third"))
+        // task_list keeps the newest when capped.
+        let capped = toolText(ctl, session: a.id, "task_list", #"{"status":"all","limit":1}"#).text
+        #expect(capped.contains("Third") && !capped.contains("First") && capped.contains("2 older tasks not shown"))
 
         // Workers cannot use coordinator tools.
         let spawn = toolText(ctl, session: a.id, "agent_spawn", #"{"harness":"claude","title":"w","prompt":"p"}"#)
@@ -305,16 +313,20 @@ import JoinerCore
         #expect(read["decision"] as? String == "allow")
 
         // agent_spawn without auto-approve becomes a proposal.
-        let r = toolText(ctl, session: boss.id, "agent_spawn", #"{"harness":"claude","title":"w1","prompt":"p"}"#)
+        // No harness: the coordinator's own (it used to fail, the commonest spawn error in the logs).
+        let r = toolText(ctl, session: boss.id, "agent_spawn", #"{"title":"w1","prompt":"p"}"#)
         #expect(r.ok && r.text.contains("approve"))
         // A fresh client sees it in the snapshot.
         let viewer = try TestClient(path: path)
         viewer.send(.hello(ClientHello(client: .mac, clientVersion: "t")))
         var proposal: Proposal?
         _ = viewer.waitEvent { if case .snapshot(let st) = $0 { proposal = st.proposals?.first; return true }; return false }
-        #expect(proposal?.kind == .idea && proposal?.spawn.first?.title == "w1")
+        #expect(proposal?.kind == .idea && proposal?.spawn.first?.title == "w1" && proposal?.spawn.first?.harnessID == "claude")
         ctl.send(.resolveProposal(id: proposal?.id ?? "", approve: false), id: "dismiss")
         _ = ctl.waitEvent { if case .reply("dismiss", _, _, _) = $0 { return true }; return false }
+        // The coordinator hears what the user decided, so it doesn't ask again.
+        let told = d.queue.sync { d.coord.digests[project.id]?.events.first { $0.key == "proposal:" + (proposal?.id ?? "") } }
+        #expect(told?.kind == .proposalResolved(approved: false, problems: []))
     }
 
     /// The coordinator sees the accounts and their usage, and can put a worker on a named one or "auto".

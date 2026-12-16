@@ -15,6 +15,12 @@ struct ElapsedClock: NSViewRepresentable {
 
     func makeNSView(context: Context) -> ElapsedClockView { ElapsedClockView() }
 
+    /// Exactly its text's size. Without this SwiftUI treats the wrapped view as flexible, and a clock
+    /// in a VStack took half the column's spare height.
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: ElapsedClockView, context: Context) -> CGSize? {
+        nsView.intrinsicContentSize
+    }
+
     func updateNSView(_ v: ElapsedClockView, context: Context) {
         v.configure(since: since, font: .monospacedDigitSystemFont(ofSize: size * UIScale.shared.factor, weight: .regular),
                     color: NSColor(color))
