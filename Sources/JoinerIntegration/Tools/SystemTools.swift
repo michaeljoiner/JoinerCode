@@ -54,6 +54,8 @@ extension JoinerToolRouter {
         // this before every build) and no agent read it.
         var text = AgentBriefing.text(for: snap, policy: policy, holderName: SessionNames.name)
         if let subs = SubagentLoad.line() { text += "\n" + subs }
+        let apps = await apkSims.owned.count
+        if apps > 0 { text += "\napksim apps: \(apps) running, about \(String(format: "%.1f", Double(apps) * 0.3)) GB (no device lease)" }
         return ToolOutput(ok: true, blocks: [.text(text)])
     }
 

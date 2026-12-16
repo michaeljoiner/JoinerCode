@@ -38,6 +38,52 @@ import Testing
         #expect(ra.port != rb.port)
     }
 
+    /// Each agent session has its own AndroidEmulator: they share the ports, or both would take 5554.
+    @Test func twoSessionsBootingAtOnceTakeDifferentPorts() async throws {
+        final class Holder: @unchecked Sendable { var runner: FakeRunner? }
+        let h = Holder()
+        let runner = FakeRunner { s in
+            guard s.arguments.contains("devices") else { return CommandResult() }
+            let launched = h.runner?.calls.filter { $0.executable.hasSuffix("/emulator") }.count ?? 0
+            return CommandResult(out: "List of devices attached\n" + (launched >= 2 ? "emulator-5554\tdevice\nemulator-5556\tdevice\n" : ""))
+        }
+        h.runner = runner
+        let ports = EmulatorPorts()
+        let one = AndroidEmulator(runner: runner, gate: OpenGate(), sdkPath: "/sdk", ports: ports)
+        let two = AndroidEmulator(runner: runner, gate: OpenGate(), sdkPath: "/sdk", ports: ports)
+        async let a = one.start(avd: "A", options: AVDStart(bootTimeout: 20))
+        async let b = two.start(avd: "B", options: AVDStart(bootTimeout: 20))
+        let (ra, rb) = try await (a, b)
+        #expect(ra.port != rb.port)
+    }
+
+    @Test func anEmulatorThatDiedIsStartedAgain() async throws {
+        final class Flag: @unchecked Sendable { var gone = false; var runner: FakeRunner? }
+        let f = Flag()
+        let runner = FakeRunner { s in
+            guard s.arguments.contains("devices") else { return CommandResult() }
+            let launched = f.runner?.calls.filter { $0.executable.hasSuffix("/emulator") }.count ?? 0
+            let up = launched > (f.gone ? 1 : 0)
+            return CommandResult(out: "List of devices attached\n" + (up ? "emulator-5554\tdevice\n" : ""))
+        }
+        f.runner = runner
+        let emu = AndroidEmulator(runner: runner, gate: OpenGate(), sdkPath: "/sdk")
+        func launches() -> Int { runner.calls.filter { $0.executable.hasSuffix("/emulator") }.count }
+        _ = try await emu.start(avd: "A", options: AVDStart(bootTimeout: 20))
+        _ = try await emu.start(avd: "A", options: AVDStart(bootTimeout: 20))
+        #expect(launches() == 1)   // still up: the same one
+        f.gone = true
+        _ = try await emu.start(avd: "A", options: AVDStart(bootTimeout: 20))
+        #expect(launches() == 2)
+    }
+
+    @Test func apiLevelComesFromTheSystemImage() {
+        #expect(AndroidEmulator.apiLevel(config: "hw.ramSize=2048\nimage.sysdir.1=system-images/android-26/default/arm64-v8a/\n") == 26)
+        #expect(AndroidEmulator.apiLevel(config: "image.sysdir.1 = system-images/android-36/google_apis_playstore/arm64-v8a/") == 36)
+        #expect(AndroidEmulator.apiLevel(config: "hw.ramSize=2048") == nil)
+        #expect(AndroidEmulator.apiLevel(avd: "none", home: "/nonexistent") == nil)
+    }
+
     @Test func aRunningEmulatorForTheSameAVDIsAdopted() async throws {
         let runner = FakeRunner { s in
             if s.arguments.contains("devices") { return CommandResult(out: "List of devices attached\nemulator-5556\tdevice\n") }

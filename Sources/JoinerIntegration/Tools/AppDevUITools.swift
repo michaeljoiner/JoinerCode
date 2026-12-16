@@ -19,7 +19,14 @@ extension JoinerToolRouter {
         }
         if let d = try a.optString("device"), !d.isEmpty { return Self.platform(forDevice: d) }
         let sims = (try? await plainSim.list().devices(booted: true).map(\.udid)) ?? []
-        let emus = (try? await adb.devices().filter { $0.isEmulator && $0.state == "device" }.map(\.serial)) ?? []
+        var emus = (try? await adb.devices().filter { $0.isEmulator && $0.state == "device" }.map(\.serial)) ?? []
+        // apksim apps hold no lease: this session's own count as its devices, other agents' don't count.
+        var ownApkSim = false
+        if let session {
+            let mine = await apkSims.serials(ownedBy: session), owned = await apkSims.owned
+            emus.removeAll { owned.contains($0) && !mine.contains($0) }
+            ownApkSim = emus.contains(where: mine.contains)
+        }
         if !sims.isEmpty && !emus.isEmpty {
             // The platform of the devices this session holds, when that is one platform.
             if session != nil {
@@ -28,6 +35,7 @@ extension JoinerToolRouter {
                 if held == ["android"] { return .android }
             }
             if await !state.bootedSims(session: session).filter(sims.contains).isEmpty { return .ios }
+            if ownApkSim { return .android }
             throw ToolError("Simulators and emulators are both running; pass device (a simulator udid or emulator serial) or platform. "
                             + "Running: " + (sims + emus).joined(separator: ", ") + ".")
         }
@@ -346,6 +354,7 @@ extension JoinerToolRouter {
             return .text("Newest first. Read one with crash_read (platform ios, id).\nid | modified | summary\n" + rows.joined(separator: "\n"))
         case .android:
             let serial = try await appDevDevice(.android, a)
+            try requireAVD(serial, "Crash reading (use app_logs there)")
             let out = try await adbRun(serial, ["logcat", "-b", "crash", "-d", "-v", "threadtime"], timeout: 40).out
             let crashes = CrashReports.parseAndroidCrashes(out, package: target)
             if crashes.isEmpty { return .text("No crashes for \(target) in the device crash buffer.") }
@@ -370,6 +379,7 @@ extension JoinerToolRouter {
         case .android:
             guard id.hasPrefix("android:"), let n = Int(id.dropFirst(8)) else { throw ToolError("Android ids look like android:1 (from crash_list).") }
             let serial = try await appDevDevice(.android, a)
+            try requireAVD(serial, "Crash reading (use app_logs there)")
             let out = try await adbRun(serial, ["logcat", "-b", "crash", "-d", "-v", "threadtime"], timeout: 40).out
             let crashes = CrashReports.parseAndroidCrashes(out, package: try a.optString("bundle_or_package"))
             guard let c = crashes.first(where: { $0.index == n }) else { throw ToolError("No crash \(id) in the buffer now. Run crash_list again.") }
@@ -421,6 +431,7 @@ extension JoinerToolRouter {
     }
 
     private func perfAndroid(template: PerfTemplate, serial: String, package: String, seconds: Int, dir: String, cleanup: String) async throws -> ToolOutput {
+        try requireAVD(serial, "perf_trace")
         let local = TraceStore.newPath(directory: dir, label: package, template: template, ext: "pftrace")
         _ = try? await adbRun(serial, ["shell", "dumpsys", "gfxinfo", package, "reset"], timeout: 20)
         var launchLine = ""

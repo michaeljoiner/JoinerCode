@@ -38,6 +38,7 @@ extension JoinerToolRouter {
 
     func emuRotate(_ a: ToolArgs) async throws -> ToolOutput {
         let serial = try await resolveSerial(a)
+        try requireAVD(serial, "emu_rotate")
         let target: DeviceOrientation
         if let raw = try a.optString("orientation") {
             guard let o = DeviceOrientation(rawValue: raw) else { throw ToolError("Unknown orientation '\(raw)'. See the tool schema for allowed values.") }
@@ -69,6 +70,7 @@ extension JoinerToolRouter {
     func emuRecord(_ a: ToolArgs, _ session: SessionID?) async throws -> ToolOutput {
         let action = try a.string("action")
         let serial = try await resolveSerial(a)
+        try requireAVD(serial, "emu_record")
         switch action {
         case "start":
             if await state.hasEmuRecording(serial: serial) { throw ToolError("\(serial) is already recording. Call emu_record with action stop first.") }

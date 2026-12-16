@@ -10,6 +10,8 @@ public struct AdbDevice: Sendable, Equatable, Hashable, Identifiable {
     /// An emulator, or an app running under apksim (`apksim:<instance>`), which the emulator tools also drive.
     public var isEmulator: Bool { serial.hasPrefix("emulator-") || isApkSim }
     public var isApkSim: Bool { ApkSim.isApkSim(serial) }
+    /// A real emulator started from an AVD.
+    public var isAVD: Bool { serial.hasPrefix("emulator-") }
 }
 
 public struct AndroidNode: Sendable, Equatable, Codable {

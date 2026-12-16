@@ -81,9 +81,36 @@ actor ToolState {
         return ids
     }
     private var idleTask: Task<Void, Never>?
-    /// Starts the idle sweep unless one is already running. The sweep ends itself when nothing is left to watch.
-    func armIdle(_ make: @escaping @Sendable () -> Task<Void, Never>) { if idleTask == nil { idleTask = make() } }
-    func idleSweepEnded() { idleTask = nil }
+    private var idleSleep: (until: ContinuousClock.Instant, task: Task<Void, Never>)?
+    /// Counts arms, so the sweep notices one that came while it was deciding to sleep or end.
+    private(set) var idleArms = 0
+    /// Starts the idle sweep unless one is already running. The sweep ends itself when nothing is left to
+    /// watch. One sleeping past `within` (what a device used just now gets; a viewer or an adopted device
+    /// can put the next deadline hours away) is woken to look again.
+    func armIdle(within: Duration, _ make: @escaping @Sendable () -> Task<Void, Never>) {
+        idleArms += 1
+        if idleTask == nil { idleTask = make(); return }
+        if let s = idleSleep, s.until > .now + within + .seconds(2) { s.task.cancel() }
+    }
+    /// Sleeps until the next deadline or a wake. Returns at once when the sweep was armed since `arms`.
+    func idleSleep(for wait: Duration, since arms: Int) async {
+        guard arms == idleArms else { return }
+        let task = Task<Void, Never> { try? await Task.sleep(for: wait) }
+        idleSleep = (.now + wait, task)
+        await task.value
+        idleSleep = nil
+    }
+    /// Ends the sweep; false when it was armed since `arms` and has to look again.
+    func endIdleSweep(since arms: Int) -> Bool {
+        guard arms == idleArms else { return false }
+        idleTask = nil
+        return true
+    }
+
+    /// Sessions that were pointed at emu_run_apk, or used it: emu_boot asks each one only once.
+    private var apkSimAdvised: Set<SessionID> = []
+    func adviseApkSimOnce(_ session: SessionID) -> Bool { apkSimAdvised.insert(session).inserted }
+    func forgetApkSimAdvice(_ session: SessionID) { apkSimAdvised.remove(session) }
     func allBootedSims() -> [String] { Array(bootedSims.keys) }
     func takeEmulator(session: SessionID?) -> AndroidEmulator? { emulators.removeValue(forKey: session ?? "") }
 
@@ -144,6 +171,12 @@ public final class JoinerToolRouter: ToolRouter {
     let simslim: SimSlimService
     /// Minutes with no tool use and no viewer before a device an agent booted is shut down.
     let idleShutdownAfter: Duration
+    /// Whether emu_run_apk can work here (the Android CLI is installed).
+    let apkSimAvailable: @Sendable () -> Bool
+    /// Shared by every session's `AndroidEmulator`, so two boots never take the same port.
+    let emulatorPorts = EmulatorPorts()
+    /// Longest wait for another simslim change on the same simulator.
+    let claimWait: Duration
     /// apksim apps agents started. The daemon has one; tests give each router its own.
     let apkSims: ApkSimRuns
 
@@ -157,8 +190,9 @@ public final class JoinerToolRouter: ToolRouter {
          sdkPath: String? = nil, idleShutdownAfter: Duration = .seconds(15 * 60),
          projectRoot: @escaping @Sendable (SessionID?) -> String? = { _ in nil },
          messages: @escaping @Sendable (SessionID, String) -> Void = { SessionMessages.send($0, $1) },
-         simslim: SimSlim? = nil, apkSims: ApkSimRuns = .shared) {
-        self.apkSims = apkSims
+         simslim: SimSlim? = nil, apkSims: ApkSimRuns = .shared,
+         apkSimAvailable: @escaping @Sendable () -> Bool = { ApkSim.isInstalled }, claimWait: Duration = .seconds(200)) {
+        self.apkSims = apkSims; self.apkSimAvailable = apkSimAvailable; self.claimWait = claimWait
         self.idleShutdownAfter = idleShutdownAfter
         self.simslim = SimSlimService(cli: simslim)
         self.admission = admission; self.runner = runner; self.credentials = credentials; self.http = http; self.playCredentials = playCredentials
@@ -206,6 +240,7 @@ public final class JoinerToolRouter: ToolRouter {
             await shutDownIdle(lease)
         }
         await shutDownApkSims(ownedBy: sessionID)
+        await state.forgetApkSimAdvice(sessionID)
         await armIdleSweep()
         await BrowserEngine.shared.endSession(String(sessionID))
         await CUEngine.shared.sessionEnded(String(sessionID))

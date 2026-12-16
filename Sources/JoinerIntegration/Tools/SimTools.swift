@@ -83,6 +83,12 @@ extension JoinerToolRouter {
 
     /// Refuses a device another agent holds, unless the call passes force true. The Mac app may act on any.
     func checkHolder(_ ref: String, _ a: ToolArgs) async throws {
+        if ApkSim.isApkSim(ref) {
+            guard let me = ToolCaller.session, let owner = await apkSims.owner(ref), owner != me,
+                  (try? a.bool("force", default: false)) != true else { return }
+            throw ToolError("\(ref) belongs to another agent, \(SessionNames.name(owner) ?? owner). Start your own with emu_run_apk "
+                            + "(pass instance for a second copy), or pass force true if the user asked you to act on that one.")
+        }
         guard let me = ToolCaller.session, let lease = await admission.lease(forDevice: ref),
               let holder = lease.holderSessionID, holder != me else { return }
         if (try? a.bool("force", default: false)) == true { return }

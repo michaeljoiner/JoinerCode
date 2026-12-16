@@ -1,8 +1,12 @@
-# JoinerCode
+<p align="center">
+  <img src="docs/logo.png" width="180" alt="JoinerCode logo: a conductor in front of a wall of terminals">
+</p>
 
-Run and supervise a team of coding agents from one native Mac app.
+<h1 align="center">JoinerCode</h1>
 
-![JoinerCode overview with several projects and agents](docs/screenshots/overview.png)
+<p align="center">Run and supervise a team of coding agents from one native Mac app.</p>
+
+![JoinerCode's Inbox with several projects, agents and questions waiting](docs/screenshots/overview.png)
 
 JoinerCode runs Claude Code, Codex, OpenCode and any other terminal agent side by side, each in a real
 terminal, grouped by project. A coordinator agent can plan the work, split it into tasks and hand them to
@@ -31,20 +35,24 @@ answering permission prompts and restarting a Mac that ran out of memory.
   test runs, encodes and simulator boots wait their turn instead of crashing the machine. Builds can also go
   to other Macs over ssh.
 - **App development tools.** iOS simulators (booted in a slim mode that uses about a third of the memory),
-  Android emulators, a device window, a browser panel the agent can drive, and App Store Connect and Google
-  Play listing tools.
+  Android apps on an emulator or without one (through Google's apksim), a device window, a browser panel the
+  agent can drive, and App Store Connect and Google Play listing tools.
 - **MCP tools for agents.** Agents get JoinerCode's tools over MCP: the task board, messages, device leases,
   the build slot, simulators, the browser and more.
 - **Phone remote.** Pair an iPhone or Android phone over Tailscale with end-to-end encryption. See agents,
   answer prompts, read terminals and start new agents from the phone, with push notifications on iOS.
 
-| Coordinator and task board | Context and usage per agent |
+| Chat with an agent | Build queue and resources |
 | --- | --- |
-| ![Coordinator board with tasks and dependencies](docs/screenshots/coordinator.png) | ![Context inspector with cache, compactions and account windows](docs/screenshots/context.png) |
+| ![An agent's chat with its edits folded into one line](docs/screenshots/chat.png) | ![Build queue and machine resources](docs/screenshots/builds.png) |
 
-| Builds and resources | Phones |
+| Task board | Context and usage per agent |
 | --- | --- |
-| ![Build queue and machine resources](docs/screenshots/builds.png) | ![Settings, Devices, with paired phones](docs/screenshots/devices.png) |
+| ![Task board with tasks and dependencies](docs/screenshots/coordinator.png) | ![Context inspector with cache, compactions and account windows](docs/screenshots/context.png) |
+
+| Phones |
+| --- |
+| ![Settings, Devices, with paired phones](docs/screenshots/devices.png) |
 
 The screenshots come from the app's demo mode with made-up projects (see [Demo mode](#demo-mode)).
 

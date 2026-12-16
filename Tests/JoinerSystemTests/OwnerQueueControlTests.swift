@@ -85,7 +85,12 @@ import JoinerProtocol
                                                     pid: shell.processIdentifier, timeout: .zero))
         let next = Task { await c.acquireHeavyJob(kind: .xcodebuild, command: "next", sessionID: "s2", timeout: .seconds(8)) }
         while await c.queuedJobCount < 1 { try await Task.sleep(for: .milliseconds(5)) }
-        let children = ProcessTree.tree(of: shell.processIdentifier, parents: ProcessTree.parents())
+        // The shell needs a moment to start its children, longer on a busy Mac.
+        var children = ProcessTree.tree(of: shell.processIdentifier, parents: ProcessTree.parents())
+        for _ in 0..<250 where children.count < 2 {
+            try await Task.sleep(for: .milliseconds(20))
+            children = ProcessTree.tree(of: shell.processIdentifier, parents: ProcessTree.parents())
+        }
         #expect(children.count >= 2)
         #expect(await c.stopRunning(id: t.id.uuidString) == "long build")
         #expect(await next.value?.command == "next")

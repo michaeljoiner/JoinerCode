@@ -99,6 +99,48 @@ import Testing
         #expect(ApkSim.devices(root: root).map(\.serial) == ["apksim:live"])
     }
 
+    @Test func aRunningPackageIsRefusedAtOnceInsteadOfWaitedFor() async throws {
+        let root = "/tmp/jc-as-\(UUID().uuidString.prefix(6))"
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        try FileManager.default.createDirectory(atPath: root + "/com.x.app", withIntermediateDirectories: true)
+        let fd = try Self.listen(at: root + "/com.x.app/control.sock")
+        let apk = root + "/app.apk"
+        FileManager.default.createFile(atPath: apk, contents: Data())
+        let runner = FakeRunner { _ in CommandResult() }
+        await #expect(throws: AppDevError.self) {
+            _ = try await ApkSim(runner: runner).start(apkPath: apk, package: "com.x.app", root: root)
+        }
+        #expect(runner.calls.isEmpty)
+        #expect(await !ApkSim.waitUntilGone("com.x.app", within: 0.3, root: root))
+        close(fd)
+        #expect(await ApkSim.waitUntilGone("com.x.app", within: 2, root: root))
+    }
+
+    @Test func packageNameUsesTheNewestBuildTools() async throws {
+        let sdk = NSTemporaryDirectory() + "jc-sdk-\(UUID().uuidString.prefix(6))"
+        defer { try? FileManager.default.removeItem(atPath: sdk) }
+        for v in ["9.0.0", "36.0.0"] {
+            try FileManager.default.createDirectory(atPath: sdk + "/build-tools/" + v, withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: sdk + "/build-tools/\(v)/aapt2", contents: Data(), attributes: [.posixPermissions: 0o755])
+        }
+        let runner = FakeRunner { _ in CommandResult(out: "com.x.app\n") }
+        #expect(await ApkSim(runner: runner).packageName(apkPath: "/a.apk", sdkPath: sdk) == "com.x.app")
+        #expect(runner.calls.first?.executable == sdk + "/build-tools/36.0.0/aapt2")
+        #expect(await ApkSim(runner: runner).packageName(apkPath: "/a.apk", sdkPath: "/none") == nil)
+        let bad = FakeRunner { _ in CommandResult(out: "not a package; rm\n") }
+        #expect(await ApkSim(runner: bad).packageName(apkPath: "/a.apk", sdkPath: sdk) == nil)
+    }
+
+    @Test func anEndedRunIsForgottenUnlessStartedAgain() async {
+        let runs = ApkSimRuns()
+        let p = FakeRunning()
+        await runs.add("apksim:a", process: p, owner: "s1")
+        await runs.ended("apksim:a", pid: p.pid &+ 1)
+        #expect(await runs.owner("apksim:a") == "s1")
+        await runs.ended("apksim:a", pid: p.pid)
+        #expect(await runs.isEmpty)
+    }
+
     @Test func apkSimRunsTracksLastUseAndIdle() async throws {
         let runs = ApkSimRuns()
         let t0 = Date(timeIntervalSince1970: 1_000_000)

@@ -6,9 +6,9 @@ extension JoinerToolRouter {
     var adb: Adb { Adb(runner: runner) }
 
     func emulator(_ session: SessionID?) async -> AndroidEmulator {
-        let gate = deviceGate(session), runner = self.runner, sdk = sdkPath
+        let gate = deviceGate(session), runner = self.runner, sdk = sdkPath, ports = emulatorPorts
         return await state.emulator(session: session) {
-            AndroidEmulator(runner: runner, gate: gate, sdkPath: sdk)
+            AndroidEmulator(runner: runner, gate: gate, sdkPath: sdk, ports: ports)
         }
     }
 
@@ -58,13 +58,20 @@ extension JoinerToolRouter {
 
     /// The serial of the running emulator started from `avd`, asked of each emulator over adb.
     func emulatorSerial(avd: String) async -> String? {
-        let up = (try? await adb.devices().filter { $0.isEmulator && $0.state == "device" }) ?? []
+        let up = (try? await adb.devices().filter { $0.isAVD && $0.state == "device" }) ?? []
         for d in up {
             let name = (try? await adbRun(d.serial, ["emu", "avd", "name"], timeout: 10))?.out
                 .split(whereSeparator: \.isNewline).first.map { String($0).trimmingCharacters(in: .whitespaces) }
             if name == avd { return d.serial }
         }
         return nil
+    }
+
+    /// For tools that talk to a real emulator over adb, which apksim apps don't answer.
+    func requireAVD(_ serial: String, _ what: String) throws {
+        guard ApkSim.isApkSim(serial) else { return }
+        throw ToolError("\(what) doesn't work on an apksim app (\(serial)). Start an emulator with emu_boot and need other, "
+                        + "or pass a running emulator.")
     }
 
     func adbRun(_ serial: String, _ args: [String], timeout: TimeInterval = 30) async throws -> CommandResult {
@@ -82,10 +89,10 @@ extension JoinerToolRouter {
             lines.append("AVDs: unavailable (\(e.description))")
         }
         let devices = try await adb.devices()
-        if !ApkSim.isInstalled {
+        if !apkSimAvailable() {
             lines.append("apksim: not installed (emu_run_apk needs the Android CLI)")
         } else {
-            lines.append("apksim: available. emu_run_apk runs an APK without an emulator (about 0.3 GB, opens in seconds)")
+            lines.append("apksim: available. Use emu_run_apk first to check screens and flows: no emulator, about 0.3 GB, opens in seconds")
         }
         if devices.isEmpty { lines.append("Running: none") }
         else {
@@ -100,8 +107,28 @@ extension JoinerToolRouter {
         return .structured(lines.joined(separator: "\n"), ["avds": avdNames, "running": running])
     }
 
+    /// What an emulator is for that apksim can't do. Any value starts it without a word about apksim.
+    static let emulatorNeeds = ["play_services", "camera", "store_screenshots", "instrumented_tests", "adb_scripts", "android_version", "other"]
+    /// An AVD older than this was picked to test that Android version, which apksim (Android 17 only) can't.
+    static let deliberateAPIBelow = 34
+
+    /// The answer to an agent's first emu_boot that gives no reason for an emulator: run the APK with apksim
+    /// instead. Nil when it should just boot: the Mac app, a reason given, apksim missing, the AVD already
+    /// up, an old Android version, or an agent that was told before or has used apksim.
+    func apkSimAdvice(avd: String, need: String?, session: SessionID?) async -> String? {
+        guard let session, need == nil, apkSimAvailable() else { return nil }
+        if let api = AndroidEmulator.apiLevel(avd: avd), api < Self.deliberateAPIBelow { return nil }
+        if await emulatorSerial(avd: avd) != nil { return nil }
+        guard await state.adviseApkSimOnce(session) else { return nil }
+        return "Not started. To check a screen or flow, use emu_run_apk with the APK's path: it opens in seconds and takes about "
+            + "0.3 GB, where an emulator takes 1.5 or more, and the ui_* and emu_* tools drive it. If this needs an emulator, call "
+            + "emu_boot again with need set to one of " + Self.emulatorNeeds.joined(separator: ", ") + ". You won't be asked again."
+    }
+
     func emuBoot(_ a: ToolArgs, _ session: SessionID?) async throws -> ToolOutput {
         let avd = try a.string("avd")
+        let need = try a.optString("need").flatMap { $0.isEmpty ? nil : $0 }
+        if let advice = await apkSimAdvice(avd: avd, need: need, session: session) { return .fail(advice) }
         let em = await emulator(session)
         // saveSnapshot false (the Mac panel's start): load the quickboot snapshot if there is one but never
         // write over it, so a headless run leaves the AVD as its owner saved it and stops quickly.
@@ -145,13 +172,34 @@ extension JoinerToolRouter {
         guard FileManager.default.fileExists(atPath: apk) else { throw ToolError("No file at \(apk).") }
         let opts = ApkSim.Start(instance: try a.optString("instance"), window: try a.bool("window", default: false),
                                 fresh: try a.bool("fresh", default: false), profile: try a.optString("profile"))
-        let (serial, process) = try await ApkSim(runner: runner).start(apkPath: apk, options: opts)
+        if let session { _ = await state.adviseApkSimOnce(session) }   // knows about apksim: emu_boot needn't say
+        let sim = ApkSim(runner: runner)
+        let package = opts.instance == nil ? await sim.packageName(apkPath: apk, sdkPath: sdkPath ?? AndroidEmulator(runner: runner, gate: OpenGate()).sdkPath) : nil
+        if let name = opts.instance ?? package { try await replaceApkSim(name, session) }
+        let (serial, process) = try await sim.start(apkPath: apk, options: opts, package: package)
         await apkSims.add(serial, process: process, owner: session)
+        let runs = apkSims
+        Task { _ = await process.wait(); await runs.ended(serial, pid: process.pid) }
         await armIdleSweep()
         return .structured("Running \((apk as NSString).lastPathComponent) under apksim as \(serial). The emu_* and ui_* tools take it as "
                            + "serial or device (it is yours, so they pick it by default). It has no Play Services, camera or "
                            + "window blur; if the app needs those, or for store screenshots, use emu_boot. Stop it with emu_shutdown.",
                            ["serial": serial])
+    }
+
+    /// Running an app again after a rebuild: quits the copy that is up, so the new APK can take its place.
+    /// Another agent's copy is left alone.
+    func replaceApkSim(_ instance: String, _ session: SessionID?, root: String = ApkSim.runRoot) async throws {
+        guard ApkSim.isValidInstance(instance), ApkSim.runningInstances(root: root).contains(instance) else { return }
+        let serial = ApkSim.serial(instance: instance)
+        if let owner = await apkSims.owner(serial), let session, owner != session {
+            throw ToolError("\(SessionNames.name(owner) ?? owner) is running this app under apksim (\(serial)). "
+                            + "Pass instance with another name, such as \(instance).2, to run your own copy.")
+        }
+        await shutDownApkSim(serial)
+        guard await ApkSim.waitUntilGone(instance, root: root) else {
+            throw ToolError("The copy of this app already running (\(serial)) didn't quit. Pass instance with another name to run a second one.")
+        }
     }
 
     func emuInstall(_ a: ToolArgs) async throws -> ToolOutput {
@@ -207,6 +255,7 @@ extension JoinerToolRouter {
         if ApkSim.isApkSim(serial), let b = try await adb.dumpUI(serial).first?.bounds {
             return (Int(b.width), Int(b.height))
         }
+        try requireAVD(serial, "Swiping by direction with nothing on screen")
         let out = try await adbRun(serial, ["shell", "wm", "size"]).out
         // "Physical size: 1080x2400" (an "Override size" line wins when present)
         let line = out.split(whereSeparator: \.isNewline).map(String.init).last { $0.contains("size:") } ?? ""

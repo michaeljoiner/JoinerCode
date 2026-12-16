@@ -7,19 +7,23 @@ import JoinerProtocol
 // One task sleeps until the earliest deadline, so nothing runs while no agent-booted device or apksim app exists.
 extension JoinerToolRouter {
     func armIdleSweep() async {
-        await state.armIdle { [weak self] in
+        await state.armIdle(within: idleShutdownAfter) { [weak self] in
             Task { await self?.idleSweep() }
         }
     }
 
     private func idleSweep() async {
-        while !Task.isCancelled {
+        while true {
+            let arms = await state.idleArms
             var owned = Set(await state.allBootedSims())
             for em in await state.allEmulators() { for r in await em.allRunning() { owned.insert("avd:" + r.avd) } }
             // Leases restored after a daemon restart and booted devices nobody holds.
             owned.formUnion(await admission.sweepCandidates)
             let hasApkSims = !(await apkSims.isEmpty)
-            guard !owned.isEmpty || hasApkSims else { break }
+            guard !owned.isEmpty || hasApkSims else {
+                if await state.endIdleSweep(since: arms) { return }
+                continue
+            }
             let (expired, next) = await admission.idleDevices(among: owned, idleFor: idleShutdownAfter)
             for lease in expired { await shutDownIdle(lease) }
             let (expiredSims, apkSimNext) = await apkSims.idle(for: idleShutdownAfter)
@@ -28,10 +32,12 @@ extension JoinerToolRouter {
             // A viewed device is skipped until its view closes or runs out: wake for that too. Devices with a
             // tool call in flight give no deadline; the call re-arms the sweep when it ends.
             let viewerNext = await admission.nextViewerExpiry()
-            guard let wait = [next, viewerNext, apkSimNext].compactMap({ $0 }).min() else { break }
-            try? await Task.sleep(for: wait + .seconds(1))
+            guard let wait = [next, viewerNext, apkSimNext].compactMap({ $0 }).min() else {
+                if await state.endIdleSweep(since: arms) { return }
+                continue
+            }
+            await state.idleSleep(for: wait + .seconds(1), since: arms)
         }
-        await state.idleSweepEnded()
     }
 
     /// From the Mac app (not an agent tool): a device's live view opened or closed. A viewed device never

@@ -189,12 +189,13 @@ public enum SkillPack {
         1. `system_status`, then build the APK with Gradle. Gradle is heavy: call `heavy_job_begin` once before
            `./gradlew assembleDebug` (if queued, wait for the message with the jobId) and `heavy_job_end`
            after, even when it fails.
-        2. `emu_list` shows AVDs and running emulators. Reuse a running one. Otherwise `emu_boot` with the
-           AVD name (headless by default; it waits for boot to complete, 20 to 90 seconds).
-           For a quick look at a screen or flow, `emu_run_apk` with the APK path is lighter: no emulator
-           (about 0.3 GB, a few seconds), and the ui_ and emu_ tools take its apksim: serial. It has no
-           Play Services or camera and isn't a real device, so use the emulator for those, for store
-           screenshots, and to confirm anything that looks wrong. Skip step 3 there; call it again after a rebuild.
+        2. To check a screen or flow, start with `emu_run_apk` and the APK path: no emulator (about 0.3 GB,
+           a few seconds), and the ui_ and emu_ tools find it themselves. Skip step 3 there, and call it
+           again after a rebuild. Apps with billing or Firebase are fine to look at this way.
+           Use an emulator for Play Services (purchases, Google sign-in, maps), the camera, store
+           screenshots, instrumented tests, scripts that call adb, an older Android version, and to confirm
+           anything that looks wrong. `emu_list` shows AVDs and running emulators: reuse a running one,
+           otherwise `emu_boot` with the AVD name and `need` (headless by default, 20 to 90 seconds).
         3. `emu_animations` off for steady timing. `emu_install` with the APK path (`grantPermissions` true
            skips runtime permission prompts), then `emu_launch` with the package name.
         4. Drive it with `ui_tree`, `ui_tap`, `ui_type` and `ui_wait_for`. They find the running emulator

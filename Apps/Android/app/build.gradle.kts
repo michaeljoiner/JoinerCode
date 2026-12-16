@@ -23,9 +23,9 @@ android {
         applicationId = appId
         minSdk = 31
         targetSdk = 37
-        versionCode = 1
+        versionCode = 2
         // The Mac's gateway rewrites newer session states for phone builds before 1.1.
-        versionName = "1.1.0"
+        versionName = "1.2.0"
     }
 
     buildFeatures {
