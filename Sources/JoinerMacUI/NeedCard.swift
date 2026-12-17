@@ -709,7 +709,7 @@ extension AppModel {
             send(sequence: commands)
         case .answerInTerminal:
             dismiss(a)
-            TerminalPool.shared.requestFocus()
+            openTerminal(a.sessionID)
         case .focusComposer:
             focusAgentInput()
         case .prefill(let t):

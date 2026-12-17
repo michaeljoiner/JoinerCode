@@ -243,8 +243,8 @@ private struct DemoSettingsOpener: View {
     }
 }
 
-/// View > Find (⌘F), Open in Terminal and Back to chat, for the agent on screen. Find is listed only
-/// for a chat session, so ⌘F still reaches a terminal's own find everywhere else.
+/// View > Show Reader (⇧⌘R), Find (⌘F), Open in Terminal and Back to chat, for the agent on screen. Find
+/// is listed only while the Reader shows, so ⌘F still reaches a terminal's own find everywhere else.
 struct AgentViewMenuItems: View {
     let model: AppModel
 
@@ -252,6 +252,10 @@ struct AgentViewMenuItems: View {
         Group {
             if let s = model.paletteCurrentSession {
                 let items = AgentMenuItem.items(AgentMenuItem.Facts(session: s, model: model))
+                if AppModel.hasReader(s) {
+                    Button(model.pane(for: s) == .reader ? "Show Terminal" : "Show Reader") { model.toggleReader(s) }
+                        .keyboardShortcut("r", modifiers: [.command, .shift])
+                }
                 if items.contains(.find) {
                     Button("Find") { model.showReaderFind() }.keyboardShortcut("f")
                 }

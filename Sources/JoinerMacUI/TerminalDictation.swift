@@ -107,6 +107,8 @@ extension AppModel {
                 if dictation.voice.isActive { dictation.toggle(runKey: dictation.runKey ?? ""); return true }
                 guard let self, let s = self.paletteCurrentSession, s.state != .exited else { TerminalSound.beep(); return true }
                 if s.chatMode == true { dictation.toggleComposer(sessionID: s.id); return true }
+                // Dictated text lands in the terminal, so show it.
+                if self.pane(for: s) != .terminal { self.openTerminal(s.id) }
                 dictation.start(runKey: s.runKey)
                 return true
             }

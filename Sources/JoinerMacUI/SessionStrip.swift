@@ -2,8 +2,8 @@ import SwiftUI
 import JoinerProtocol
 
 /// The header's agent controls after the title: the status chip (worktree, changes, PR, remote job,
-/// context, in one pill) and the view switch, "Reader | Changes" for a chat session or
-/// "Terminal | Changes" for a terminal one. Pieces without data are hidden.
+/// context, in one pill) and the view switch, "Terminal | Reader | Changes" (a chat session is the
+/// Reader already, so it has "Reader | Changes"). Pieces without data are hidden.
 struct SessionStrip: View {
     @Environment(AppModel.self) private var model
     let project: Project
@@ -16,24 +16,32 @@ struct SessionStrip: View {
     var body: some View {
         HStack(spacing: JC.z(10)) {
             if chip { StatusChip(project: project, session: session) }
-            if Self.showsSwitch(session, enabled: showChangesView) { paneSwitch }
+            let panes = Self.panes(session, changes: showChangesView)
+            if panes.count > 1 { paneSwitch(panes) }
         }
     }
 
-    /// The switch shows for every agent but the coordinator, which edits nothing and has no Changes.
-    static func showsSwitch(_ s: Session, enabled: Bool) -> Bool { enabled && !s.isCoordinator }
+    /// The views the switch offers. A coordinator edits nothing, so it has no Changes.
+    static func panes(_ s: Session, changes: Bool) -> [SessionPane] {
+        [.terminal] + (AppModel.hasReader(s) ? [.reader] : []) + (changes && !s.isCoordinator ? [.changes] : [])
+    }
 
     /// "Reader" for a chat session, "Terminal" otherwise.
     static func primaryTitle(_ s: Session) -> String { s.chatMode == true ? "Reader" : "Terminal" }
 
-    private var paneSwitch: some View {
-        let chat = session.chatMode == true
-        return JCSegmented(items: [JCSegment(value: SessionPane.terminal, title: Self.primaryTitle(session),
-                                             help: chat ? "The conversation" : "The agent's terminal"),
-                                   JCSegment(value: SessionPane.changes, title: "Changes", help: "What the agent changed, read only")],
-                           selection: model.pane(for: session), onSelect: { p in
+    private func paneSwitch(_ panes: [SessionPane]) -> some View {
+        JCSegmented(items: panes.map(segment), selection: model.pane(for: session), onSelect: { p in
             withAnimation(.smooth(duration: 0.2)) { model.sessionPanes[session.id] = p == .terminal ? nil : p }
             if p == .terminal { model.focusAgentInput() }
         }, height: QI.Metric.buttonHeight)
+    }
+
+    private func segment(_ p: SessionPane) -> JCSegment<SessionPane> {
+        switch p {
+        case .terminal: JCSegment(value: p, title: Self.primaryTitle(session),
+                                  help: session.chatMode == true ? "The conversation" : "The agent's terminal")
+        case .reader: JCSegment(value: p, title: "Reader", help: "The conversation, easy to read (⇧⌘R). The agent stays in its terminal")
+        case .changes: JCSegment(value: p, title: "Changes", help: "What the agent changed, read only")
+        }
     }
 }

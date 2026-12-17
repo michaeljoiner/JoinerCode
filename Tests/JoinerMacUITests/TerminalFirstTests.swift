@@ -222,6 +222,25 @@ import JoinerTerminal
         model.openTerminal(s.id)
         #expect(model.pane(for: s) == .terminal && model.viewingSubagent[s.id] == nil)
     }
+
+    @Test func readerTogglesBesideTheTerminal() {
+        let model = AppModel(offline: ())
+        var s = OverviewFixtures.session("p1", OverviewFixtures.bible, "x", .working)
+        #expect(!AgentMenuItem.items(.init(session: s, model: model)).contains(.find))
+        model.viewingSubagent[s.id] = "sub"
+        model.toggleReader(s)
+        #expect(model.pane(for: s) == .reader && model.viewingSubagent[s.id] == nil)
+        // ⌘F searches the conversation only while it shows.
+        #expect(AgentMenuItem.items(.init(session: s, model: model)).contains(.find))
+        model.toggleReader(s)
+        #expect(model.pane(for: s) == .terminal)
+        // A chat is the Reader already, and a shell has nothing to read.
+        model.sessionPanes[s.id] = .reader
+        s.chatMode = true
+        #expect(model.pane(for: s) == .terminal)
+        s.chatMode = false; s.harnessID = "generic"
+        #expect(model.pane(for: s) == .terminal)
+    }
 }
 
 /// The agent's window at 1440 x 900, dark: a terminal with nothing asked, a Bash permission, an Edit

@@ -22,6 +22,8 @@ enum AgentMenuItem: Hashable, Sendable {
     struct Facts: Equatable, Sendable {
         /// Runs in chat (the Reader), not a terminal.
         var chat = false
+        /// A terminal session showing the Reader in place of its terminal.
+        var reader = false
         /// The process has ended.
         var ended = false
         var coordinator = false
@@ -55,7 +57,7 @@ enum AgentMenuItem: Hashable, Sendable {
         control += [.handOff, .fork]
 
         var view: [AgentMenuItem] = []
-        if f.chat { view += [.steps, .find] }
+        if f.chat || f.reader { view += [.steps, .find] }
         if f.subagents > 0 { view.append(.subagents(f.subagents)) }
         if !f.ended {
             if f.chat, f.canOpenInTerminal { view.append(.openInTerminal) }
@@ -87,6 +89,7 @@ extension AgentMenuItem.Facts {
         let h = model.store.harness(s.harnessID)
         let caps = s.driverCapabilities
         chat = s.chatMode == true
+        reader = model.pane(for: s) == .reader
         ended = s.state == .exited
         coordinator = s.isCoordinator
         chatFirst = model.has(DaemonFeature.chatFirst)

@@ -4,8 +4,8 @@ import JoinerTerminal
 
 /// One agent's column. A chat session shows the Reader, the
 /// card for what the agent waits on and the composer. A terminal session shows its terminal, which is
-/// where you type, with the attention card docked over the bottom. In place of either: a subagent's
-/// conversation or the Changes diff. A coordinator's proposals sit above its column. Moving between
+/// where you type, with the attention card docked over the bottom, or the same conversation in the Reader
+/// when that was picked in the header. In place of either: a subagent's conversation or the Changes diff. A coordinator's proposals sit above its column. Moving between
 /// chat and the terminal is in the agent's "..." menu, not on the column.
 struct AgentColumn: View {
     @Environment(AppModel.self) private var model
@@ -13,7 +13,7 @@ struct AgentColumn: View {
     let session: Session
     /// The side panel beside the column, which narrows the terminal's font.
     let panel: SidePanel?
-    let showChanges: Bool
+    let pane: SessionPane
     /// Right of the cards over the terminal. None beside a side panel: the panel's handle is the
     /// gap there.
     private var trailing: CGFloat { panel == nil ? 20 : 0 }
@@ -24,7 +24,7 @@ struct AgentColumn: View {
             SubagentTranscript(session: s, agent: sub)
                 .id("\(s.id)/\(sub.id)")
                 .padding(EdgeInsets(top: 18, leading: 26, bottom: 22, trailing: 26))
-        } else if showChanges {
+        } else if pane == .changes {
             ChangesView(session: s)
         } else {
             // The terminal runs to the column's edges, clear over the window's black; the style's
@@ -39,6 +39,8 @@ struct AgentColumn: View {
                         // The feed is @State made in init: without a new identity per session, picking
                         // another agent kept showing the first one's conversation.
                         .id(s.id)
+                } else if pane == .reader {
+                    ChatModeTranscript(session: s, readOnly: true).id(s.id)
                 } else if s.state == .exited && !model.isDemo {
                     EndedSessionView(session: s, trailing: trailing) { terminal }
                 } else {
@@ -76,13 +78,18 @@ struct AgentColumn: View {
 /// (`SessionLive.readerDelta`), which the feed applies with no request; a daemon that doesn't push is
 /// pulled on `turnsChanged` as before. Ended, the Reader stays, read only, with Resume in place of the
 /// composer.
+///
+/// `readOnly` is the Reader beside a terminal agent: the same conversation and cards, and a way back to
+/// the terminal in place of the composer, since the terminal is where you type.
 struct ChatModeTranscript: View {
     @Environment(AppModel.self) private var model
     let session: Session
+    let readOnly: Bool
     @State private var feed: TranscriptFeed
 
-    init(session: Session) {
+    init(session: Session, readOnly: Bool = false) {
         self.session = session
+        self.readOnly = readOnly
         _feed = State(initialValue: TranscriptFeed(.session(session.id)))
     }
 
@@ -101,7 +108,9 @@ struct ChatModeTranscript: View {
                     .padding(.bottom, JC.z(6))
                     .frame(maxWidth: .infinity)
             }
-            ReaderAttentionSlot(sessionID: session.id)
+            Group {
+                if readOnly { AttentionBar(sessionID: session.id) } else { ReaderAttentionSlot(sessionID: session.id) }
+            }
                 .frame(maxWidth: JC.z(ReaderTableController.readerColumnWidth))
                 .padding(.horizontal, JC.z(22))
                 .padding(.bottom, JC.z(8))
@@ -117,6 +126,13 @@ struct ChatModeTranscript: View {
                     .frame(maxWidth: JC.z(ReaderTableController.readerColumnWidth))
                     .padding(.horizontal, JC.z(22)).padding(.bottom, JC.z(16))
                     .frame(maxWidth: .infinity)
+            } else if readOnly {
+                Button { model.openTerminal(session.id) } label: {
+                    Label("Reply in the terminal", systemImage: "terminal").font(QI.Typo.secondary)
+                }
+                .buttonStyle(QuietButtonStyle())
+                .help("The agent runs in its terminal, which is where you type (⇧⌘R)")
+                .padding(.bottom, JC.z(12))
             } else {
                 ReaderComposer(session: session)
                     .frame(maxWidth: JC.z(ReaderTableController.readerColumnWidth))
@@ -125,7 +141,8 @@ struct ChatModeTranscript: View {
             }
         }
         // Pull on the first open, and on `turnsChanged` while the daemon isn't pushing.
-        .task(id: live.turnsRevision) {
+        .task(id: Wake(turns: live.turnsRevision, connected: model.store.connected,
+                       state: readOnly ? session.state : nil, activity: readOnly ? session.activity : nil)) {
             if model.has(DaemonFeature.readerDeltaPush), feed.receivesPushes { return }
             await feed.refresh(store: model.store)
         }
@@ -133,6 +150,15 @@ struct ChatModeTranscript: View {
         .task(id: live.readerDelta?.seq) {
             if !feed.applyPushed(seq: live.readerDelta?.seq, page: live.readerDelta?.page) { await feed.refresh(store: model.store) }
         }
+    }
+
+    /// What makes the feed ask again. The daemon reports new turns for ten minutes after the last ask, so
+    /// beside a quiet terminal agent its next change of state or step is what wakes the Reader.
+    private struct Wake: Equatable {
+        let turns: Int
+        let connected: Bool
+        let state: SessionState?
+        let activity: String?
     }
 }
 
