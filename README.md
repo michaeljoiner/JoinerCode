@@ -42,9 +42,9 @@ answering permission prompts and restarting a Mac that ran out of memory.
 - **Phone remote.** Pair an iPhone or Android phone over Tailscale with end-to-end encryption. See agents,
   answer prompts, read terminals and start new agents from the phone, with push notifications on iOS.
 
-| Chat with an agent | Build queue and resources |
+| An agent asking for permission | Build queue and resources |
 | --- | --- |
-| ![An agent's chat with its edits folded into one line](docs/screenshots/chat.png) | ![Build queue and machine resources](docs/screenshots/builds.png) |
+| ![An agent's terminal with a permission card you can answer in place](docs/screenshots/terminal.png) | ![Build queue and machine resources](docs/screenshots/builds.png) |
 
 | Task board | Context and usage per agent |
 | --- | --- |
