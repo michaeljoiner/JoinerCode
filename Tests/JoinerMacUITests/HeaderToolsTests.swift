@@ -94,7 +94,7 @@ import JoinerProtocol
         #expect(HeaderStateLabel.tone(F.session("x", F.bible, "x", .rateLimited)) == .muted)
     }
 
-    /// "Reader | Changes" for chat, "Terminal | Changes" otherwise; none for a coordinator.
+    /// "Terminal | Reader | Changes"; a chat is the Reader already, a coordinator has no Changes and a shell no Reader.
     @Test func viewSwitch() {
         var chat = F.session("c", F.bible, "c", .working)
         chat.chatMode = true
@@ -102,9 +102,13 @@ import JoinerProtocol
         let coord = F.session("k", F.bible, "k", .working, coordinator: true)
         #expect(SessionStrip.primaryTitle(chat) == "Reader")
         #expect(SessionStrip.primaryTitle(term) == "Terminal")
-        #expect(SessionStrip.showsSwitch(chat, enabled: true))
-        #expect(!SessionStrip.showsSwitch(coord, enabled: true))
-        #expect(!SessionStrip.showsSwitch(term, enabled: false))
+        var shell = term
+        shell.harnessID = "generic"
+        #expect(SessionStrip.panes(term, changes: true) == [.terminal, .reader, .changes])
+        #expect(SessionStrip.panes(term, changes: false) == [.terminal, .reader])
+        #expect(SessionStrip.panes(chat, changes: true) == [.terminal, .changes])
+        #expect(SessionStrip.panes(coord, changes: true) == [.terminal, .reader])
+        #expect(SessionStrip.panes(shell, changes: false) == [.terminal])
     }
 
     @Test func overlayScrollersLeaveALaunchArgumentAlone() {

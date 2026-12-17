@@ -10,7 +10,7 @@ public enum SidePanel: String, Sendable { case devices, browser, board, context,
 /// What fills a project's main area. Agents is the default (tabs plus terminal).
 public enum ProjectPage: String, Sendable { case agents, instructions, store, history }
 /// What a session's area shows: its terminal, or (with Settings > Show changes) a read-only diff.
-public enum SessionPane: String, Sendable { case terminal, changes }
+public enum SessionPane: String, Sendable { case terminal, reader, changes }
 public enum Selection: Hashable, Sendable { case overview, usage, builds, project(ProjectID) }
 
 /// Everything the window needs besides the store: selection, open panels, the launcher,
@@ -678,8 +678,26 @@ public final class AppModel {
 
     func closeLauncher() { withAnimation(.smooth(duration: 0.2)) { showLauncher = false } }
 
-    /// What the session shows: its terminal unless Changes was picked for it.
-    func pane(for s: Session) -> SessionPane { sessionPanes[s.id] ?? .terminal }
+    /// What the session shows: its terminal unless the Reader or Changes was picked for it.
+    func pane(for s: Session) -> SessionPane {
+        let p = sessionPanes[s.id] ?? .terminal
+        return p == .reader && !Self.hasReader(s) ? .terminal : p
+    }
+
+    /// Whether a terminal agent's conversation can be read back beside its terminal. A chat session is
+    /// the Reader already, and a plain shell has no conversation.
+    nonisolated static func hasReader(_ s: Session) -> Bool { s.chatMode != true && s.harnessID != "generic" }
+
+    /// Switches the session between its terminal and the Reader. The agent keeps running in its
+    /// terminal either way.
+    func toggleReader(_ s: Session) {
+        if pane(for: s) == .reader { openTerminal(s.id); return }
+        guard Self.hasReader(s) else { return }
+        withAnimation(.smooth(duration: 0.2)) {
+            sessionPanes[s.id] = .reader
+            viewingSubagent[s.id] = nil
+        }
+    }
 
     // MARK: Reader and keyboard (handshake H3)
 
@@ -716,7 +734,7 @@ public final class AppModel {
 
     func showReaderFind() { readerFindTick &+= 1 }
 
-    /// Shows the session's terminal (in place of Changes or a subagent) and gives it the keyboard.
+    /// Shows the session's terminal (in place of the Reader, Changes or a subagent) and gives it the keyboard.
     func openTerminal(_ id: SessionID) {
         withAnimation(.smooth(duration: 0.2)) {
             sessionPanes[id] = nil

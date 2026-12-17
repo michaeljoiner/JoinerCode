@@ -20,6 +20,8 @@ answering permission prompts and restarting a Mac that ran out of memory.
 
 - **Real terminals.** Every agent gets a Ghostty terminal rendered on Metal. Agents run in a background
   daemon (`joinerd`), so they keep working when the app quits, crashes or updates.
+- **Reader.** Switch any agent from its terminal to a clean, read-only view of the conversation (⇧⌘R). The
+  agent stays in its terminal, and you can answer its questions and permission prompts from either view.
 - **Any agent.** Claude Code, Codex, OpenCode, Antigravity, Pi, or a plain shell. Several accounts per agent,
   with usage and reset times for each.
 - **One view of what needs you.** Each agent shows working, waiting for input, done or blocked. Permission
@@ -50,9 +52,9 @@ answering permission prompts and restarting a Mac that ran out of memory.
 | --- | --- |
 | ![Task board with tasks and dependencies](docs/screenshots/coordinator.png) | ![Context inspector with cache, compactions and account windows](docs/screenshots/context.png) |
 
-| Phones |
-| --- |
-| ![Settings, Devices, with paired phones](docs/screenshots/devices.png) |
+| The same agents in the Reader | Phones |
+| --- | --- |
+| ![An agent's conversation in the Reader, with its edits folded into one line](docs/screenshots/reader.png) | ![Settings, Devices, with paired phones](docs/screenshots/devices.png) |
 
 The screenshots come from the app's demo mode with made-up projects (see [Demo mode](#demo-mode)).
 

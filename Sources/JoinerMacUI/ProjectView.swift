@@ -19,8 +19,10 @@ struct ProjectView: View {
         let rows = agents
         return (model.splits[project.id] ?? []).filter { id in rows.all.contains { $0.id == id && $0.state != .exited } }
     }
-    private func showsChanges(_ s: Session) -> Bool {
-        changesEnabled && !s.isCoordinator && model.pane(for: s) == .changes
+    /// The picked view, or the terminal when the session no longer offers it.
+    private func pane(_ s: Session) -> SessionPane {
+        let p = model.pane(for: s)
+        return SessionStrip.panes(s, changes: changesEnabled).contains(p) ? p : .terminal
     }
     /// Width of the terminal-plus-panel row, so a panel can't be dragged over the terminal.
     @State private var rowWidth: CGFloat = 0
@@ -66,7 +68,7 @@ struct ProjectView: View {
         if split.count >= 2 {
             SplitTerminals(project: project, ids: split, focused: current?.id)
         } else if let s = current {
-            AgentColumn(project: project, session: s, panel: panel, showChanges: showsChanges(s))
+            AgentColumn(project: project, session: s, panel: panel, pane: pane(s))
         } else {
             // A quiet action, not a second button: the header's "+ Agent" stays the main one.
             EmptyStateView(text: "No agents in \(project.name) yet", actionTitle: "New agent") { model.openLauncher() }
