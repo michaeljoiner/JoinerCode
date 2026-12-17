@@ -29,8 +29,7 @@ enum PreviewPayloads {
     }
 }
 
-/// Demo conversations for the Reader (`--demo`), so the chat demo screens (`chat`, `chat-question`,
-/// `chat-failure`, `overview`) show a transcript instead of an empty Reader.
+/// Demo conversations for the Reader (`--demo`). Demo agents run in terminals, as real ones do.
 enum ReaderDemo {
     static func turns(for s: Session) -> [ReadableTurn] {
         let start = s.startedAt

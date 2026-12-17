@@ -311,8 +311,6 @@ public final class AppModel {
     @ObservationIgnored private var lastAttention: [Attention]?
     @ObservationIgnored private var lastSessions: [Session]?
     @ObservationIgnored private var primed = false
-    /// Demo mode: the chat agents and the failure card are in (AppModel+Demo.swift).
-    @ObservationIgnored var demoChatPatched = false
     @ObservationIgnored private var defaultsObserver: DefaultsKeysObserver?
     /// The daemon connection (nil in demo mode), told when the app is hidden or covered.
     @ObservationIgnored private var socket: UnixSocketTransport?
@@ -526,8 +524,7 @@ public final class AppModel {
         case "launcher": selection = .project("studio"); launcherProject = "studio"; showLauncher = true
         case "launcher-overview": selection = .overview; showLauncher = true
         case "launcher-coordinator": selection = .project("studio"); launcherProject = "studio"; launcherCoordinator = true; showLauncher = true
-        // chat, chat-question, chat-failure, overview (AppModel+Demo.swift).
-        case let name where applyChatDemoScreen(name): break
+        case "terminal": selection = .project("ledger"); selectedSession["ledger"] = "sync-fix"
         default: selection = .overview
         }
     }
@@ -1007,7 +1004,6 @@ public final class AppModel {
 
     private func storeChanged() {
         PerfProbe.driveIfRequested(model: self)
-        patchDemoForChatIfNeeded()
         if let name = openProjectName, let p = store.projects.first(where: { $0.name == name }) {
             openProjectName = nil
             select(.project(p.id))
