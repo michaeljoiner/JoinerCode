@@ -168,4 +168,8 @@ object DaemonFeature {
     const val BACKGROUND_TASKS = "backgroundTasks"
     /** `listPages`, `readPage` and `removePage`. */
     const val PAGES = "pages"
+    /** Page types, versions and live updates (`pageUpserted`, `pageRemoved`), `readPage` with a version, `Attention.pageID`. */
+    const val SHOWCASE = "showcase"
+    /** `resolveLink`, `listLinks`, `listLinkedFolder` and `readLinked`. */
+    const val LINKS = "links"
 }

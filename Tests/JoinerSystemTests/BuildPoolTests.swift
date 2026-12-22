@@ -245,4 +245,79 @@ final class Counter: @unchecked Sendable {
         await c.release(a)
         #expect(await c.acquireDevice(platform: .ios, id: "N3", name: "n3", sessionID: "s", timeout: .zero) != nil)
     }
+
+    // MARK: Run-alone work
+
+    @Test func anAgentCantAskForLessThanRunningAloneForWorkTheOwnerRunsAlone() {
+        func w(_ label: String, _ given: HeavyJobWeight?) -> HeavyJobWeight {
+            HeavyJobPool.weight(kind: .other, command: label, announced: true, given: given)
+        }
+        #expect(w("gradle assembleRelease", .standard) == .exclusive)
+        #expect(w("ffmpeg 4K encode", .light) == .exclusive)
+        #expect(w("app build", .light) == .light)
+        #expect(w("app build", .exclusive) == .exclusive)
+        #expect(w("app build", nil) == .standard)
+        // "render" is only a guess from the label: an explicit weight corrects it.
+        #expect(w("fix render loop tests", nil) == .exclusive)
+        #expect(w("fix render loop tests", .standard) == .standard)
+        #expect(HeavyJobPool.weight(kind: .gradle, command: "./gradlew test", announced: false, given: .light) == .exclusive)
+    }
+
+    func slot(_ c: AdmissionController, _ s: SessionID, label: String = "app build") async throws -> HeavyJobTicket {
+        try #require(await c.acquireHeavyJob(kind: .other, command: "\(label) \(s)", sessionID: s, announced: true, timeout: .zero))
+    }
+
+    func gradle(_ c: AdmissionController, _ s: SessionID) async -> HeavyJobTicket? {
+        await c.acquireHeavyJob(kind: .gradle, command: "./gradlew test", sessionID: s, timeout: .seconds(20))
+    }
+
+    /// Room for two slots, so only the run-alone rule decides.
+    func roomy() -> AdmissionController { make(usedGiB: 4).0 }
+
+    @Test func gradleInsideAStandardSlotWaitsUntilItIsAloneAndNothingStartsBesideIt() async throws {
+        let c: AdmissionController = roomy()
+        let a = try await slot(c, "a"), b = try await slot(c, "b")
+        let build = Task { await gradle(c, "a") }
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(await c.runningTickets.count == 2, "it waits for b's slot")
+        // A small job that would fit beside them holds back, or the pool would never empty.
+        let late = Task { await c.acquireHeavyJob(kind: .swiftBuild, command: "swift build --target C", sessionID: "c", timeout: .seconds(20)) }
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(await c.runningTickets.count == 2)
+        let snap: SystemSnapshot = await c.currentSnapshot()
+        let reasons: [String] = snap.heavyJobs.filter { (j: HeavyJob) in j.phase == .queued }.compactMap { (j: HeavyJob) in j.waitReason }
+        #expect(reasons.contains { $0.contains("Runs alone") } && reasons.contains { $0.contains("goes first") })
+        await c.release(b)
+        let g = try #require(await build.value)
+        #expect(await c.runningTickets.first { $0.id == a.id }?.weight == .exclusive)
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(await c.queuedJobCount == 1, "nothing starts beside Gradle")
+        await c.release(g)
+        let still = await c.runningTickets.first { $0.id == a.id }
+        await c.release(try #require(still))
+        #expect(await late.value != nil)
+    }
+
+    /// Each slot waits only to run Gradle alone. Counting the other's empty slot would stop both for good.
+    @Test func twoSlotsThatBothWantToRunAloneTakeTurns() async throws {
+        let c: AdmissionController = roomy()
+        let a = try await slot(c, "a"), b = try await slot(c, "b")
+        async let first = gradle(c, "a")
+        try await Task.sleep(for: .milliseconds(120))
+        let second = Task { await gradle(c, "b") }
+        let g = try #require(await first)
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(await c.queuedJobCount == 1)
+        await c.release(g)
+        await c.release(a)
+        #expect(await second.value != nil)
+        #expect(await c.runningTickets.first { $0.id == b.id }?.weight == .exclusive)
+    }
+
+    @Test func ordinaryWorkInsideASlotStillStartsAtOnce() async throws {
+        let c: AdmissionController = roomy()
+        _ = try await slot(c, "a")
+        _ = try await slot(c, "b")
+        #expect(await c.acquireHeavyJob(kind: .xcodebuild, command: "xcodebuild build", sessionID: "a", timeout: .zero) != nil)
+    }
 }

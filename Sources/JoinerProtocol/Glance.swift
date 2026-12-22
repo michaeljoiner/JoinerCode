@@ -97,7 +97,7 @@ public extension GlanceSnapshot {
             .compactMap { a -> GlanceAgent? in
                 guard let s = byID[a.sessionID] else { return nil }
                 return GlanceAgent(id: s.id, attentionID: a.id, project: names[s.projectID] ?? "", title: s.displayTitle,
-                                   harnessID: s.harnessID, state: s.state, line: Self.line(a.title), since: a.createdAt)
+                                   harnessID: s.harnessID, state: s.state, line: Self.line(a.request?.summary ?? a.title), since: a.createdAt)
             }
         let waitingIDs = Set(waiting.map(\.id))
         let running = sessions

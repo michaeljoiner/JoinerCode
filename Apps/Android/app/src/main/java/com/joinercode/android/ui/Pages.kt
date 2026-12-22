@@ -1,24 +1,32 @@
 package com.joinercode.android.ui
 
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.AccountBox
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
+import com.joinercode.android.protocol.LinkAddress
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.util.Locale
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -26,157 +34,215 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.joinercode.android.app.AppModel
 import com.joinercode.android.app.MacLink
-import com.joinercode.android.app.Route
 import com.joinercode.android.protocol.Command
-import com.joinercode.android.protocol.DaemonFeature
 import com.joinercode.android.protocol.FilePreview
 import com.joinercode.android.protocol.JoinerWire
 import com.joinercode.android.protocol.SavedPage
 import com.joinercode.android.store.RequestError
-import com.joinercode.android.store.StoreState
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.builtins.ListSerializer
 
-/** What the Pages list says. Pure, so the tests can pin it. */
+/** What the Showcase list says. Pure, so the tests can pin it. */
 object PagesText {
-    const val EMPTY = "No pages yet. Ask an agent for a page or a report. It stays here after the agent is gone."
+    const val EMPTY = "Nothing in the ${SavedPage.COLLECTION} yet. Ask an agent for a plan, a preview or a report. It stays here after the agent is gone."
+    const val DELETED = "That page was deleted."
+    const val NEW_VERSION = "New version"
     fun outOfReach(name: String) = "$name is out of reach. Pages you've opened before still open."
     fun notKept(name: String) = "$name is out of reach, and this page hasn't been opened on this phone yet."
+    fun notKeptVersion(name: String) = "$name is out of reach. Earlier versions open only while it is connected."
+    fun viewing(number: Int) = "Viewing version $number"
     /** "Project · agent", whichever are known. */
     fun source(p: SavedPage) = listOfNotNull(p.projectName, p.agentTitle).filter { it.isNotBlank() }.joinToString(" · ")
-}
-
-/** Pages shows for a computer that keeps them, or one this phone already holds pages of. */
-@Composable
-fun showsPages(model: AppModel, link: MacLink, state: StoreState): Boolean {
-    val kept by produceState(false, link.id) { value = withContext(Dispatchers.IO) { model.pageCache(link.id).list().isNotEmpty() } }
-    return state.supports(DaemonFeature.PAGES, evidence = kept || model.demo)
-}
-
-/** The Pages row at the top of a computer's agents. */
-@Composable
-fun PagesRow(open: () -> Unit) {
-    val c = JC.c
-    Row(Modifier.fillMaxWidth().heightIn(min = QI.Metric.rowHeight).clickable(onClick = open).padding(start = 18.dp, end = 20.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        FileGlyph(c.text, 18.dp)
-        Text("Pages", Modifier.weight(1f).padding(start = QI.Metric.space3), color = c.text, style = QI.Typo.rowStrong)
-        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = c.text2)
+    /** The row's second line: [source], then "v3" once a page has been saved more than once. */
+    fun detail(p: SavedPage) = listOfNotNull(source(p).ifEmpty { null }, if (p.currentVersion > 1) "v${p.currentVersion}" else null).joinToString(" · ")
+    /** "View Launch plan", on a question that comes with a page. */
+    fun viewButton(title: String?) = "View " + (title?.trim()?.takeIf { it.isNotEmpty() } ?: "page")
+    /** "Version 2, 10:42 AM", with the day when it isn't today. */
+    fun versionLabel(v: SavedPage.Version, now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault(), locale: Locale = Locale.getDefault()): String {
+        val t = v.at.atZone(zone)
+        val time = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(locale).format(t)
+        val today = t.toLocalDate() == now.atZone(zone).toLocalDate()
+        return if (today) "Version ${v.number}, $time" else "Version ${v.number}, ${DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale).format(t)} $time"
     }
-    HorizontalDivider(color = c.line, thickness = QI.Metric.hairline, modifier = Modifier.padding(start = 20.dp))
+}
+
+/** The dot on the Showcase row: something was saved since the list was last opened. */
+object ShowcaseMarker {
+    /** True when [latest] is newer than [seen]. No stored date yet (the first time) never shows it. */
+    fun isNew(latest: Instant?, seen: Instant?): Boolean = latest != null && seen != null && latest.toEpochMilli() > seen.toEpochMilli()
+
+    /**
+     * What to store as seen the first time a computer's state arrives, so what is already there doesn't count as
+     * new: its newest save, or the start of time when it has none (the first save then does count). A computer too
+     * old to tell save times ([tellsTimes] false) counts from now. Null when
+     * a date is stored already or the state isn't the computer's yet.
+     */
+    fun baseline(latest: Instant?, seen: Instant?, hasSnapshot: Boolean, tellsTimes: Boolean = true, now: Instant = Instant.now()): Instant? =
+        if (seen == null && hasSnapshot) latest ?: if (tellsTimes) Instant.EPOCH else now else null
+
+    /** The date to store when the list is open: the newest save known. */
+    fun opened(latest: Instant?, pages: List<SavedPage>?): Instant? = listOfNotNull(latest, pages?.maxOfOrNull { it.updatedAt }).maxOrNull()
+}
+
+/** The type filter and the version bar. */
+object ShowcaseLogic {
+    /** The types present in [pages], in the usual order. */
+    fun types(pages: List<SavedPage>): List<String> = SavedPage.TYPES.filter { t -> pages.any { it.knownType == t } }
+
+    /** The chips show when there is something to choose between. */
+    fun showsFilter(pages: List<SavedPage>): Boolean = types(pages).size >= 2
+
+    fun filtered(pages: List<SavedPage>, type: String?): List<SavedPage> =
+        if (type == null || type !in types(pages)) pages else pages.filter { it.knownType == type }
+
+    /** [live] was saved again since [shown] was loaded. Versions decide when both have one, else the save time. */
+    fun isNewer(live: SavedPage?, shown: SavedPage): Boolean {
+        if (live == null) return false
+        val a = live.version
+        val b = shown.version
+        return if (a != null && b != null) a > b else live.updatedAt.isAfter(shown.updatedAt)
+    }
+}
+
+/** Opens an address from a page in the system browser: http, https and mailto only, never inside the page view. */
+fun browseOutside(context: android.content.Context, url: String) {
+    if (!LinkAddress.isWebSafe(url)) return
+    runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+}
+
+/** An icon for the page's type; a plain page and a report get the document outline. */
+@Composable
+fun PageGlyph(page: SavedPage, color: Color, size: Dp = 20.dp) {
+    val label = page.typeName
+    val icon = when (page.knownType) {
+        "plan" -> Icons.AutoMirrored.Filled.List
+        "overview" -> Icons.Filled.Info
+        "preview" -> Icons.Filled.PlayArrow
+        "screenshots" -> Icons.Filled.AccountBox
+        else -> null
+    }
+    if (icon != null) Icon(icon, label, Modifier.size(size), tint = color)
+    else Box(Modifier.semantics { contentDescription = label ?: "Page" }) { FileGlyph(color, size) }
 }
 
 /**
- * Pages and reports agents saved for the owner, newest first. The computer keeps them after the agent or the file is
- * gone; the ones opened here also open while the computer is out of reach. Hold a row to delete it.
+ * A page of the Showcase. When the page is saved again while it is open, a bar offers the new version and the
+ * reader keeps what they are reading. A menu opens an earlier version, with a way back to the latest. Only the
+ * current version is kept on the phone, and a kept copy is only used for the version the list shows.
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun PagesScreen(model: AppModel, link: MacLink) {
-    val c = JC.c
-    val scope = rememberCoroutineScope()
-    val cache = remember(link.id) { model.pageCache(link.id) }
-    val connected by link.transport.connected.collectAsState()
-    val readOnly by link.transport.readOnly.collectAsState()
+fun ShowcaseViewer(model: AppModel, link: MacLink, page: SavedPage, onClose: () -> Unit) {
+    val context = LocalContext.current
+    val state by link.store.state.collectAsState()
     val computer by link.computer.collectAsState()
-    var pages by remember { mutableStateOf<List<SavedPage>?>(null) }
-    var problem by remember { mutableStateOf<String?>(null) }
-    var attempt by remember { mutableIntStateOf(0) }
-    var open by remember { mutableStateOf<SavedPage?>(null) }
-    var deleting by remember { mutableStateOf<SavedPage?>(null) }
+    val cache = remember(link.id) { model.pageCache(link.id) }
+    val live = state.page(page.id)
+    // The entry whose latest content is wanted, and the earlier version wanted instead of it, if any.
+    var target by remember { mutableStateOf(page) }
+    var earlier by remember { mutableStateOf<Int?>(null) }
+    // What is on screen: loaded last, so the bars tell the truth while a load is under way or has failed.
+    var shown by remember { mutableStateOf<Pair<SavedPage, Int?>?>(null) }
+    val key = "${target.id}:${target.currentVersion}:${target.updatedAt}:${target.size}:$earlier"
+    val head = live ?: target
+    val versions = head.versions.orEmpty()
+    val onScreen = shown
 
-    LaunchedEffect(link.id, connected, attempt) {
-        problem = null
-        if (pages == null) withContext(Dispatchers.IO) { cache.list() }.takeIf { it.isNotEmpty() }?.let { pages = it }
-        if (!connected) { problem = PagesText.outOfReach(computer.name); return@LaunchedEffect }
-        runCatching { link.store.request(Command.ListPages, ListSerializer(SavedPage.serializer()), 20_000) }
-            .onSuccess {
-                pages = it
-                problem = null
-                if (!model.demo) withContext(Dispatchers.IO) { cache.save(it) }
-            }
-            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; problem = it.message ?: "Couldn't load the pages." }
-    }
+    fun showLatest() { earlier = null; live?.let { target = it } }
 
-    Column(Modifier.fillMaxSize().background(c.bg).statusBarsPadding()) {
-        TopBar(model, "Pages", computer.name) {}
-        val list = pages
-        if (problem != null) Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
-            Text(problem!!, color = c.text2, fontSize = 14.sp)
-            if (connected) TextButton({ attempt += 1 }) { Text("Try again", color = c.accent) }
-        }
-        when {
-            list == null -> if (problem == null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = c.accent) }
-            list.isEmpty() -> Text(PagesText.EMPTY, Modifier.fillMaxWidth().padding(32.dp), color = c.text2, textAlign = TextAlign.Center)
-            else -> LazyColumn {
-                items(list, key = { it.id }) { p ->
-                    Row(Modifier.fillMaxWidth()
-                        .combinedClickable(onLongClickLabel = "Delete", onLongClick = { if (!readOnly && connected) deleting = p }) { open = p }
-                        .padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        FileGlyph(c.accent, 20.dp)
-                        Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                            Text(p.title, color = c.text, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            val source = PagesText.source(p)
-                            if (source.isNotEmpty()) Text(source, color = c.text2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        Text(relative(p.updatedAt), Modifier.padding(start = 8.dp), color = c.text2, fontSize = 13.sp)
-                    }
-                    HorizontalDivider(color = c.line, modifier = Modifier.padding(start = 52.dp))
-                }
-            }
-        }
-    }
-
-    open?.let { p ->
-        FilePreviewDialog(p.title, p.id, load = {
-            val kept = withContext(Dispatchers.IO) { cache.content(p) }
-            val json = kept ?: run {
-                if (!connected) throw RequestError(PagesText.notKept(computer.name))
-                val fresh = link.store.request(Command.ReadPage(p.id), 60_000) ?: throw RequestError("Empty reply.")
-                if (!model.demo) withContext(Dispatchers.IO) { cache.save(fresh, p) }
+    FilePreviewDialog(target.title, key, load = {
+        val entry = target
+        val wanted = earlier
+        val json = if (wanted != null) {
+            if (!link.transport.connected.value) throw RequestError(PagesText.notKeptVersion(computer.name))
+            link.store.request(Command.ReadPage(entry.id, wanted), 60_000) ?: throw RequestError("Empty reply.")
+        } else {
+            withContext(Dispatchers.IO) { cache.content(entry) } ?: run {
+                if (!link.transport.connected.value) throw RequestError(PagesText.notKept(computer.name))
+                val fresh = link.store.request(Command.ReadPage(entry.id), 60_000) ?: throw RequestError("Empty reply.")
+                if (!model.demo) withContext(Dispatchers.IO) { cache.save(fresh, entry) }
                 fresh
             }
-            withContext(Dispatchers.Default) { JoinerWire.json.decodeFromString(FilePreview.serializer(), json) }
-        }) { open = null }
-    }
-    deleting?.let { p ->
-        AlertDialog({ deleting = null },
-            title = { Text("Delete this page?") },
-            text = { Text("\"${p.title}\" goes from ${computer.name} and this phone. The file it was made from stays.") },
-            confirmButton = {
-                TextButton({
-                    deleting = null
-                    scope.launch {
-                        runCatching { link.store.request(Command.RemovePage(p.id), 20_000) }
-                            .onSuccess {
-                                pages = pages?.filter { it.id != p.id }
-                                val left = pages.orEmpty()
-                                if (!model.demo) withContext(Dispatchers.IO) { cache.save(left) }
-                            }
-                            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; problem = "Couldn't delete the page. ${it.message.orEmpty()}".trim() }
-                    }
-                }) { Text("Delete", color = c.red) }
-            },
-            dismissButton = { TextButton({ deleting = null }) { Text("Cancel", color = c.accent) } })
+        }
+        val file = withContext(Dispatchers.Default) { JoinerWire.json.decodeFromString(FilePreview.serializer(), json) }
+        shown = entry to wanted
+        file
+    }, onClose,
+        actions = {
+            if (versions.size > 1) VersionsMenu(versions, onScreen?.second ?: head.currentVersion) { v ->
+                if (v.number == versions.first().number) showLatest() else { earlier = v.number; live?.let { target = it } }
+            }
+        },
+        banner = {
+            val viewing = onScreen?.second
+            when {
+                viewing != null -> ViewerBar(PagesText.viewing(viewing), "Show latest", "Show the latest version") { showLatest() }
+                onScreen != null && ShowcaseLogic.isNewer(live, onScreen.first) -> ViewerBar(PagesText.NEW_VERSION, "Show", "Show the new version") { showLatest() }
+            }
+        },
+        onLink = { browseOutside(context, it) })
+}
+
+@Composable
+private fun RowScope.VersionsMenu(versions: List<SavedPage.Version>, current: Int, pick: (SavedPage.Version) -> Unit) {
+    val c = JC.c
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TextButton({ open = true }, Modifier.semantics { contentDescription = "Versions, showing version $current" }) {
+            Text("v$current", color = c.accent, fontWeight = FontWeight.SemiBold)
+            Icon(Icons.Filled.KeyboardArrowDown, null, tint = c.accent)
+        }
+        DropdownMenu(open, { open = false }) {
+            versions.forEachIndexed { i, v ->
+                DropdownMenuItem({ Text(PagesText.versionLabel(v) + if (i == 0) " (latest)" else "", color = if (v.number == current) c.accent else c.text) },
+                    { open = false; pick(v) })
+            }
+        }
     }
 }
 
-/** Opens the Pages screen of the computer whose list this is. */
-fun openPages(model: AppModel, link: MacLink) = model.openFromList(Route.Pages(link.id))
+@Composable
+private fun ViewerBar(text: String, action: String, actionLabel: String, onAction: () -> Unit) {
+    val c = JC.c
+    Row(Modifier.fillMaxWidth().background(c.surface).padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(text, Modifier.weight(1f), color = c.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        TextButton(onAction, Modifier.semantics { contentDescription = actionLabel }) { Text(action, color = c.accent, fontWeight = FontWeight.SemiBold) }
+    }
+}
+
+/**
+ * The page a link or a question names, found in the held list, asked for from the computer, or read from the
+ * copies on this phone. A page that is gone says so; the screen under it stays as it was.
+ */
+@Composable
+fun ShowcasePageLink(model: AppModel, link: MacLink, pageID: String, onClose: () -> Unit) {
+    val c = JC.c
+    val computer by link.computer.collectAsState()
+    var page by remember(pageID) { mutableStateOf(link.store.state.value.page(pageID)) }
+    var message by remember(pageID) { mutableStateOf<String?>(null) }
+    LaunchedEffect(pageID) {
+        if (page != null) return@LaunchedEffect
+        if (link.transport.connected.value) {
+            runCatching { link.store.loadPages(again = true) }
+                .onSuccess { list -> list.firstOrNull { it.id == pageID }?.let { page = it } ?: run { message = PagesText.DELETED } }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; message = it.message ?: "Couldn't open that page." }
+        } else {
+            val held = withContext(Dispatchers.IO) { model.pageCache(link.id).list() }.firstOrNull { it.id == pageID }
+            if (held != null) page = held else message = PagesText.notKept(computer.name)
+        }
+    }
+    val p = page
+    if (p != null) ShowcaseViewer(model, link, p, onClose)
+    else message?.let { m ->
+        AlertDialog(onClose, text = { Text(m, color = c.text) }, confirmButton = { TextButton(onClose) { Text("OK", color = c.accent) } })
+    }
+}

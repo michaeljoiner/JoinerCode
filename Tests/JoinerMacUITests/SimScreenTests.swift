@@ -98,14 +98,17 @@ private var duoCapabilities: [String: Any] { ["capabilities": [
         }
     }
 
-    @Test func aspectFillCropIsLeftOut() {
-        // A 2:1 box over a square picture: the top and bottom quarters are cropped away.
+    @Test func theWholePictureShowsAndBarsAreLeftOut() {
+        // A 2:1 box over a square picture: bars on the left and right quarters.
         let box = CGSize(width: 200, height: 100), content = CGSize(width: 10, height: 10)
         #expect(SimGeometry.unitPoint(CGPoint(x: 100, y: 50), inBox: box, content: content).map { close($0, CGPoint(x: 0.5, y: 0.5)) } == true)
-        #expect(SimGeometry.unitPoint(CGPoint(x: 100, y: 0), inBox: box, content: content).map { close($0, CGPoint(x: 0.5, y: 0.25)) } == true)
+        #expect(SimGeometry.unitPoint(CGPoint(x: 100, y: 0), inBox: box, content: content).map { close($0, CGPoint(x: 0.5, y: 0)) } == true)
+        #expect(SimGeometry.unitPoint(CGPoint(x: 30, y: 50), inBox: box, content: content) == nil)
         #expect(SimGeometry.unitPoint(CGPoint(x: 201, y: 50), inBox: box, content: content) == nil)
-        // Off to the right and into the cropped top: pulled to the right edge, y still in the picture.
-        #expect(SimGeometry.clampedUnitPoint(CGPoint(x: 260, y: -40), inBox: box, content: content).map { close($0, CGPoint(x: 1, y: 0.05)) } == true)
+        // The last point beside the picture is its edge, so swipes from the edge work.
+        #expect(SimGeometry.unitPoint(CGPoint(x: 49.5, y: 50), inBox: box, content: content).map { close($0, CGPoint(x: 0, y: 0.5)) } == true)
+        // Off to the right and above: pulled to the corner.
+        #expect(SimGeometry.clampedUnitPoint(CGPoint(x: 260, y: -40), inBox: box, content: content).map { close($0, CGPoint(x: 1, y: 0)) } == true)
         #expect(SimGeometry.clampedUnitPoint(CGPoint(x: -5, y: -400), inBox: box, content: content).map { close($0, CGPoint(x: 0, y: 0)) } == true)
     }
 }

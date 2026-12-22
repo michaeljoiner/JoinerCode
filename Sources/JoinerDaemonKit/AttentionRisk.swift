@@ -84,4 +84,40 @@ public enum RiskClassifier {
             return readOnlyCommands.contains(name)
         }
     }
+
+    // MARK: Destructive commands
+
+    /// Commands that delete or overwrite something for good. It only picks which button is the main one, so a
+    /// miss costs nothing but the hint; every command still shows in full.
+    public static func destroys(_ command: String) -> Bool {
+        if command.range(of: #"(?i)\b(drop\s+(table|database|schema)|truncate\s+table|delete\s+from)\b"#, options: .regularExpression) != nil { return true }
+        return command.split(whereSeparator: { "&|;\n()`".contains($0) }).contains { segmentDestroys(String($0)) }
+    }
+
+    private static func segmentDestroys(_ segment: String) -> Bool {
+        var words = segment.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+        // What only wraps the real command.
+        while let w = words.first, ["sudo", "command", "env", "time", "nohup", "xargs", "xcrun", "exec", "$"].contains((w as NSString).lastPathComponent)
+            || (w.contains("=") && !w.hasPrefix("-")) || w.hasPrefix("-") { words.removeFirst() }
+        guard let cmd = words.first else { return false }
+        let args = Array(words.dropFirst())
+        func has(_ flags: String...) -> Bool { args.contains { flags.contains($0) } }
+        switch (cmd as NSString).lastPathComponent {
+        case "rm", "rmdir", "shred", "srm", "mkfs", "dropdb", "unlink": return true
+        case "dd": return args.contains { $0.hasPrefix("of=") }
+        case "find": return has("-delete") || (has("-exec", "-execdir") && args.contains { ($0 as NSString).lastPathComponent == "rm" })
+        case "git":
+            if has("clean") || (has("reset") && has("--hard")) || (has("branch") && has("-D")) || has("filter-branch") { return true }
+            if has("push") { return args.contains { $0 == "-f" || $0.hasPrefix("--force") || $0 == "--delete" || $0 == "--mirror" || $0.hasPrefix("+") } }
+            return has("checkout", "restore") && has(".", "--") || (has("stash") && has("drop", "clear"))
+        case "simctl": return has("erase", "delete", "uninstall")
+        case "adb": return has("uninstall") || (has("pm") && has("clear"))
+        case "diskutil": return args.contains { $0.lowercased().contains("erase") || $0.lowercased().contains("delete") }
+        case "gh": return has("delete")
+        case "docker": return has("prune", "rm", "rmi")
+        case "kubectl": return has("delete")
+        case "wrangler", "vercel", "firebase", "aws", "gcloud", "terraform": return args.contains { $0 == "destroy" || $0.contains("delete") || $0 == "rm" }
+        default: return false
+        }
+    }
 }

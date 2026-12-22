@@ -28,6 +28,7 @@ struct AgentDetailView: View {
     @State private var showTelemetry = false
     @State private var confirmBackToChat = false
     @State private var confirmRemove = false
+    @State private var width: CGFloat = 0
     @AppStorage(ReadableVisibility.key) private var visibility = ReadableVisibility.stored
 
     /// The raw values are stored per harness (`viewMode.<harness>`), so they stay as they were.
@@ -64,6 +65,7 @@ struct AgentDetailView: View {
             }
         }
         .background(QI.bg)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if let s = store?.session(sessionID) {
@@ -139,6 +141,7 @@ struct AgentDetailView: View {
         let card = card(s, store: store)
         let current = mode(s)
         VStack(alignment: .leading, spacing: QI.Metric.space2) {
+            statusRow(s, store: store)
             if s.chatMode != true, readable.available == true {
                 Picker("Agent view", selection: Binding(get: { current ?? .terminal }, set: { setMode(s, $0) })) {
                     Text("Terminal").tag(Mode.terminal)
@@ -171,6 +174,7 @@ struct AgentDetailView: View {
             case .terminal?:
                 TerminalPane(link: link, session: s, typing: $directKeys, draft: $draft,
                              canSuggest: card == nil && draft.isEmpty && attach.isEmpty && !sending)
+                    .opensLinks(sessionID: s.id)
                     .id(s.runKey)
                     .onDisappear { directKeys = false }
             case .readable?:
@@ -282,21 +286,44 @@ struct AgentDetailView: View {
         .background(QI.panel, in: RoundedRectangle(cornerRadius: QI.Metric.radiusCard, style: .continuous))
     }
 
+    /// The agent's name in the bar, on up to two lines. It has the bar to itself: sharing it with the
+    /// state and the status line left room for a dozen letters. Tapping it opens the status sheet,
+    /// which has the whole name when two lines aren't enough.
     private func header(_ s: Session, store: ClientStore) -> some View {
-        let failed = store.failureCard(for: s.id) != nil
-        return HStack(alignment: .center, spacing: QI.Metric.space2) {
-            HarnessLogo(harnessID: s.harnessID, glyph: store.harness(s.harnessID)?.glyph ?? "terminal")
-            VStack(alignment: .leading, spacing: 0) {
-                Text(s.displayTitle).font(QI.Typo.rowStrong).foregroundStyle(QI.text).lineLimit(1)
-                StatusChipLine(store: store, session: s) { showStatus = true }
+        Button { showStatus = true } label: {
+            HStack(alignment: .center, spacing: QI.Metric.space2) {
+                HarnessLogo(harnessID: s.harnessID, glyph: store.harness(s.harnessID)?.glyph ?? "terminal")
+                Text(s.displayTitle)
+                    .font(QI.Typo.rowStrong).foregroundStyle(QI.text)
+                    .lineLimit(2).minimumScaleFactor(0.8).multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .layoutPriority(1)
-            if let chip = SessionPresentation.chip(s, failed: failed) {
+            // A bar item is sized to its text on one line and then cut, so it gets its width here: the
+            // screen less the back button and the two buttons on the right.
+            .frame(width: max(140, width - Self.barButtons), height: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        // The bar is 44 points high whatever the text size.
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
+        .accessibilityLabel(s.displayTitle)
+        .accessibilityHint("Shows the agent's status.")
+    }
+
+    /// Back button, usage and menu buttons with the bar's margins and gaps.
+    private static let barButtons: CGFloat = 200
+
+    /// The agent's state and status line, under the bar.
+    private func statusRow(_ s: Session, store: ClientStore) -> some View {
+        HStack(spacing: QI.Metric.space2) {
+            if let chip = SessionPresentation.chip(s, failed: store.failureCard(for: s.id) != nil) {
                 Text(chip.text)
-                    .font(QI.Typo.chip).foregroundStyle(chip.color)
+                    .font(QI.Typo.chip).foregroundStyle(chip.color).fixedSize()
                     .padding(.horizontal, QI.Metric.space2).padding(.vertical, 3)
                     .overlay(Capsule().strokeBorder(chip.color.opacity(0.4), lineWidth: 1))
             }
+            StatusChipLine(store: store, session: s) { showStatus = true }
+            Spacer(minLength: 0)
         }
     }
 
@@ -512,6 +539,8 @@ struct StatusSheet: View {
         let s = session
         NavigationStack {
             List {
+                // The bar cuts a very long name; this is where it can be read whole.
+                Section { Text(s.displayTitle).font(QI.Typo.rowStrong).foregroundStyle(QI.text).textSelection(.enabled).hairlineRow() }
                 if let w = s.worktree {
                     Section {
                         row("Worktree", (w.path as NSString).lastPathComponent)
@@ -558,7 +587,7 @@ struct StatusSheet: View {
                 }
             }
             .hairlineList()
-            .navigationTitle(s.displayTitle)
+            .navigationTitle("Status")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }

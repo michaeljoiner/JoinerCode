@@ -58,6 +58,74 @@ import JoinerAppDev
     }
 }
 
+/// Two build computers that answer the health probe from a file: a strong Windows PC and a Mac.
+private struct CannedHosts: BuildHostTransport {
+    let dir: URL
+    func shellArgv(_ host: BuildHost, commandLine: String) throws -> [String] { ["/bin/cat", dir.appending(path: host.name).path] }
+    func rsyncTarget(_ host: BuildHost, absolutePath: String) throws -> (options: [String], spec: String) { ([], absolutePath) }
+}
+
+/// The offer names a computer that can run the command, not the strongest one there is.
+struct BuildHostMatchTests {
+    static func service() throws -> BuildHostService {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "bhm-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data("""
+        @@home
+        C:\\Users\\me
+        @@lock
+        @@os
+        windows
+        10.0.26100
+        @@cpu
+        count=32
+        loadpct=1
+        @@mem
+        MemTotal: 67108864 kB
+        MemAvailable: 60000000 kB
+        @@df
+        free_bytes=2147483648000
+        @@tools
+        cargo=cargo 1.84.0
+        @@end
+        """.utf8).write(to: dir.appending(path: "pc"))
+        try Data("""
+        @@home
+        /Users/me
+        @@lock
+        @@xcode
+        Xcode 27.1
+        Build version 27A9275
+        @@mem
+        The system has 8589934592 (524288 pages with a page size of 16384).
+        System-wide memory free percentage: 63%
+        @@df
+        Filesystem    1024-blocks     Used Available Capacity iused     ifree %iused  Mounted on
+        /dev/disk3s5    239362496 98765432 120000000    46% 1234567 1200000000    0%   /System/Volumes/Data
+        @@end
+        """.utf8).write(to: dir.appending(path: "mini"))
+        try BuildHostsFile(hosts: [BuildHost(name: "pc", hostname: "pc.local", enabled: true, os: "windows"),
+                                   BuildHost(name: "mini", hostname: "mini.local", enabled: true, os: "mac")])
+            .write(to: BuildHostsFile.url(supportRoot: dir))
+        return BuildHostService(supportRoot: dir, transport: CannedHosts(dir: dir), localXcode: { ("27.1", "27A9275") })
+    }
+
+    @Test func anXcodeBuildIsOfferedTheMacAndCargoTheStrongerPC() async throws {
+        let s = try Self.service()
+        #expect(await s.freeHost()?.host.name == "pc", "the PC is the stronger one")
+        let x = await BuildHosts.offer(command: "xcodebuild build -scheme App", kind: .xcodebuild, session: "m-\(UUID().uuidString)",
+                                       why: "Busy here.", service: s)
+        #expect(x?.contains("--host mini") == true)
+        let c = await BuildHosts.offer(command: "cargo build", kind: .other, session: "c-\(UUID().uuidString)", why: "Busy here.", service: s)
+        #expect(c?.contains("--host pc") == true)
+    }
+
+    /// heavy_job_begin only has a label, so it names the Mac, which can take any of them.
+    @Test func aQueuedSlotIsPointedAtTheMac() async throws {
+        #expect(await BuildHosts.queuedNote(service: try Self.service())?.contains("mini") == true)
+    }
+}
+
 /// Every agent's instructions name the build computers, so agents without the build hook use them too.
 struct BuildHostHintTests {
     private let mini = BuildHost(name: "mini", hostname: "mini.local", enabled: true, os: "mac")

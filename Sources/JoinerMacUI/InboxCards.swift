@@ -57,6 +57,46 @@ struct InboxItem {
         }
     }
 
+    /// The agent (or project) and how long it has waited: "Sync fix · 1m".
+    var source: String {
+        let h = header
+        return [h.who ?? h.project, h.age.replacingOccurrences(of: " ago", with: "")].filter { !$0.isEmpty }.joined(separator: " \u{00B7} ")
+    }
+
+    var tone: InboxQueue.Tone {
+        if case .attention(let a, _, _) = need, a.failure != nil || a.kind == .error || a.request?.destructive == true { return .bad }
+        return need.stopsAgent ? .stopped : .idea
+    }
+
+    /// What the queue says once `action` has taken effect. Nil for an action that doesn't answer the item.
+    func outcome(of action: NeedCardAction) -> String? {
+        switch action {
+        case .answer(let id):
+            guard case .attention(let a, _, _) = need, let o = a.options.first(where: { $0.id == id }) else { return nil }
+            if a.kind == .permission {
+                if o.role == .allowAlways { return a.request?.alwaysRule.map { "Always allowed: \($0)" } ?? "Always allowed" }
+                if o.id == a.denyOption?.id { return a.planMarkdown == nil ? "Denied" : "Not approved" }
+                if o.id == a.allowOption?.id { return a.planMarkdown == nil ? "Allowed" : "Approved" }
+            }
+            return o.label
+        case .sendText(let t): return "Replied: " + t.oneLine
+        case .planFeedback: return "Sent back with changes"
+        case .dismiss: return "Dismissed"
+        case .setModelAndRetry(let m): return "Retried with \(m)"
+        case .resolve(let approve):
+            guard approve else { return "Dismissed" }
+            switch need {
+            case .spawns(let ps, _, _, _):
+                let n = ps.reduce(0) { $0 + $1.spawn.count }
+                return n == 1 ? "Started" : "Started \(n) agents"
+            case .proposal(let p, _, _):
+                return switch p.kind { case .idea: "Approved"; case .ship: "Approved to ship"; case .instructionEdit: "Applied"; case .notice: "Read" }
+            default: return nil
+            }
+        default: return nil
+        }
+    }
+
     func perform(_ action: NeedCardAction) {
         if action == .details { actions.details(need); return }
         switch need {
@@ -95,16 +135,20 @@ struct InboxItem {
     }
 }
 
-/// One Inbox card: whose it is, what it asks, and the start of what it's about.
+/// The open item of the queue: what it's about and its answers, under the row that says what it asks.
 struct InboxCard: View {
     let item: InboxItem
     let canSend: Bool
     let focus: NeedCardFocus
+    var answered: (String) -> Void = { _ in }
 
     var body: some View {
         // A go-ahead is answered in the agent, so it works while the daemon is away.
         let enabled = if case .waiting = item.need { true } else { canSend }
-        NeedCard(spec: item.spec, header: item.header, enabled: enabled, focus: focus, perform: { item.perform($0) }) {
+        NeedCard(spec: item.spec, embedded: true, enabled: enabled, focus: focus, perform: { action in
+            if let o = item.outcome(of: action) { answered(o) }
+            item.perform(action)
+        }) {
             switch item.need {
             case .attention(let a, _, _): NeedCardAttentionBody(attention: a, compact: true)
             case .spawns(let ps, _, _, _):
@@ -179,13 +223,15 @@ struct InboxDetail: View {
     let canSend: Bool
     @State private var resolving = false
     @State private var failure: String?
+    /// The agent's whole last message: the session keeps only its first 280 characters.
+    @State private var fullMessage: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: JC.z(10)) {
                 NeedCardHeaderRow(header: item.header)
                 Text(item.spec.title).font(QI.Typo.title).foregroundStyle(QI.text)
-                    .lineLimit(4).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
             .padding(JC.z(20))
             Divider().overlay(QI.separator)
@@ -216,7 +262,9 @@ struct InboxDetail: View {
             tasks(p.tasks)
             if let path = p.path { section("File") { code(abbreviatedPath(path)) } }
             if let diff = p.diff, !diff.isEmpty { section("Change") { code(diff) } }
-        case .waiting(_, let message): MarkdownView(source: message)
+        case .waiting(let agent, let message):
+            MarkdownView(source: fullMessage ?? message)
+                .task(id: message) { fullMessage = await item.actions.fullMessage(agent.session.id, message) }
         }
     }
 
@@ -305,5 +353,31 @@ extension String {
                 .split(separator: " ").joined(separator: " ")
         }
         .filter { !$0.isEmpty }.joined(separator: " ")
+    }
+}
+
+// MARK: Full messages
+
+extension AppModel {
+    /// The agent's whole last message when `clipped` is its cut copy (the hook keeps 280 characters).
+    /// Reads the newest turns, as the Reader does. Nil when nothing was cut or the turn isn't found.
+    func fullLastMessage(_ id: SessionID, clipped: String) async -> String? {
+        guard clipped.hasSuffix("…"),
+              let page = try? await store.request(.readableTurns(sessionID: id, after: nil), as: ReadableTurnsPage.self,
+                                                  timeout: .seconds(10)), page.available else { return nil }
+        return Self.fullMessage(clipped: clipped, turns: page.turns)
+    }
+
+    /// The newest agent turn that `clipped` (less its "…") begins, so the sheet never shows another
+    /// message than the card.
+    nonisolated static func fullMessage(clipped: String, turns: [ReadableTurn]) -> String? {
+        guard clipped.hasSuffix("…") else { return nil }
+        let start = clipped.dropLast().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !start.isEmpty else { return nil }
+        for t in turns.reversed() where t.kind == .agent {
+            let text = t.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.count > start.count, text.hasPrefix(start) { return text }
+        }
+        return nil
     }
 }

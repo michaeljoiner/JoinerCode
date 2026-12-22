@@ -7,6 +7,8 @@ import JoinerIntegration
 import JoinerGateway
 
 // joinerd [--foreground] [--socket <path>]
+// SIGTERM stops the daemon and leaves its agents running for the next one (TerminalVault.swift); SIGINT (^C,
+// `joiner stop-all`) ends the agents too.
 // `--socket` moves the socket, state file and harness support dir next to each other (smoke tests).
 let argv = CommandLine.arguments
 let foreground = argv.contains("--foreground")
@@ -47,6 +49,7 @@ let catalog = RegistryHarnessCatalog(registry: registry, daemon: handle)
 let cliInstaller = JoinerCLIInstaller(source: Daemon.Configuration.defaultCTTYHelper(),
                                       binDir: JoinerCLIInstaller.defaultBinDir(supportRoot: supportRoot))
 if let installed = cliInstaller.refresh(log: { logger.log($0) }) { configuration.cttyHelperPath = installed }
+if ProcessInfo.processInfo.environment["JOINER_KEEP_TERMINALS"] != "0" { configuration.terminalKeeperPath = configuration.cttyHelperPath }
 let launcher = HarnessSessionLauncher(registry: registry, daemon: handle, cliInstaller: cliInstaller,
                                       log: { logger.log($0) })
 
@@ -116,7 +119,7 @@ for sig in [SIGTERM, SIGINT] {
         // hangs would otherwise keep the backstop from ever firing.
         DispatchQueue.global().asyncAfter(deadline: .now() + 5) { exit(0) }
         Task { await gateway.stop() }
-        daemon.stop()
+        daemon.stop(endingAgents: sig == SIGINT)
         // Dev servers and headless Chrome are child processes: stop them, but never hang on exit.
         Task { await DaemonShutdown.stopHelpers(); exit(0) }
     }

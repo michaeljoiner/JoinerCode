@@ -9,20 +9,22 @@ extension ToolCatalog {
     private static let project = str("project", "Project root folder. Omit to use the session's project.")
     private static let detail = str("detail", "concise (default) or full: more lines, every element or frame.", oneOf: ["concise", "full"])
 
+    static let settle = bool("settle", "Default true: wait for the screen to settle (at most about 3 s) and return only what changed. false returns at once.")
+
     static let appDevExtra: [ToolDefinition] = [
         // MARK: UI driving
         makeTool("ui_tree", "UI tree", .mobile,
-             "Reads the running app's accessibility tree as compact lines: - role \"label\" [id=...] [ref=eN] (x,y,w,h). Refs are for ui_tap and ui_type and expire when the screen changes (the header's version stamp changes). Much cheaper than a screenshot for finding targets and reading text. iOS via AXe, Android via uiautomator.",
+             "Reads the running app's accessibility tree as compact lines: - role \"label\" [id=...] [ref=eN] (x,y,w,h). Refs are for ui_tap and ui_type. Much cheaper than a screenshot for finding targets and reading text. iOS via AXe, Android via uiautomator.",
              [platform, device, bool("interactive_only", "Only buttons, fields, switches and other controls. Default true (full: false)."),
               int("max_nodes", "Cap on lines returned. Default 150 (full: 400)."), detail], .readOnlyTool, timeout: 60),
         makeTool("ui_tap", "Tap", .mobile,
-             "Taps an element by ref (from the latest ui_tree), accessibility id or visible label (exact, then case-insensitive, then contains), or a point with x and y (points on iOS, pixels on Android). duration_s makes it a long press. id and label read a fresh tree, so no ui_tree is needed first. Follow with ui_wait_for or ui_tree before using refs again.",
+             "Taps an element by ref (from the latest ui_tree), accessibility id or visible label (exact, then case-insensitive, then contains), or a point with x and y (points on iOS, pixels on Android). duration_s makes it a long press. Returns what changed on screen, with refs, so no ui_tree is needed before or after.",
              [platform, device, str("ref", "Ref such as e3 from the latest ui_tree."), str("id", "Accessibility identifier (iOS) or resource id (Android)."),
               str("label", "Visible text or accessibility label."), num("x", "X of a point to tap, for spots with no element."),
-              num("y", "Y of the point."), num("duration_s", "Hold for this many seconds (long press).")], .mutating, timeout: 60),
+              num("y", "Y of the point."), num("duration_s", "Hold for this many seconds (long press)."), settle], .mutating, timeout: 60),
         makeTool("ui_type", "Type text", .mobile,
-             "Types text into the focused field. With ref, taps that element first and waits 300 ms for focus. On Android, spaces are sent as %s and some symbols may not type; keep text simple.",
-             [platform, device, str("text", "Text to type.", req: true), str("ref", "Ref of the field to focus first, from the latest ui_tree.")], .mutating, timeout: 60),
+             "Types text into the focused field; with ref, taps that element first. Returns what changed on screen. On Android, spaces are sent as %s and some symbols may not type; keep text simple.",
+             [platform, device, str("text", "Text to type.", req: true), str("ref", "Ref of the field to focus first, from the latest ui_tree."), settle], .mutating, timeout: 60),
         makeTool("ui_wait_for", "Wait for element", .mobile,
              "Waits server-side until an element with this label or id is visible (or gone, with gone true), checking the tree with backoff. Use after taps, launches and navigation instead of sleeping or screenshot loops. Fails at timeout_s (default 10, max 120) listing the labels on screen.",
              [platform, device, str("label", "Visible text or accessibility label."), str("id", "Accessibility id or resource id."),
@@ -78,11 +80,25 @@ extension ToolCatalog {
              [project, str("dir", "Folder to scan, relative to the project. Default .maestro.")], .readOnlyTool, timeout: 45),
         makeTool("flow_run", "Run Maestro flow", .mobile,
              "Runs one Maestro flow on the booted simulator or emulator as a heavy job (waits for the lock; can take minutes). Returns pass or fail, per-step results, the failing step and a failure screenshot path. If maestro is not installed, nothing runs and the result says how to install it. If the heavy-job lock is busy it returns queued with a waitId and keeps your place; you will get a message when the slot is yours, then call again with the same arguments and that waitId. Do not call again or check system_status before that message.",
-             [platform, device, str("file", "Flow file, absolute or relative to the project.", req: true), project, ToolCatalog.waitId], .mutating, timeout: 1000),
+             [platform, device, str("file", "Flow file, absolute or relative to the project.", req: true), project,
+              strs("env", "NAME=value entries for ${NAME} in the flow, such as a test password."), ToolCatalog.waitId], .mutating, timeout: 1000),
         makeTool("flow_write", "Write Maestro flow", .mobile,
              "Saves a Maestro flow to <project>/.maestro/<name>.yaml after a sanity check (appId header, --- separator, at least one command, no tabs, balanced quotes). Fails with the problems if the check does not pass, and will not overwrite unless overwrite is true.",
              [str("name", "File name without path, such as login-flow.", req: true), str("yaml", "Full flow YAML.", req: true),
               project, bool("overwrite", "Replace an existing flow.")], .mutating, timeout: 30),
+
+        makeTool("flow_record", "Record Maestro flow", .mobile,
+             "Records your own taps, typing, swipes, launches, waits and asserts on a device as a Maestro flow, so later checks replay without you. start, do the steps, then stop with a name to save .maestro/<name>.yaml. Elements are saved by id or label. Text for password fields is never saved; it becomes a variable for flow_run's env.",
+             [str("action", "start, stop (save) or cancel.", req: true, oneOf: ["start", "stop", "cancel"]), platform, device,
+              str("name", "For stop: file name without path."), str("bundle_or_package", "For stop: the app, if you didn't launch it while recording."),
+              project, bool("overwrite", "Replace an existing flow.")], .mutating, timeout: 60),
+        makeTool("proof_sheet", "Proof sheet", .mobile,
+             "Captures the app's screens on iOS and Android devices into one labelled picture, saves it with the full shots to the owner's Showcase, and lists failures. Use it before saying UI work is done. Install the app first. Boots a missing device only when one is free, then shuts it down. If the lock is busy it returns queued with a waitId; call again with it when you get the slot message.",
+             [str("ios_app", "iOS bundle id."), str("android_app", "Android package name."),
+              strs("devices", "Simulator names or udids, AVD names or serials, or golden:<name> for a fresh clone of a sim_golden. Omit to use the booted ones you may use."),
+              str("screens_json", "JSON array of {\"name\",\"flow\" or \"deepLink\",\"launchArguments\",\"settle\"}. Omit to use the store capture plan's screens, else the .maestro flows, else the launch screen."),
+              strs("appearances", "light, dark or both. Omit to leave as it is."), strs("text_sizes", "default, large, largest. Omit to leave as it is."),
+              str("title", "Page title. Default Proof sheet; the same title again makes a new version."), project, ToolCatalog.waitId], .mutating, timeout: 3000),
 
         // MARK: Logs, crashes, perf
         makeTool("app_logs", "App logs", .mobile,

@@ -30,13 +30,19 @@ final class NotificationManager: NSObject {
         ],
         intentIdentifiers: [], options: [])
 
+    /// Deletes or overwrites something: refuse from the banner, allow only with the command in view.
+    private static let destructiveCategory = UNNotificationCategory(
+        identifier: "permission.destructive",
+        actions: [UNNotificationAction(identifier: "deny", title: "Deny", options: [.destructive])],
+        intentIdentifiers: [], options: [])
+
     /// Errors and items on an agent held by its usage limit: nothing to answer, so Dismiss.
     private static let dismissableCategory = UNNotificationCategory(
         identifier: "dismissable",
         actions: [UNNotificationAction(identifier: "dismiss", title: "Dismiss", options: [])],
         intentIdentifiers: [], options: [])
 
-    private static var fixedCategories: Set<UNNotificationCategory> { [permissionCategory, dismissableCategory] }
+    private static var fixedCategories: Set<UNNotificationCategory> { [permissionCategory, destructiveCategory, dismissableCategory] }
 
     /// The "Play a sound" setting, off while JoinerCode is muted (`SoundMute`).
     nonisolated static var playsSound: Bool {
@@ -44,11 +50,26 @@ final class NotificationManager: NSObject {
         return !d.bool(forKey: SoundMute.defaultsKey) && (d.object(forKey: "notifySound") as? Bool ?? true)
     }
 
-    func requestAuthorization() {
+    /// Sets up actions and the delegate; `ask` also asks macOS for permission. Not on a first run: the
+    /// prompt would land on top of onboarding, so `OnboardingHost` asks once it is done.
+    func requestAuthorization(ask: Bool = true) {
         guard let center else { return }
         center.delegate = self
         center.setNotificationCategories(Self.fixedCategories)
-        center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+        if ask { center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in } }
+    }
+
+    /// The banner's text for a permission: what it does, why, and the command itself.
+    nonisolated static func permissionBody(_ a: Attention) -> String {
+        let s = AttentionSummary(a)
+        let subject: String? = switch s.body {
+        case .command(let c): c
+        case .file(let path, _): path
+        case .text(let t): t
+        }
+        let parts = [AttentionCard.headline(a, s), a.request?.reason, subject].compactMap { $0 }
+        var seen = Set<String>()
+        return parts.filter { seen.insert($0).inserted }.joined(separator: "\n")
     }
 
     func postAttention(_ a: Attention, session: Session?, project: Project?, dismissable: Bool = false) {
@@ -63,8 +84,8 @@ final class NotificationManager: NSObject {
         if Self.playsSound { content.sound = .default }
         switch a.kind {
         case .permission:
-            content.body = "Wants to run \(a.title)"
-            content.categoryIdentifier = "permission"
+            content.body = Self.permissionBody(a)
+            content.categoryIdentifier = a.request?.destructive == true ? "permission.destructive" : "permission"
         case .question:
             content.body = a.title
             content.categoryIdentifier = registerQuestionCategory(a, dismissable: dismissable)

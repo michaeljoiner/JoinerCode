@@ -226,6 +226,16 @@ public final class RemoteCommand: @unchecked Sendable {
         if first { try? input.close() }
     }
 
+    /// Writes a few bytes to a held-open stdin (frame credits). False once the pipe is closed.
+    @discardableResult
+    public func send(_ d: Data) -> Bool {
+        guard !writerOwnsInput, let input else { return false }
+        return state.withLock { s in
+            guard !s.inputClosed else { return false }
+            return (try? input.write(contentsOf: d)) != nil
+        }
+    }
+
     /// Closes stdin, then SIGTERM after `grace` and SIGKILL two seconds later if it's still running.
     public func cancel(grace: Duration = .seconds(5)) {
         state.withLock { $0.cancelled = true }

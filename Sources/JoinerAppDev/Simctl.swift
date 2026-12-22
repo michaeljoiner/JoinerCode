@@ -325,6 +325,9 @@ public struct Simctl: Sendable {
         try await run(["ui", udid, "appearance"]).out.trimmingCharacters(in: .whitespacesAndNewlines)
     }
     public func setContentSize(_ udid: String, _ s: ContentSize) async throws { try await run(["ui", udid, "content_size", s.rawValue]) }
+    public func contentSize(_ udid: String) async throws -> String {
+        try await run(["ui", udid, "content_size"]).out.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
     public func setIncreaseContrast(_ udid: String, _ on: Bool) async throws {
         try await run(["ui", udid, "increase_contrast", on ? "enabled" : "disabled"])
     }

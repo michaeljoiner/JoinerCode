@@ -16,7 +16,11 @@ public enum HostOS: String, Sendable, Hashable, CaseIterable {
 
 /// The steps a host script performs. Same names on every OS.
 public enum HostRole: String, Sendable {
-    case lock, run, prepare, finishSync, extract, pull, probe, clean
+    case lock, run, prepare, finishSync, extract, pull, probe, clean, prune
+    /// Simulators on another Mac (`RemoteSimScripts`).
+    case simlist, simhold, simtool, siminstall, simframes
+    /// Moving an agent there (`MoveScripts`).
+    case moveprep, movein, moveundo
 }
 
 /// One call to a host: the command line for ssh, and what goes on stdin before the call's own input.
@@ -48,6 +52,15 @@ public enum HostScripts {
         case .pull: RemoteScripts.pull
         case .probe: RemoteScripts.probe
         case .clean: RemoteScripts.clean
+        case .prune: RemoteScripts.prune
+        case .simlist: RemoteSimScripts.list
+        case .simhold: RemoteSimScripts.hold
+        case .simtool: RemoteSimScripts.tool
+        case .siminstall: RemoteSimScripts.install
+        case .simframes: RemoteSimScripts.frames
+        case .moveprep: MoveScripts.prep
+        case .movein: MoveScripts.bringIn
+        case .moveundo: MoveScripts.undo
         }
     }
 
@@ -61,6 +74,11 @@ public enum HostScripts {
         case .pull: LinuxScripts.pull
         case .probe: LinuxScripts.probe
         case .clean: LinuxScripts.clean
+        case .prune: LinuxScripts.prune
+        case .simlist, .simhold, .simtool, .siminstall, .simframes: "echo 'joiner remote: simulators need a Mac' >&2; exit 126"
+        case .moveprep: MoveScripts.prep
+        case .movein: MoveScripts.bringIn
+        case .moveundo: MoveScripts.undo
         }
     }
 

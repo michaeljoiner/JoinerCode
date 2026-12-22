@@ -15,7 +15,7 @@ import JoinerProtocol
     @Test func panelsListEveryTool() {
         #expect(HeaderTool.panels(showsStore: true, canSplit: true) == HeaderTool.allCases)
         #expect(HeaderTool.panels(showsStore: false, canSplit: false)
-                == [.board, .devices, .browser, .images, .instructions, .history])
+                == [.board, .devices, .browser, .images, .showcase, .instructions, .history])
     }
 
     /// The header holds no tools any more, and every tool is still in the agent menu (Panels) of every

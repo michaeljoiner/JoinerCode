@@ -211,6 +211,31 @@ struct AuditDeviceFileProblemLiveTests {
         #expect(latest.flatMap(json)?["r"] as? String == old.id)
     }
 
+    @Test func aRequestSaysWhatWhyAndTheCommandAndAlertsOnce() async throws {
+        var a = permission([AttentionOption(id: "y", label: "Allow", keystrokes: "", role: .allow)])
+        a.request = AttentionRequest(tool: "Bash", command: "rm -rf build")
+        a.request?.summary = "Delete the old build folder"
+        a.request?.reason = "Its products are stale."
+        let c = try await pushContent(for: a)
+        #expect(c.body == "Delete the old build folder\nIts products are stale.\nrm -rf build")
+
+        // No description: the usual title, then why, then the command. A long command stays within APNs' 4 KB.
+        var b = a
+        b.request?.summary = nil
+        #expect(PushNotifier.attentionBody(b) == "Allow Bash?\nIts products are stale.\nrm -rf build")
+        b.request?.command = String(repeating: "é界", count: 2000)
+        #expect(PushNotifier.attentionBody(b).utf8.count < 1700)
+
+        let (n, sent, _, dir) = try notifier()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        await n.handle(.attentionRaised(a))
+        await n.handle(.attentionRaised(a))
+        a.version = 2
+        await n.handle(.attentionRaised(a))
+        let levels = await sent.requests.map { (json($0)?["aps"] as? [String: Any])?["interruption-level"] as? String }
+        #expect(levels == ["time-sensitive", "passive"])
+    }
+
     @Test func noticesDontPushAndShippingOpensTheApp() async throws {
         let (n, sent, key, dir) = try notifier()
         defer { try? FileManager.default.removeItem(at: dir) }

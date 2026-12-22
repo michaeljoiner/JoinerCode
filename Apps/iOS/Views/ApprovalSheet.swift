@@ -71,8 +71,8 @@ struct ProposalSheet: View {
 
 /// A permission, a question or a failure, the same everywhere it shows: the Inbox, the agent's
 /// conversation and the sheet a notification opens. Compact: a context line, the request on at most
-/// a few lines (the rest behind More), numbered choices, then one primary button, one quiet one and
-/// "...". In the Inbox, tapping the card opens the agent. It goes away by itself when the request is
+/// a few lines (the rest behind More), then its answers and "...". In the Inbox it sits under its
+/// row (`InboxRowHeader`), which carries the headline. It goes away by itself when the request is
 /// answered anywhere, because the computer resolves it and the store drops it.
 struct RequestCard: View {
     enum Place { case inbox, conversation, sheet }
@@ -87,9 +87,10 @@ struct RequestCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: QI.Metric.space3) {
-            if place != .conversation { contextLine }
+            // In the Inbox the row above says who asks, what and how long ago.
+            if place == .sheet { contextLine }
             if attention.failure != nil {
-                FailureCardBody(attention: attention, expanded: expanded || place == .sheet,
+                FailureCardBody(attention: attention, expanded: expanded || place == .sheet, showsTitle: place != .inbox,
                                 openAgent: openAgentAction, onAnswered: onAnswered)
             } else {
                 request
@@ -99,7 +100,7 @@ struct RequestCard: View {
                     .font(QI.Typo.secondary).foregroundStyle(QI.accent)
             }
         }
-        .padding(.vertical, place == .conversation ? QI.Metric.cardPaddingVertical : (place == .inbox ? QI.Metric.space1 : 0))
+        .padding(.vertical, place == .conversation ? QI.Metric.cardPaddingVertical : 0)
         .padding(.horizontal, place == .conversation ? QI.Metric.cardPaddingHorizontal : 0)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
@@ -113,19 +114,16 @@ struct RequestCard: View {
                     .strokeBorder(attention.failure != nil ? QI.error.opacity(0.4) : QI.attention.opacity(0.4), lineWidth: 1)
             }
         }
-        .contentShape(Rectangle())
-        .onTapGesture { if place == .inbox { openAgentAction?() } }
     }
 
     @ViewBuilder private var request: some View {
         let summary = RequestSummary(attention)
-        HStack(spacing: 6) {
-            Label(summary.verb, systemImage: summary.icon)
-            if let asker = summary.asker { Text("· \(asker)") }
+        if let asker = summary.asker {
+            Text("From \(asker)").font(QI.Typo.secondary).foregroundStyle(QI.textMuted)
         }
-        .font(QI.Typo.secondary.weight(.semibold)).foregroundStyle(QI.textMuted)
-        RequestSummaryView(summary: summary, compact: place != .sheet && !expanded, titleLines: place == .sheet || expanded ? nil : 2)
+        RequestSummaryView(summary: summary, compact: place != .sheet && !expanded, showsHeadline: place != .inbox)
         if let plan = attention.planMarkdown, !plan.isEmpty { PlanCardView(markdown: plan, key: attention.id) }
+        if let pageID = attention.pageID, !pageID.isEmpty { ShowcaseButton(pageID: pageID, title: attention.pageTitle) }
         AttentionControls(attention: attention, showAll: place == .sheet || expanded,
                           openAgent: openAgentAction, onAnswered: onAnswered)
     }
@@ -167,8 +165,10 @@ struct FailureCardBody: View {
     @Environment(Computer.self) private var computer: Computer?
     var attention: Attention
     var expanded: Bool
+    var showsTitle = true
     var openAgent: (() -> Void)?
     var onAnswered: () -> Void = {}
+    @Environment(\.answerSink) private var sink
     @State private var busy = false
 
     var body: some View {
@@ -179,9 +179,11 @@ struct FailureCardBody: View {
         let known = Set([ChatFailure.retryOption, ChatFailure.terminalOption, ChatFailure.dismissOption])
         let others = attention.options.filter { !known.contains($0.id) }
         VStack(alignment: .leading, spacing: QI.Metric.space3) {
-            Label(attention.title, systemImage: "exclamationmark.triangle")
-                .font(QI.Typo.rowStrong).foregroundStyle(QI.errorText)
-                .lineLimit(expanded ? nil : 2)
+            if showsTitle {
+                Label(attention.title, systemImage: "exclamationmark.triangle")
+                    .font(QI.Typo.rowStrong).foregroundStyle(QI.errorText)
+                    .lineLimit(expanded ? nil : 2)
+            }
             if let detail = failure?.detail ?? attention.detail, !detail.isEmpty {
                 Text(detail)
                     .font(failure?.kind == ChatFailure.auth ? QI.Typo.secondary : QI.Typo.code)
@@ -195,7 +197,7 @@ struct FailureCardBody: View {
             }
             HStack(spacing: QI.Metric.space2) {
                 if let retry {
-                    Button("Retry") { submit(retry) }.buttonStyle(PrimaryButtonStyle())
+                    Button("Retry") { submit(retry) }.buttonStyle(PrimaryButtonStyle.answer)
                 }
                 if failure?.kind == ChatFailure.model, let openAgent {
                     Button("Change model", action: openAgent).buttonStyle(NeutralButtonStyle())
@@ -230,8 +232,12 @@ struct FailureCardBody: View {
 
     private func submit(_ o: AttentionOption) {
         busy = true
+        let sink = sink
+        sink?.begin(o.id == ChatFailure.retryOption ? "Retried" : o.id == ChatFailure.dismissOption ? "Dismissed"
+                    : o.id == ChatFailure.terminalOption ? "Opened in Terminal" : o.label)
         Task {
             let ok = await computer?.answer(attention, option: o) ?? false
+            sink?.end(ok)
             busy = false
             if ok { onAnswered() }
         }
@@ -270,9 +276,32 @@ struct RequestSummary: Equatable {
     var body: Body?
     /// The subagent that asked ("Explore"), when it wasn't the main agent.
     var asker: String?
+    /// What the agent said right before asking.
+    var reason: String?
+
+    /// The card's title: the agent's own description, else what it wants to do. The agent wrote the
+    /// description, so the command or file always shows under it.
+    var headline: String {
+        if let title, !title.isEmpty { return title }
+        return switch body {
+        case .command: "Wants to run a command"
+        case .file(let path, _, _): "\(verb) \((path as NSString).lastPathComponent)"
+        case .domain(let d, _): "\(verb) \(d)"
+        default: verb
+        }
+    }
+
+    /// The same on one line, with the start of the command when the agent didn't describe it.
+    var rowTitle: String {
+        guard title?.isEmpty != false, case .command(let c) = body,
+              let line = c.split(whereSeparator: \.isNewline).first else { return headline }
+        return "\(verb) \(line)"
+    }
 
     init(_ a: Attention) {
         let r = a.request
+        reason = r?.reason.flatMap { $0.isEmpty ? nil : $0 }
+        let summary = a.kind == .permission ? r?.summary.flatMap { $0.isEmpty ? nil : $0 } : nil
         asker = r?.agentID == nil ? nil : (r?.agentType ?? "A subagent")
         guard a.kind == .permission else {
             verb = r?.mcpServer.map { "\($0) asks" } ?? "Asks"
@@ -290,23 +319,23 @@ struct RequestSummary: Equatable {
         let tool = r.tool.map(ReadableToolName.canonical)
         if let command = r.command, !command.isEmpty {
             verb = "Wants to run"; icon = "terminal"
-            title = nil
+            title = summary
             body = .command(command)
         } else if let path = r.path, !path.isEmpty {
             let reading = ReadableToolName.kind(tool) == .read
             verb = reading ? "Wants to read" : tool == "Write" ? "Wants to write" : "Wants to edit"
             icon = reading ? "doc.text" : "pencil"
-            title = nil
+            title = summary
             let diff = Self.hunks(r.diff)
             body = .file(path: path, hunks: diff.hunks, more: diff.more)
         } else if let domain = r.domain ?? r.url.flatMap({ URL(string: $0)?.host() }), !domain.isEmpty {
             verb = "Wants to open"; icon = "globe"
-            title = nil
+            title = summary
             body = .domain(domain, url: r.url)
         } else {
             verb = tool.map { "Wants to use \(Self.toolName($0))" } ?? "Wants to run"
             icon = "exclamationmark.bubble"
-            title = a.title
+            title = summary ?? a.title
             body = Self.plain(a.detail)
         }
     }
@@ -343,14 +372,18 @@ struct RequestSummaryView: View {
     let summary: RequestSummary
     /// On a list or in the conversation: shorter diffs and fewer lines.
     var compact = true
-    /// The title's line limit; nil shows all of it.
-    var titleLines: Int? = nil
+    /// Off where a row above already says it.
+    var showsHeadline = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let title = summary.title, !title.isEmpty {
-                Text(title).font(QI.Typo.rowStrong).foregroundStyle(QI.text)
-                    .lineLimit(titleLines)
+            if showsHeadline {
+                Text(summary.headline).font(QI.Typo.rowStrong).foregroundStyle(QI.text)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let reason = summary.reason {
+                Text(reason).font(QI.Typo.secondary).foregroundStyle(QI.textMuted)
+                    .lineLimit(compact ? 3 : nil)
                     .fixedSize(horizontal: false, vertical: true)
             }
             switch summary.body {
@@ -387,10 +420,10 @@ struct RequestSummaryView: View {
 
 // MARK: Controls
 
-/// The answer row of a card. A permission: Allow (primary), Deny (quiet), and "..." with Always allow,
-/// any other option and Open agent. A question: up to four numbered choices (the rest with More), then
-/// "Answer N" for the picked one, Reply for a typed answer, and "...". A multiple-choice question ticks
-/// boxes and submits with its own button.
+/// The answers of a card. A permission: Allow and Deny, then "Always allow" with the exact rule when the
+/// computer named one. For something that can't be undone Deny is the main button and Allow is outlined in
+/// red. A question: its choices are the buttons, side by side when they are short, and Reply for a typed
+/// answer. A multiple-choice question ticks boxes and submits with its own button.
 struct AttentionControls: View {
     @Environment(AppModel.self) private var model
     @Environment(Computer.self) private var computer: Computer?
@@ -401,11 +434,13 @@ struct AttentionControls: View {
     var onAnswered: () -> Void = {}
     @State private var text = ""
     @State private var busy = false
-    @State private var picked = 0
+    @Environment(\.answerSink) private var sink
     @State private var replying = false
 
     /// Choices shown on a compact card.
     static let visibleChoices = 4
+    /// Up to three labels this short sit side by side.
+    static let shortChoice = 12
 
     var body: some View {
         // A card whose live channel is gone degrades to a chat message instead of hanging.
@@ -419,7 +454,7 @@ struct AttentionControls: View {
             if attention.kind == .permission { permission } else { choices }
             if attention.kind != .permission, attention.acceptsText, replying || attention.options.isEmpty {
                 DictationField(text: $text, prompt: "Type an answer", isBusy: busy, clearsOnSend: false) { t in
-                    submit(option: nil, text: t)
+                    submit(option: nil, text: t, outcome: "Replied")
                 }
                 .background(QI.control, in: RoundedRectangle(cornerRadius: QI.Metric.radiusComposer, style: .continuous))
             }
@@ -430,23 +465,32 @@ struct AttentionControls: View {
     @ViewBuilder private var permission: some View {
         let buttons = PermissionButtons(attention)
         let plan = !(attention.planMarkdown ?? "").isEmpty
+        let destructive = attention.request?.destructive == true
+        let rule = attention.request?.alwaysRule.flatMap { $0.isEmpty ? nil : $0 }
         // Which option is Allow and which is Deny comes from the roles the computer set
-        // (`Attention.allowOption`). Allow answers a waiting agent, so it carries the attention color.
+        // (`Attention.allowOption`).
+        let allow = buttons.allow.map { o in
+            Button(plan && (o.label.isEmpty || o.label == "Allow") ? "Approve" : o.label.isEmpty ? "Allow" : o.label) { submit(option: o, outcome: plan ? "Approved" : "Allowed") }
+        }
+        let deny = buttons.deny.map { o in
+            Button(plan && (o.label.isEmpty || o.label == "Deny") ? "Keep planning" : o.label.isEmpty ? "Deny" : o.label) { submit(option: o, outcome: plan ? "Kept planning" : "Denied") }
+        }
         HStack(spacing: QI.Metric.space2) {
-            if let allow = buttons.allow {
-                Button(allow.label.isEmpty && plan ? "Approve" : allow.label) { submit(option: allow) }
-                    .buttonStyle(PrimaryButtonStyle(tint: QI.attention, foreground: QI.onAttention))
+            if destructive {
+                deny?.buttonStyle(PrimaryButtonStyle.answer)
+                allow?.buttonStyle(DangerOutlineButtonStyle())
+            } else {
+                allow?.buttonStyle(PrimaryButtonStyle.answer)
+                deny?.buttonStyle(NeutralButtonStyle())
             }
-            if let deny = buttons.deny {
-                Button(deny.label.isEmpty && plan ? "Keep planning" : deny.label) { submit(option: deny) }
-                    .buttonStyle(NeutralButtonStyle())
-            }
-            if buttons.always != nil || !buttons.others.isEmpty || openAgent != nil {
+            // From a computer that sends no request the label is the harness's own words, rule included.
+            let menuAlways = destructive ? (rule != nil ? buttons.always : nil) : (attention.request == nil ? buttons.always : nil)
+            if menuAlways != nil || !buttons.others.isEmpty || openAgent != nil {
                 Menu {
-                    if let always = buttons.always {
-                        Button { submit(option: always) } label: { Label(always.label, systemImage: "checkmark.seal") }
+                    if let o = menuAlways {
+                        Button { always(o, rule) } label: { Label(rule.map { "Always allow \($0)" } ?? o.label, systemImage: "checkmark.seal") }
                     }
-                    ForEach(buttons.others) { o in Button(o.label) { submit(option: o) } }
+                    ForEach(buttons.others) { o in Button(o.label) { submit(option: o, outcome: o.label) } }
                     if let openAgent {
                         Button(action: openAgent) { Label("Open agent", systemImage: "arrow.up.forward") }
                     }
@@ -454,8 +498,19 @@ struct AttentionControls: View {
                 .accessibilityLabel("More")
             }
         }
+        if !destructive, let o = buttons.always, let rule {
+            Button { always(o, rule) } label: {
+                Text("Always allow \(Text(rule).font(QI.Typo.code))")
+                    .font(QI.Typo.secondary).foregroundStyle(QI.textMuted)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
         if attention.risk != .low {
-            Label("Face ID required to allow.", systemImage: "faceid")
+            HStack(spacing: QI.Metric.space2) { Image(systemName: "faceid"); Text("Face ID required to allow.") }.accessibilityElement(children: .combine)
                 .font(QI.Typo.secondary).foregroundStyle(QI.textMuted)
         }
     }
@@ -467,34 +522,32 @@ struct AttentionControls: View {
             Text("Pick any, then \(list.submit?.label ?? "Submit").").font(QI.Typo.secondary).foregroundStyle(QI.textMuted)
         }
         let numbered = !list.multiSelect && list.rows.count > 1
-        ForEach(Array(shown.enumerated()), id: \.element.option.id) { i, row in
-            Button {
-                if numbered { picked = i } else { submit(option: row.option) }
-            } label: {
-                HStack(spacing: QI.Metric.space3) {
-                    if list.multiSelect {
-                        Image(systemName: row.ticked ? "checkmark.square.fill" : "square")
-                            .foregroundStyle(row.ticked ? QI.accent : QI.textMuted)
-                    } else if numbered {
-                        Text("\(i + 1)").font(QI.Typo.chip)
-                            .foregroundStyle(picked == i ? QI.onAttention : QI.textMuted)
-                            .frame(width: 22, height: 22)
-                            .background(picked == i ? QI.attention : QI.control, in: RoundedRectangle(cornerRadius: QI.Metric.radiusTile, style: .continuous))
-                    }
-                    Text(row.label).multilineTextAlignment(.leading).foregroundStyle(QI.text)
+        if numbered, list.rows.count <= 3, list.rows.allSatisfy({ $0.label.count <= Self.shortChoice }) {
+            HStack(spacing: QI.Metric.space2) {
+                ForEach(list.rows, id: \.option.id) { row in
+                    Button(row.label) { submit(option: row.option, outcome: row.label) }.buttonStyle(NeutralButtonStyle())
                 }
             }
-            .buttonStyle(GhostButtonStyle())
-            .accessibilityAddTraits((list.multiSelect && row.ticked) || (numbered && picked == i) ? .isSelected : [])
+        } else {
+            ForEach(shown, id: \.option.id) { row in
+                Button { submit(option: row.option, outcome: row.label) } label: {
+                    HStack(spacing: QI.Metric.space3) {
+                        if list.multiSelect {
+                            Image(systemName: row.ticked ? "checkmark.square.fill" : "square")
+                                .foregroundStyle(row.ticked ? QI.accent : QI.textMuted)
+                        }
+                        Text(row.label).multilineTextAlignment(.leading).foregroundStyle(QI.text)
+                    }
+                    .padding(.vertical, QI.Metric.space2)
+                }
+                .buttonStyle(GhostButtonStyle())
+                .accessibilityAddTraits(list.multiSelect && row.ticked ? .isSelected : [])
+            }
         }
         HStack(spacing: QI.Metric.space2) {
             if let submit = list.submit {
-                Button(submit.label) { self.submit(option: submit) }
-                    .buttonStyle(PrimaryButtonStyle(tint: QI.attention, foreground: QI.onAttention))
-            } else if numbered, list.rows.indices.contains(picked) {
-                Button("Answer \(picked + 1)") { submit(option: list.rows[picked].option) }
-                    .buttonStyle(PrimaryButtonStyle(tint: QI.attention, foreground: QI.onAttention))
-                    .accessibilityHint(list.rows[picked].label)
+                Button(submit.label) { self.submit(option: submit, outcome: "Answered") }
+                    .buttonStyle(PrimaryButtonStyle.answer)
             }
             if attention.acceptsText, !attention.options.isEmpty {
                 Button(replying ? "Cancel" : "Reply") { withAnimation(.snappy) { replying.toggle() } }
@@ -509,10 +562,17 @@ struct AttentionControls: View {
         }
     }
 
-    private func submit(option: AttentionOption?, text: String? = nil) {
+    private func always(_ o: AttentionOption, _ rule: String?) {
+        submit(option: o, outcome: rule.map { "Always allowed: \($0)" } ?? "Always allowed")
+    }
+
+    private func submit(option: AttentionOption?, text: String? = nil, outcome: String) {
         busy = true
+        let sink = sink
+        sink?.begin(outcome)
         Task {
             let ok = await computer?.answer(attention, option: option, text: text) ?? false
+            sink?.end(ok)
             busy = false
             if ok { self.text = ""; replying = false; onAnswered() }
         }

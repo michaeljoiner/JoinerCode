@@ -50,6 +50,13 @@ final class LiveSession: @unchecked Sendable {
     var restartAfterExit = false
     /// Set when the input writer gave up (the agent stopped reading input); see `makeInputWriter`.
     var inputOverflowed = false
+    /// Its terminal as handed to the keeper; nil when the agent ends with this daemon (TerminalVault.swift).
+    var kept: KeptTerminal?
+    /// When the process started. Set for kept terminals.
+    var startedAt: ProcessStart?
+    var memoModes: TerminalModes?
+    var memoScheduled = false
+    var lastOutputAt = Date.distantPast
     /// The process tree's memory as last sent to clients (`refreshStats`).
     var reportedResident: UInt64?
 
@@ -148,6 +155,9 @@ public final class Daemon: @unchecked Sendable {
         /// Helper that makes the PTY the child's controlling terminal (`<helper> __ctty <exe> args...`).
         /// Defaults to the `joiner` binary next to the running executable, if present.
         public var cttyHelperPath: String?
+        /// The `joiner` binary that runs the terminal keeper, so agents outlive this daemon. It must sit where
+        /// an app rebuild can't take it away. Nil (tests): agents end with the daemon.
+        public var terminalKeeperPath: String?
         /// Bring back, at start, the agents a crash or restart of the daemon cut off (SessionRestart.swift).
         public var resumeInterrupted = false
         /// Name agents automatically with a small model (AutoTitle.swift). joinerd turns it on; tests
@@ -174,8 +184,19 @@ public final class Daemon: @unchecked Sendable {
 
         public static func defaultCTTYHelper() -> String? {
             let exe = URL(fileURLWithPath: CommandLine.arguments.first ?? "").resolvingSymlinksInPath()
-            let candidate = exe.deletingLastPathComponent().appending(path: "joiner").path
-            return FileManager.default.isExecutableFile(atPath: candidate) ? candidate : nil
+            return cliCandidates(besideDaemon: exe.path).first { FileManager.default.isExecutableFile(atPath: $0) }
+        }
+
+        /// Where `joiner` sits for a joinerd at `daemon`: in the same folder, or, for joinerd inside its
+        /// helper app (`Helpers/JoinerCode Agents.app/Contents/MacOS/joinerd`), in the folder holding that app.
+        static func cliCandidates(besideDaemon daemon: String) -> [String] {
+            let dir = URL(fileURLWithPath: daemon).deletingLastPathComponent()
+            var out = [dir.appending(path: "joiner").path]
+            if dir.path.hasSuffix(".app/Contents/MacOS") {
+                let helpers = dir.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+                out.append(helpers.appending(path: "joiner").path)
+            }
+            return out
         }
 
         public init(socketURL: URL = JoinerWire.socketURL(), stateURL: URL = Configuration.defaultStateURL(),
@@ -206,6 +227,9 @@ public final class Daemon: @unchecked Sendable {
     var accounts: [AccountID: Account] = [:]
     var sessions: [SessionID: Session] = [:]
     var live: [SessionID: LiveSession] = [:]
+    /// The keeper holding the agents' terminals, and what it gave back at start until a session claims it.
+    var vault: TerminalVault?
+    var takenBack: [SessionID: TerminalVault.Held] = [:]
     var retentionTimer: DispatchSourceTimer?
     var pathMonitor: NWPathMonitor?
     var localNetwork: LocalNetworkStatus?
@@ -271,6 +295,8 @@ public final class Daemon: @unchecked Sendable {
     var status = StatusHub()
     /// Files each agent's edit tools wrote (queue-confined). See AgentFiles.swift.
     var agentFiles = AgentFilesHub()
+    /// What each agent's links point at, and what following them opened up (Links.swift).
+    var linkHub: [SessionID: SessionLinks] = [:]
     /// Automatic agent names (queue-confined). See AutoTitle.swift.
     var autoTitle = AutoTitleHub()
     /// Coordination state (board, claims, proposals, inbox, digests). See CoordinationDaemon.swift.
@@ -292,9 +318,10 @@ public final class Daemon: @unchecked Sendable {
     let remote: RemoteControl
     /// Saved terminal output per session, next to the state file.
     let transcripts: TranscriptStore
-    /// Token usage per hour, session and model, read from transcripts (UsageService.swift).
-    /// Pages agents saved for the owner (SavedPages.swift).
+    /// Pages agents saved for the owner (SavedPages.swift), and when the last one was (queue-confined).
     lazy var pageLibrary = PageLibrary(folder: Self.pagesFolder(stateURL: config.stateURL))
+    var latestPageAt: Date?
+    /// Token usage per hour, session and model, read from transcripts (UsageService.swift).
     lazy var usage = UsageService(url: Self.usageFileURL(stateURL: config.stateURL)) { [logger = config.logger] in logger?.log($0) }
     private let scratch = UnsafeMutableRawPointer.allocate(byteCount: 64 * 1024, alignment: 16)
 
@@ -331,9 +358,11 @@ public final class Daemon: @unchecked Sendable {
             guard !started else { return }
             loginPATH = path
             installComputeSink()
+            installRemoteSimSink()
             OTLPReceiver.shared.reload()
             signal(SIGPIPE, SIG_IGN)
             try bindSocket()
+            setUpVault()
             loadState()
             governor.setPolicy(policy)
             harnessInfos = decorateHarnessInfos(harnesses.infos())
@@ -344,13 +373,19 @@ public final class Daemon: @unchecked Sendable {
             startRetention()
             startLocalNetworkMonitor()
             startUsage()
+            loadLatestPage()
         }
     }
 
-    public func stop() {
+    /// Stops the daemon. Agents whose terminal is kept go on running for the next daemon; `endingAgents` ends
+    /// them too (the owner asked for everything to stop).
+    public func stop(endingAgents: Bool = false) {
         queue.sync {
             guard started else { return }
             started = false
+            let staying = endingAgents ? [] : leaveRunning()
+            // Before any connection closes, so hooks cut off below know another daemon is coming.
+            if !staying.isEmpty { RestartGap.open(socket: config.socketURL.path) }
             saveWork?.cancel()
             persistNow(synchronously: true)
             // Saved as held, for the next daemon to find; closing their connections below is not an answer.
@@ -368,6 +403,13 @@ public final class Daemon: @unchecked Sendable {
             for c in Array(connections.values) { closeConnection(c) }
             var killed: [pid_t] = []
             for l in live.values where !l.exited {
+                l.killWork?.cancel()
+                if staying.contains(l.id) {
+                    l.readSource?.cancel(); l.procSource?.cancel(); l.writer.close()
+                    if l.slave >= 0 { close(l.slave); l.slave = -1 }
+                    continue
+                }
+                releaseKept(l)
                 kill(-l.pid, SIGKILL); kill(l.pid, SIGKILL)
                 l.readSource?.cancel(); l.procSource?.cancel(); l.writer.close()
                 if l.slave >= 0 { close(l.slave); l.slave = -1 }
@@ -382,6 +424,9 @@ public final class Daemon: @unchecked Sendable {
             }
             if !killed.isEmpty { log("stop: \(killed.count) agent process(es) didn't exit in time; leaving them to launchd") }
             live.removeAll()
+            vault?.onLost = nil
+            vault?.disconnect()
+            if !staying.isEmpty { log("stop: \(staying.count) agent(s) keep running for the next daemon") }
             for src in reapSources.values { src.cancel() }
             reapSources.removeAll()
             transcripts.flush()
@@ -584,7 +629,7 @@ public final class Daemon: @unchecked Sendable {
         guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else {
             closeConnection(c); return
         }
-        if handleBrowserFirstLine(c, obj) { return }
+        if handleBrowserFirstLine(c, obj) || handleSimFramesFirstLine(c, obj) { return }
         if let sid = obj["attach"] as? String {
             c.idleTimer?.cancel()
             guard let live = live[sid] else {
@@ -678,7 +723,7 @@ public final class Daemon: @unchecked Sendable {
                   harnesses: harnessInfos, system: system, policy: policy,
                   tasks: coordTasks(), claims: coordClaims(), proposals: coordProposals(),
                   subagents: allSubagents, deliveries: deliveries.snapshot(now: Date()), host: HostIdentity.current,
-                  buildHosts: compute?.hosts, remoteJobs: compute?.jobs)
+                  buildHosts: compute?.hosts, remoteJobs: compute?.jobs, latestPageAt: latestPageAt)
     }
 
     // MARK: Commands
@@ -730,6 +775,7 @@ public final class Daemon: @unchecked Sendable {
                 }
                 if let n = localNetwork, n.blocked { send(c, .localNetwork(n)) }
                 send(c, .daemonAccess(Self.currentAccess()))
+                send(c, .remoteSims(RemoteSimHub.sims))
             }
             if !wasSubscribed || wasLive != c.live { updateStatsTimer() }
             // CLI and hook processes connect every few seconds; only long-lived clients are worth a line,
@@ -755,11 +801,23 @@ public final class Daemon: @unchecked Sendable {
         case .listAgentFiles(let sid):
             handleListAgentFiles(c, rid, sid)
 
+        case .resolveLink(let sid, let tap):
+            handleResolveLink(c, rid, sid, tap: tap)
+
+        case .listLinks(let sid):
+            handleListLinks(c, rid, sid)
+
+        case .listLinkedFolder(let sid, let path):
+            handleListLinkedFolder(c, rid, sid, path: path)
+
+        case .readLinked(let sid, let request):
+            handleReadLinked(c, rid, sid, request: request)
+
         case .listPages:
             handleListPages(c, rid)
 
-        case .readPage(let id):
-            handleReadPage(c, rid, id: id)
+        case .readPage(let id, let version):
+            handleReadPage(c, rid, id: id, version: version)
 
         case .removePage(let id):
             handleRemovePage(c, rid, id: id)
@@ -968,7 +1026,7 @@ public final class Daemon: @unchecked Sendable {
     static let allWelcomeFeatures = [DaemonFeature.visibility, DaemonFeature.readerDeltaPush, DaemonFeature.chatDriversV2,
                                   DaemonFeature.permissionModes, DaemonFeature.telemetryReport, DaemonFeature.tournamentsV2,
                                   DaemonFeature.checkpointFork, DaemonFeature.chatFirst, DaemonFeature.backgroundTasks,
-                                  DaemonFeature.pages]
+                                  DaemonFeature.pages, DaemonFeature.links, DaemonFeature.showcase]
 
     // MARK: Sessions
 
@@ -1079,22 +1137,28 @@ public final class Daemon: @unchecked Sendable {
                               cwd: spec.cwd, cols: 120, rows: 32)
         let l = LiveSession(id: session.id, pid: p.pid, master: p.master,
                             writer: FDWriter(fd: p.master, queue: queue, maxPending: Self.inputBacklogCap))
-        l.writer = makeInputWriter(l)
         l.model = ScreenModelConfig.make(cols: 120, rows: 32)
         l.slave = p.slave
         live[session.id] = l
+        startIO(l)
+        keepTerminal(l, session: session)
+        return p.pid
+    }
 
-        let rs = DispatchSource.makeReadSource(fileDescriptor: p.master, queue: queue)
+    /// Watches a session's terminal and process.
+    func startIO(_ l: LiveSession) {
+        l.writer = makeInputWriter(l)
+        let rs = DispatchSource.makeReadSource(fileDescriptor: l.master, queue: queue)
         rs.setEventHandler { [weak self, weak l] in
             guard let self, let l else { return }
             self.masterReadable(l)
         }
-        let master = p.master
+        let master = l.master
         rs.setCancelHandler { close(master) }
         l.readSource = rs
         rs.resume()
 
-        let ps = DispatchSource.makeProcessSource(identifier: p.pid, eventMask: .exit, queue: queue)
+        let ps = DispatchSource.makeProcessSource(identifier: l.pid, eventMask: .exit, queue: queue)
         ps.setEventHandler { [weak self, weak l] in
             guard let self, let l else { return }
             self.reap(l)
@@ -1102,7 +1166,6 @@ public final class Daemon: @unchecked Sendable {
         l.procSource = ps
         ps.resume()
         queue.async { [weak self, weak l] in if let self, let l { self.reap(l, nonBlocking: true) } }
-        return p.pid
     }
 
     /// The agent's input backlog limit. Past it the agent isn't reading; the backlog is dropped.
@@ -1152,6 +1215,8 @@ public final class Daemon: @unchecked Sendable {
     private func consumeOutput(_ l: LiveSession, _ chunk: Data) {
         l.ring.append(chunk)
         l.screen.feed(chunk)
+        l.lastOutputAt = Date()
+        memoOnOutput(l)
         if let m = l.model {
             m.feed(chunk)
             promptSyncSoon(l.id)
@@ -1171,11 +1236,14 @@ public final class Daemon: @unchecked Sendable {
         }
     }
 
+    /// `nonBlocking`: a first look, not the kernel saying it exited.
     private func reap(_ l: LiveSession, nonBlocking: Bool = false) {
         guard !l.exited else { return }
         var status: Int32 = 0
         let r = waitpid(l.pid, &status, WNOHANG)
         if r == 0 { return }   // still running
+        // Taken back from another daemon, so not our child: its start time says whether it still runs.
+        if r < 0, nonBlocking, let started = l.startedAt, ProcessStart.of(l.pid) == started { return }
         finish(l, status: r < 0 ? nil : status)
     }
 
@@ -1192,6 +1260,7 @@ public final class Daemon: @unchecked Sendable {
         l.readSource?.cancel(); l.readSource = nil
         l.writer.close()
         if l.slave >= 0 { close(l.slave); l.slave = -1 }
+        releaseKept(l)
         for c in Array(l.attachers.values) { closeAfterFlush(c) }
         l.attachers.removeAll()
         transcripts.flush(l.id)
@@ -1258,6 +1327,7 @@ public final class Daemon: @unchecked Sendable {
 
     func removeSession(_ id: SessionID) {
         agentFiles.written[id] = nil
+        linkHub[id] = nil
         if let l = live[id] {
             if !l.exited {
                 l.exited = true
@@ -1265,6 +1335,7 @@ public final class Daemon: @unchecked Sendable {
                 kill(-l.pid, SIGKILL); kill(l.pid, SIGKILL)
                 l.procSource?.cancel(); l.readSource?.cancel(); l.writer.close()
                 if l.slave >= 0 { close(l.slave); l.slave = -1 }
+                releaseKept(l)
                 reapLater(l.pid)
             }
             for c in Array(l.attachers.values) { closeConnection(c) }
@@ -1332,7 +1403,7 @@ public final class Daemon: @unchecked Sendable {
     }
 
     /// Tells the governor which agent processes are alive (only when the set changed).
-    private func updateAgents() {
+    func updateAgents() {
         let pids = live.values.filter { !$0.exited }.map(\.pid).sorted()
         guard pids != agentSignature else { return }
         agentSignature = pids
@@ -1666,12 +1737,16 @@ public final class Daemon: @unchecked Sendable {
         if handleCoordinationTool(c, rid, sid, name, args) { return }
         // These two need the attention system, so they never reach the tool router.
         if name == "notify_user" { notifyUser(c, rid, sid, args); return }
-        if name == "ask_user" { askUser(c, rid, sid, args); return }
-        // The daemon keeps the pages and knows which files a session may read.
-        if name == "page_save" {
-            savePage(c, rid, sid, path: (Self.parseArgs(args)["path"] as? String) ?? "")
+        if name == "ask_user" {
+            if let id = Self.parseArgs(args)["pageId"] as? String, !id.isEmpty { askAboutPage(c, rid, sid, args, pageID: id) } else { askUser(c, rid, sid, args) }
             return
         }
+        // The daemon keeps the pages and knows which files a session may read.
+        if name == "page_save" {
+            savePage(c, rid, sid, Self.parseArgs(args))
+            return
+        }
+        if name == "page_list" || name == "page_read" { readPages(c, rid, sid, name, Self.parseArgs(args)); return }
         if tools.isAppTool(name) {
             guard let mac = connections.values.first(where: { $0.isLocalApp }) else {
                 send(c, .toolResult(requestID: rid, ok: false,
@@ -1727,7 +1802,7 @@ public final class Daemon: @unchecked Sendable {
         return String(decoding: d, as: UTF8.self)
     }
 
-    private static func parseArgs(_ json: String) -> [String: Any] {
+    static func parseArgs(_ json: String) -> [String: Any] {
         (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:]
     }
 
@@ -1768,7 +1843,7 @@ public final class Daemon: @unchecked Sendable {
     /// `askSlice` at a time. Then the call returns "still_waiting" with the question's id and the
     /// question stays up; calling again with `attentionId` waits on, and an answer that came in between
     /// calls is handed to the next one. The overall timeout counts from the first call.
-    private func askUser(_ c: Connection, _ rid: String, _ sid: SessionID?, _ args: String) {
+    func askUser(_ c: Connection, _ rid: String, _ sid: SessionID?, _ args: String, page: SavedPage? = nil) {
         let obj = Self.parseArgs(args)
         guard let sid, sessions[sid] != nil else {
             send(c, .toolResult(requestID: rid, ok: false, contentJSON: Self.textContent("ask_user needs a running session.")))
@@ -1796,11 +1871,13 @@ public final class Daemon: @unchecked Sendable {
             return AttentionOption(id: (o["id"] as? String) ?? "o\(i)", label: label, keystrokes: "", isPrimary: i == 0, role: .other)
         }
         let seconds = min(max((obj["timeoutSeconds"] as? Double) ?? 1800, 1), 86_400)
-        let a = Attention(sessionID: sid, kind: .question, title: question, options: options, acceptsText: true)
+        var a = Attention(sessionID: sid, kind: .question, title: question, options: options, acceptsText: true)
+        a.pageID = page?.id; a.pageTitle = page?.title
+        let attentionID = a.id
         let timeout = DispatchWorkItem { [weak self] in
-            guard let self, let ask = self.pendingAsks.removeValue(forKey: a.id) else { return }
-            self.finishAsk(a.id, ask, text: "timed_out", ok: true)
-            self.resolveAttention(a.id, by: .hook)
+            guard let self, let ask = self.pendingAsks.removeValue(forKey: attentionID) else { return }
+            self.finishAsk(attentionID, ask, text: "timed_out", ok: true)
+            self.resolveAttention(attentionID, by: .hook)
             if var s = self.sessions[sid], s.state == .needsInput { s.state = .working; self.commit(s) }
         }
         pendingAsks[a.id] = PendingAsk(origin: c, requestID: rid, options: options, timeout: timeout,
@@ -2015,8 +2092,9 @@ public final class Daemon: @unchecked Sendable {
     private func loadState() {
         let st: PersistedState
         switch StateFile.load(config.stateURL, decoder: JoinerWire.decoder, log: { log($0) }) {
-        case .missing: return
+        case .missing: finishAdoption([]); return
         case .unusable(let keptAt):
+            finishAdoption([])
             saveBlocked = true
             stateNotice = "JoinerCode could not read its saved state, so it started empty. The file was kept at "
                 + keptAt + ". Nothing will be saved until the daemon restarts."
@@ -2043,8 +2121,18 @@ public final class Daemon: @unchecked Sendable {
         loadHeldRequests(st.heldRequests)
         status.restoreClaudeSessionIDs(st.claudeSessionIDs ?? [:])
         governor.setPolicy(policy)
+        var adopted: [LiveSession] = []
         for var s in st.sessions {
             s.harnessID = HarnessRetirement.current(s.harnessID)
+            if s.state != .exited, let l = adoptRunning(s) {
+                // Still running under us now. A new run number makes every client attach again.
+                s.runs = (s.runs ?? 1) + 1
+                refreshConversationID(s)
+                s.canResumeConversation = canResumeConversation(s) ? true : nil
+                sessions[s.id] = s
+                adopted.append(l)
+                continue
+            }
             // Still running when the daemon went away: resumed at start (or when its tab opens), then told.
             if s.state != .exited {
                 cutOff[s.id] = CutOffRun(wasBusy: [.working, .starting, .needsInput, .waitingForResources].contains(s.state),
@@ -2068,6 +2156,7 @@ public final class Daemon: @unchecked Sendable {
             sessions[s.id] = s
         }
         transcripts.prune(keeping: Set(sessions.keys))
+        finishAdoption(adopted)
         // A retired harness was mapped to its replacement: write that down now, not on the next change.
         let retired = Set(HarnessRetirement.replacements.keys)
         if st.accounts.contains(where: { retired.contains($0.harnessID) })

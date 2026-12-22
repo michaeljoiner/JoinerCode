@@ -20,8 +20,8 @@ struct CoordinationToolTests {
                   "propose_instruction_edit", "agent_spawn", "agent_stop", "accounts_list"] {
             #expect(ToolCatalog.tool(named: n)?.group == .coordination, "\(n)")
         }
-        for n in ["changes_list", "changes_diff", "pr_status", "pr_comments"] { #expect(ToolCatalog.tool(named: n)?.group == .workspace) }
-        #expect(ToolCatalog.daemonHandledToolNames.count == 23)
+        for n in ["changes_list", "changes_diff", "pr_status", "pr_comments", "verify_recipe"] { #expect(ToolCatalog.tool(named: n)?.group == .workspace) }
+        #expect(ToolCatalog.daemonHandledToolNames.count == 24)
     }
 
     @Test func taskArgumentsAsAgentsWriteThem() {

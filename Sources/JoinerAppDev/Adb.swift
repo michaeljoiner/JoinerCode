@@ -24,6 +24,7 @@ public struct AndroidNode: Sendable, Equatable, Codable {
     public var enabled: Bool
     public var bounds: UIFrame?
     public var children: [AndroidNode]
+    public var password: Bool?
     public var flattened: [AndroidNode] { [self] + children.flatMap(\.flattened) }
 }
 
@@ -221,6 +222,13 @@ public struct Adb: Sendable {
     public func setFontScale(_ serial: String, _ scale: Double) async throws {
         try await run(serial, ["shell", "settings", "put", "system", "font_scale", String(scale)])
     }
+    /// The font scale as `settings` prints it ("null" when never set).
+    public func fontScale(_ serial: String) async throws -> String {
+        try await run(serial, ["shell", "settings", "get", "system", "font_scale"]).out.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    public func isDarkMode(_ serial: String) async throws -> Bool {
+        try await run(serial, ["shell", "cmd", "uimode", "night"]).out.lowercased().contains("night mode: yes")
+    }
     public func isBootCompleted(_ serial: String) async throws -> Bool {
         try await run(serial, ["shell", "getprop", "sys.boot_completed"]).out.trimmingCharacters(in: .whitespacesAndNewlines) == "1"
     }
@@ -346,7 +354,8 @@ public enum UIAutomatorParser {
             stack.append(AndroidNode(
                 text: a["text"] ?? "", resourceID: a["resource-id"] ?? "", contentDescription: a["content-desc"] ?? "",
                 className: a["class"] ?? "", package: a["package"] ?? "", clickable: a["clickable"] == "true",
-                enabled: a["enabled"] != "false", bounds: a["bounds"].flatMap(UIAutomatorParser.parseBounds), children: []))
+                enabled: a["enabled"] != "false", bounds: a["bounds"].flatMap(UIAutomatorParser.parseBounds), children: [],
+                password: a["password"] == "true" ? true : nil))
         }
         func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
             guard name == "node", let node = stack.popLast() else { return }

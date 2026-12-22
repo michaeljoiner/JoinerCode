@@ -141,8 +141,10 @@ extension JoinerToolRouter {
         let full = try isFull(a)
         let interactive = try a.bool("interactive_only", default: !full)
         let maxNodes = max(1, try a.int("max_nodes", default: full ? 400 : 150))
-        let snap = try await uiDriver.snapshot(p, device: device, interactiveOnly: interactive)
+        let all = try await uiDriver.snapshot(p, device: device, interactiveOnly: false)
+        let snap = interactive ? all.interactive : all
         await state.put(snapshot: snap)
+        await state.noteSeen(all, by: session)
         return .text(snap.render(maxNodes: maxNodes))
     }
 
@@ -150,12 +152,15 @@ extension JoinerToolRouter {
         let (p, device) = try await appDevTarget(a, session)
         let hold = try a.optDouble("duration_s").map { min(10, max(0, $0)) }
         if let x = try a.optDouble("x"), let y = try a.optDouble("y") {
+            let before = try await beforeAction(a, p, device)
             try await tapPoint(x: x, y: y, hold: hold, platform: p, device: device)
-            return .text("\(hold == nil ? "Tapped" : "Long-pressed") (\(Self.coord(x)), \(Self.coord(y))) \(p == .ios ? "points" : "pixels"). Call ui_tree again before using refs.")
+            await record(.tap(nil, x: x, y: y, hold: hold), device: device, screen: before.screen)
+            return await afterAction("\(hold == nil ? "Tapped" : "Long-pressed") (\(Self.coord(x)), \(Self.coord(y))) \(p == .ios ? "points" : "pixels").", p, device, before)
         }
         let q: UIQuery
         do { q = try uiQuery(a) } catch { throw ToolError("Pass one of ref, id or label, or both x and y.") }
         let element: UIElement
+        var fresh: UISnapshot?
         var extra = ""
         if let ref = q.ref, !ref.isEmpty {
             guard let snap = await state.snapshot(device: device) else {
@@ -164,8 +169,8 @@ extension JoinerToolRouter {
             guard let e = snap.element(ref: ref) else { throw ToolError("Ref \(ref) is not in the latest snapshot (\(snap.version)). Call ui_tree again.") }
             element = e
         } else {
-            let snap = try await uiDriver.snapshot(p, device: device, interactiveOnly: false)
-            await state.put(snapshot: snap)   // the ref in the reply below then points at this snapshot
+            let snap = await state.adopt(snapshot: try await uiDriver.snapshot(p, device: device, interactiveOnly: false))
+            fresh = snap
             guard let hit = snap.best(q) else {
                 throw ToolError("No element matches \(q.description). " + Self.nearbyLabels(snap))
             }
@@ -173,12 +178,14 @@ extension JoinerToolRouter {
             if hit.candidates > 1 { extra = " (\(hit.candidates) elements matched; tapped the best visible one. Use ui_tree refs to choose another.)" }
         }
         guard element.isVisible else { throw ToolError("\(UISnapshot.line(element)) has no on-screen area, so it cannot be tapped. Scroll it into view.") }
+        let before = try await beforeAction(a, p, device, screen: fresh)
         if let hold {
             try await tapPoint(x: element.center.x, y: element.center.y, hold: hold, platform: p, device: device)
         } else {
             try await uiDriver.tap(element, platform: p, device: device)
         }
-        return .text("\(hold == nil ? "Tapped" : "Long-pressed") \(UISnapshot.line(element)).\(extra) The screen has likely changed; refs from the old snapshot are stale, call ui_tree again.")
+        await record(.tap(element, x: element.center.x, y: element.center.y, hold: hold), device: device, screen: before.screen)
+        return await afterAction("\(hold == nil ? "Tapped" : "Long-pressed") \(UISnapshot.line(element)).\(extra)", p, device, before)
     }
 
     /// A tap at a point; with `hold` a press of that many seconds (a swipe that does not move).
@@ -214,15 +221,21 @@ extension JoinerToolRouter {
     func uiType(_ a: ToolArgs, _ session: SessionID?) async throws -> ToolOutput {
         let (p, device) = try await appDevTarget(a, session)
         let text = try a.string("text")
+        var field: UIElement?
+        let before: ActionBaseline
         if let ref = try a.optString("ref"), !ref.isEmpty {
             guard let e = await state.snapshot(device: device)?.element(ref: ref) else {
                 throw ToolError("Ref \(ref) is not in the latest snapshot for \(device). Call ui_tree first.")
             }
+            field = e
+            before = try await beforeAction(a, p, device)
             try await uiDriver.tap(e, platform: p, device: device)
+            await record(.tap(e, x: e.center.x, y: e.center.y, hold: nil), device: device, screen: before.screen)
             try await Task.sleep(nanoseconds: 300_000_000)  // let the keyboard and focus settle
-        }
+        } else { before = try await beforeAction(a, p, device) }
         try await uiDriver.type(text, platform: p, device: device)
-        return .text("Typed \(text.count) characters.")
+        await record(.type(text, field: field, pressReturn: false), device: device, screen: before.screen)
+        return await afterAction("Typed \(text.count) characters.", p, device, before)
     }
 
     func uiWaitFor(_ a: ToolArgs, _ session: SessionID?) async throws -> ToolOutput {
@@ -232,11 +245,12 @@ extension JoinerToolRouter {
         let gone = try a.bool("gone", default: false)
         let timeout = min(120, max(0.5, try a.optDouble("timeout_s") ?? 10))
         let out = try await uiDriver.waitFor(q, gone: gone, timeout: timeout, platform: p, device: device)
-        await state.put(snapshot: out.last)
+        let last = await state.adopt(snapshot: out.last)
         let secs = String(format: "%.1f", out.elapsed)
         if out.satisfied {
+            await record(.wait(q, found: last.best(q)?.element, gone: gone, timeout: timeout), device: device, screen: last)
             if gone { return .text("\(q.description) is gone after \(secs) s (\(out.polls) polls).") }
-            let line = out.last.best(q).map { UISnapshot.line($0.element) } ?? ""
+            let line = last.best(q).map { UISnapshot.line($0.element) } ?? ""
             return .text("Found \(q.description) after \(secs) s (\(out.polls) polls): \(line)")
         }
         let why = gone ? "is still visible" : "did not appear"
@@ -248,10 +262,9 @@ extension JoinerToolRouter {
         let q = UIQuery(id: try a.optString("id"), label: try a.optString("label"))
         if q.isEmpty { throw ToolError("Pass id or label.") }
         let wantVisible = try a.bool("visible", default: true)
-        let snap = try await uiDriver.snapshot(p, device: device, interactiveOnly: false)
-        await state.put(snapshot: snap)
+        let snap = await state.adopt(snapshot: try await uiDriver.snapshot(p, device: device, interactiveOnly: false))
         let visible = snap.isVisible(q)
-        if visible == wantVisible { return .text("PASS: \(q.description) is \(visible ? "visible" : "not visible").") }
+        if visible == wantVisible { await record(.check(q, found: snap.best(q)?.element, visible: visible), device: device, screen: snap); return .text("PASS: \(q.description) is \(visible ? "visible" : "not visible").") }
         return .fail("FAIL: expected \(q.description) to be \(wantVisible ? "visible" : "not visible"), but it is \(visible ? "visible" : "not visible"). " + Self.nearbyLabels(snap))
     }
 

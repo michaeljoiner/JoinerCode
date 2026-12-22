@@ -271,4 +271,49 @@ import JoinerProtocol
         #expect(ran.count == 2)
         #expect(ran.allSatisfy { $0.phase == RemoteJob.Phase.succeeded })
     }
+
+    // MARK: Disk cleanup
+
+    @Test(arguments: [HostOS.mac, .linux]) func pruneDeletesOnlyBuildProducts(os: HostOS) async throws {
+        let root = try BuildHostsTests.tempDir("prune")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fm = FileManager.default
+        func put(_ path: String) throws {
+            let u = root.appending(path: path)
+            try fm.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(repeating: 7, count: 8192).write(to: u)
+        }
+        for m in ["old", "current"] {
+            for f in ["build145/Build/Intermediates.noindex/x.o", "pkg/Package.swift", "pkg/.build/debug/x", "app/build.gradle.kts",
+                      "app/build/out.apk", "tool/Cargo.toml", "tool/target/x", "results/asr.json", "build/notes.txt",
+                      "vendored/build.gradle", "vendored/build/keep.txt"] { try put("\(m)/\(f)") }
+            try fm.createDirectory(at: root.appending(path: "\(m)/.joiner-sync"), withIntermediateDirectories: true)
+            for name in ["manifest", "manifest.tsv"] {
+                try "pkg/Package.swift\nvendored/build/keep.txt\n".write(to: root.appending(path: "\(m)/.joiner-sync/\(name)"), atomically: true, encoding: .utf8)
+            }
+        }
+        func has(_ p: String) -> Bool { fm.fileExists(atPath: root.appending(path: p).path) }
+        func prune(want: UInt64) async throws -> UInt64 {
+            let inv = HostScripts.invocation(os, .prune, [root.path, String(want), "current"])
+            let r = try await RemoteCommand.run(["/bin/sh", "-c", inv.commandLine], timeout: .seconds(30))
+            #expect(r.exitCode == 0, "\(r.stderrText)")
+            return UInt64(r.stdoutText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? .max
+        }
+        // Enough room already: nothing goes.
+        #expect(try await prune(want: 0) == 0)
+        #expect(has("old/build145"))
+        // On macOS `stat -c` is missing, so the Linux script finds no mirrors here; its syntax is still checked.
+        let freed = try await prune(want: 1 << 60)
+        if os == .linux { return }
+        #expect(freed > 0)
+        for gone in ["build145", "pkg/.build", "app/build", "tool/target"] { #expect(!has("old/\(gone)"), "\(gone)") }
+        // Results nobody pulled, plain folders, and folders with synced files stay; so does the current project.
+        for kept in ["results/asr.json", "build/notes.txt", "vendored/build/keep.txt", "pkg/Package.swift"] { #expect(has("old/\(kept)"), "\(kept)") }
+        #expect(has("current/build145/Build/Intermediates.noindex/x.o"))
+    }
+
+    @Test func aMissingDriveDoesNotFailTheWindowsProbe() {
+        #expect(!WindowsScripts.script.contains("Join-Path $d 'platforms'"))
+        #expect(!WindowsScripts.script.contains("Join-Path $env:JAVA_HOME"))
+    }
 }

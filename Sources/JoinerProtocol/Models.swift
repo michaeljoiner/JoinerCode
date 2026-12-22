@@ -338,6 +338,10 @@ public struct Attention: Codable, Sendable, Identifiable, Hashable {
     /// Its options are `ChatFailure.retryOption`, `.terminalOption` and `.dismissOption`. Nil on every
     /// other card and from older daemons.
     public var failure: ChatFailure?
+    /// A saved page to look at before answering (`ask_user` with `pageId`), and its title. Open it with
+    /// `Command.readPage`. Nil on most cards and from older daemons.
+    public var pageID: String?
+    public var pageTitle: String?
 
     public init(id: AttentionID = UUID().uuidString, sessionID: SessionID, kind: AttentionKind,
                 title: String, detail: String? = nil, options: [AttentionOption] = [],
@@ -487,6 +491,8 @@ public struct HarnessInfo: Codable, Sendable, Identifiable, Hashable {
     /// New sessions of this harness start in chat, after the owner's `startIn` choices. Nil from older
     /// daemons (see `DaemonFeature.chatFirst`).
     public var startsInChat: Bool?
+    /// It can be a project's coordinator (`CoordinatorHarness`). Nil from older daemons: only Claude Code can.
+    public var canCoordinate: Bool?
 
     public var updateAvailable: Bool {
         guard let installedVersion, let latestVersion else { return false }
@@ -562,6 +568,17 @@ public struct DeviceLease: Codable, Sendable, Hashable, Identifiable {
         self.hingeAngle = hingeAngle
         self.simMode = simMode; self.keptCategories = keptCategories
         self.memoryBytes = memoryBytes; self.memoryMeasuredAt = memoryMeasuredAt
+    }
+}
+
+extension DeviceLease {
+    /// The name of the other Mac this simulator runs on (its id is `<host>/<udid>`), nil for a device here.
+    public var remoteHost: String? { Self.remoteHost(id: id) }
+
+    public static func remoteHost(id: String) -> String? {
+        guard let slash = id.firstIndex(of: "/"), slash != id.startIndex,
+              UUID(uuidString: String(id[id.index(after: slash)...])) != nil else { return nil }
+        return String(id[..<slash])
     }
 }
 

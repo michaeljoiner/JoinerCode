@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Info.plist of "Contents/Helpers/JoinerCode Agents.app", the bundle scripts/build-app.sh wraps joinerd
+     in. System Settings shows the folder name, not CFBundleDisplayName, so the two match.
+     A bundle gives joinerd its own identity in Privacy & Security: one named row per permission that
+     keeps working across rebuilds, and that tccutil can reset by bundle id (a bare binary's row can only
+     be removed by hand). Agents run under joinerd, so these strings are what macOS shows when an agent's
+     tool asks for something. -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>JoinerCode Agents</string>
+	<key>CFBundleExecutable</key>
+	<string>joinerd</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.joinercode.joinerd</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>JoinerCode Agents</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>26.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Agents in JoinerCode control other apps when you ask them to, for example to test the app they are building.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_ssh._tcp</string>
+	</array>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Agents in JoinerCode read and change files in your Desktop folder when their project or task is there.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Agents in JoinerCode read and change files in your Documents folder when their project or task is there.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Agents in JoinerCode read files in your Downloads folder when you point them at one.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>JoinerCode connects to your phone and to other computers on your network that run builds.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Agents in JoinerCode read and change files on external drives when their project is there.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Agents in JoinerCode read and change files on network drives when their project is there.</string>
+</dict>
+</plist>

@@ -8,6 +8,7 @@ extension Daemon {
     static let defaultJobLimit = 50
 
     func installComputeSink() {
+        installMoveHooks()
         ComputeHub.setSink(BuildComputeObserver(
             hostsChanged: { [weak self] hosts in
                 guard let self else { return }

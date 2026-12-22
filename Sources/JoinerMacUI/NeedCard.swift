@@ -94,10 +94,22 @@ struct NeedCardSpec: Equatable, Sendable {
     var secondary: NeedCardButton?
     /// Opens everything the card cuts short, next to the answers.
     var details: NeedCardButton?
+    /// "Always allow <the exact rule>". Only when the daemon can name the rule; otherwise it's in the menu.
+    var always: NeedCardButton?
+    /// What the agent said right before asking.
+    var reason: String?
+    /// Deny is the main button and the button that allows is outlined in red.
+    var destructive = false
     /// The "..." menu.
     var overflow: [NeedCardButton] = []
     /// For "Change model": the models to offer.
     var models: [ModelChoice] = []
+
+    /// Choices short enough to be the buttons themselves; longer ones are listed as rows.
+    var optionsAreButtons: Bool {
+        !multiSelect && !options.isEmpty && options.count <= 4 && options.allSatisfy { $0.label.count <= 26 }
+            && options.reduce(0) { $0 + $1.label.count } <= 64
+    }
 
     /// Filled buttons on the card: one when it has a primary, never more.
     var filledButtons: Int { primary == nil ? 0 : 1 }
@@ -160,9 +172,13 @@ extension NeedCardSpec {
             let allowButton = NeedCardButton(trust ? allow.label : "Allow", .answer(optionID: allow.id), hint: "⌘↩")
             let denyButton = NeedCardButton(trust ? deny.label : "Deny", .answer(optionID: deny.id), hint: "⌘.")
             // A risky request the daemon defaults to Deny keeps Deny as the filled button.
-            let denyFirst = AttentionCard.isMain(deny, in: a)
+            let destructive = a.request?.destructive == true
+            let denyFirst = destructive || AttentionCard.isMain(deny, in: a)
             var overflow: [NeedCardButton] = []
-            if let always = a.options.first(where: { $0.role == .allowAlways }) {
+            var alwaysButton: NeedCardButton?
+            if !destructive, let always = a.options.first(where: { $0.role == .allowAlways }), let rule = a.request?.alwaysRule {
+                alwaysButton = NeedCardButton("Always allow \(rule)", .answer(optionID: always.id), hint: "⌥⌘↩")
+            } else if let always = a.options.first(where: { $0.role == .allowAlways }) {
                 let session = always.label.lowercased().contains("session")
                 overflow.append(NeedCardButton(session ? "Allow for this session" : "Always allow", .answer(optionID: always.id), hint: "⌥⌘↩"))
             }
@@ -175,9 +191,16 @@ extension NeedCardSpec {
             case .text: nil
             }
             if let copy { overflow.append(NeedCardButton(s.body.isCommand ? "Copy command" : "Copy path", .copy(copy))) }
-            return NeedCardSpec(kind: .permission, title: AttentionCard.headline(a, s),
-                                primary: denyFirst ? denyButton : allowButton, secondary: denyFirst ? allowButton : denyButton,
-                                overflow: overflow + dismiss)
+            var spec = NeedCardSpec(kind: .permission, title: AttentionCard.headline(a, s),
+                                    primary: denyFirst ? denyButton : allowButton, secondary: denyFirst ? allowButton : denyButton,
+                                    overflow: overflow + dismiss)
+            spec.always = alwaysButton
+            spec.reason = a.request?.reason
+            if destructive {
+                spec.destructive = true
+                spec.secondary = NeedCardButton("Allow anyway", .answer(optionID: allow.id))
+            }
+            return spec
         }
 
         let rows = a.options.filter { $0.id != "done" }.enumerated().map {
@@ -193,10 +216,7 @@ extension NeedCardSpec {
             if a.request?.multiSelect == true, !rows.isEmpty {
                 spec.multiSelect = true
                 spec.primary = NeedCardButton("Submit", .submit)
-            } else if let first = rows.first {
-                let recommended = a.options.first(where: \.isPrimary).flatMap { p in rows.first { $0.optionID == p.id } } ?? first
-                spec.primary = NeedCardButton("Answer \(recommended.number)", .answer(optionID: recommended.optionID))
-            } else if a.acceptsText {
+            } else if rows.isEmpty, a.acceptsText {
                 spec.primary = NeedCardButton("Reply", .reply)
             }
             if a.acceptsText, !rows.isEmpty { spec.secondary = NeedCardButton("Type a reply", .reply) }
@@ -252,8 +272,7 @@ extension NeedCardSpec {
     /// Agents a coordinator asked to start: "Start" or "Start 3".
     static func spawns(_ ps: [Proposal], hasAsker: Bool) -> NeedCardSpec {
         let names = ps.flatMap(\.spawn).map(\.title)
-        // Several are listed by name under the title.
-        let title = names.count == 1 ? "Start \u{201C}\(names[0])\u{201D}?" : "Start \(names.count) agents?"
+        let title = names.count == 1 ? "Start \u{201C}\(names[0])\u{201D}?" : "Start \(names.count) agents: " + names.joined(separator: ", ")
         return NeedCardSpec(kind: .proposal, title: title,
                             primary: NeedCardButton(names.count == 1 ? "Start" : "Start \(names.count)", .resolve(approve: true)),
                             secondary: NeedCardButton("Dismiss", .resolve(approve: false)),
@@ -407,6 +426,8 @@ struct NeedCard<Content: View>: View {
     /// More items from the same agent behind this one.
     var waiting = 0
     var placement: NeedCardPlacement = .overview
+    /// Inside an open queue row, which already shows the title and draws the box.
+    var embedded = false
     var enabled = true
     /// The host's focus. Without one the card keeps its own, and takes it when `focusTick` changes.
     var focus: NeedCardFocus?
@@ -477,7 +498,10 @@ struct NeedCard<Content: View>: View {
                     if waiting > 0 { Text("\(waiting) more waiting").font(QI.Typo.secondary).foregroundStyle(QI.textMuted) }
                 }
             }
-            HStack(alignment: .firstTextBaseline, spacing: JC.z(QI.Metric.space2)) {
+            if !embedded { HStack(alignment: .firstTextBaseline, spacing: JC.z(QI.Metric.space2)) {
+                if isNotice {
+                    Image(systemName: "info.circle").font(QI.Typo.row).foregroundStyle(QI.textMuted).accessibilityHidden(true)
+                }
                 Text(spec.title).font(QI.Typo.rowStrong)
                     .foregroundStyle(spec.kind == .failure ? QI.errorText : QI.text)
                     .lineLimit(4).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
@@ -491,21 +515,35 @@ struct NeedCard<Content: View>: View {
                     .help("Show the terminal under this card. The prompt stays open.")
                     .accessibilityLabel("Show terminal")
                 }
+            } }
+            if let reason = spec.reason, reason != spec.title {
+                Text(reason).font(QI.Typo.row).foregroundStyle(QI.textMuted)
+                    .lineLimit(4).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
             content
-            if !spec.options.isEmpty { optionRows }
+            if showsOptionRows { optionRows }
             if replying || planning { field }
             buttons.disabled(!enabled)
         }
-        .padding(.vertical, JC.z(QI.Metric.cardPaddingVertical))
-        .padding(.horizontal, JC.z(QI.Metric.cardPaddingHorizontal))
+        .padding(.vertical, embedded ? 0 : JC.z(QI.Metric.cardPaddingVertical))
+        .padding(.horizontal, embedded ? 0 : JC.z(QI.Metric.cardPaddingHorizontal))
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: QI.Metric.radiusCard, style: .continuous).fill(QI.panel))
+        .background(RoundedRectangle(cornerRadius: QI.Metric.radiusCard, style: .continuous).fill(embedded ? Color.clear : isNotice ? QI.inset : QI.panel))
         .overlay(RoundedRectangle(cornerRadius: QI.Metric.radiusCard, style: .continuous)
-            .strokeBorder(isFocused ? QI.accent.opacity(header == nil ? 1 : 0.55) : QI.separator, lineWidth: 1))
+            .strokeBorder(embedded ? Color.clear : isFocused ? QI.accent.opacity(0.7) : QI.separator, lineWidth: 1))
         .contentShape(RoundedRectangle(cornerRadius: QI.Metric.radiusCard, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(spec.title)
+    }
+
+    /// A notice tells; it doesn't ask: an info mark, an inset fill and a quiet button.
+    private var isNotice: Bool { spec.kind == .notice }
+
+    /// A notice's single choice is already its button; listing it as "1 Stop" too repeats it.
+    private var showsOptionRows: Bool {
+        guard !spec.options.isEmpty, !spec.optionsAreButtons || isNotice else { return false }
+        if isNotice, spec.options.count == 1, spec.primary?.action == .answer(optionID: spec.options[0].optionID) { return false }
+        return true
     }
 
     // MARK: Options
@@ -574,15 +612,21 @@ struct NeedCard<Content: View>: View {
 
     private var buttons: some View {
         HStack(spacing: JC.z(QI.Metric.space2)) {
+            if spec.optionsAreButtons, !isNotice {
+                ForEach(spec.options) { o in
+                    button(NeedCardButton(o.label, .answer(optionID: o.optionID), hint: "\(o.number)"), look: .quiet)
+                }
+            }
             if let p = spec.primary {
-                button(p, look: .filled)
+                button(p, look: isNotice ? .quiet : .filled)
                     .popover(isPresented: $choosingModel, arrowEdge: .bottom) { modelList }
             }
             // Details beside the answer; Dismiss is the quietest, so it never competes with either.
             if let d = spec.details { button(d, look: .quiet) }
             if let s = spec.secondary {
-                button(s, look: spec.details != nil && (s.action == .dismiss || s.action == .resolve(approve: false)) ? .plain : .quiet)
+                button(s, look: spec.destructive ? .danger : s.action == .reply ? .plain : spec.details != nil && (s.action == .dismiss || s.action == .resolve(approve: false)) ? .plain : .quiet)
             }
+            if let a = spec.always { button(a, look: .plain).truncationMode(.middle).layoutPriority(-1) }
             Spacer(minLength: 0)
             if !spec.overflow.isEmpty {
                 Menu {
@@ -656,9 +700,10 @@ extension NeedCard where Content == EmptyView {
     }
 }
 
-/// The card's button looks: the one filled answer in `attention`, the quiet rest, and plain text.
+/// The card's button looks: the one filled answer in the text color, the quiet rest, plain text, and a red
+/// outline for a button that allows something destructive. Color stays out of the buttons otherwise.
 struct NeedCardButtonStyle: ButtonStyle {
-    enum Look { case filled, quiet, plain }
+    enum Look { case filled, quiet, plain, danger }
     var look: Look
 
     init(look: Look) { self.look = look }
@@ -668,10 +713,11 @@ struct NeedCardButtonStyle: ButtonStyle {
         let shape = RoundedRectangle(cornerRadius: QI.Metric.radiusButton, style: .continuous)
         return configuration.label
             .font(QI.Typo.button)
-            .foregroundStyle(look == .filled ? QI.onAttention : look == .quiet ? QI.text : QI.textMuted)
+            .foregroundStyle(look == .filled ? QI.bg : look == .quiet ? QI.text : look == .danger ? QI.errorText : QI.textMuted)
             .padding(.horizontal, JC.z(QI.Metric.space3))
             .frame(height: JC.z(QI.Metric.buttonHeight))
-            .background(shape.fill(look == .filled ? QI.attention : look == .quiet ? QI.control : Color.clear))
+            .background(shape.fill(look == .filled ? QI.text : look == .quiet ? QI.control : Color.clear))
+            .overlay(shape.strokeBorder(look == .danger ? QI.error.opacity(0.6) : Color.clear, lineWidth: 1))
             .opacity(configuration.isPressed ? 0.7 : 1)
             .contentShape(shape)
     }
@@ -755,6 +801,7 @@ struct NeedCardAttentionBody: View {
             if let sub = s.subagent {
                 Text("From \(sub)").font(QI.Typo.secondary).foregroundStyle(QI.textMuted)
             }
+            if let id = attention.pageID { ShowcaseAttentionButton(pageID: id, title: attention.pageTitle, sessionID: attention.sessionID) }
         }
     }
 

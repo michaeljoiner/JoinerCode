@@ -134,4 +134,18 @@ class CryptoTest {
         val term = RemoteFrame.decode(byteArrayOf(0x02, 2) + "s1".toByteArray() + byteArrayOf(1, 2, 3)) as RemoteFrame.Terminal
         assertEquals("s1", term.sessionID); assertArrayEquals(byteArrayOf(1, 2, 3), term.bytes)
     }
+
+    /** Deflated frames (0x03 + raw deflate of the inner frame), as the Mac sends them after `accepts: ["deflate"]`. */
+    @Test fun packedFramesUnpack() {
+        val inner = byteArrayOf(0x01) + ("{\"pong\":{\"id\":7}}" + " ".repeat(200_000)).toByteArray()
+        val d = java.util.zip.Deflater(5, true).apply { setInput(inner); finish() }
+        val buf = ByteArray(inner.size)
+        val packed = byteArrayOf(0x03) + buf.copyOf(d.deflate(buf))
+        org.junit.Assert.assertArrayEquals(inner, com.joinercode.android.remote.RemoteFrame.unpacked(packed))
+        org.junit.Assert.assertArrayEquals(inner, com.joinercode.android.remote.RemoteFrame.unpacked(inner))
+        for (bad in listOf(byteArrayOf(0x03), byteArrayOf(0x03, -1, -1), packed.copyOf(packed.size / 2))) {
+            org.junit.Assert.assertTrue(runCatching { com.joinercode.android.remote.RemoteFrame.unpacked(bad) }.isFailure)
+        }
+        org.junit.Assert.assertTrue(runCatching { com.joinercode.android.remote.RemoteFrame.unpacked(packed, limit = 1000) }.isFailure)
+    }
 }

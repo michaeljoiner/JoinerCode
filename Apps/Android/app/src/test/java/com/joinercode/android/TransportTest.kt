@@ -271,7 +271,8 @@ class TransportTest {
     }
 
     @Test fun unreachableHostsAreReportedOneByOne() {
-        val closed = java.net.ServerSocket(0).let { val p = it.localPort; it.close(); p }
+        // Not a port just freed: the system may give that to another program before the dial.
+        val closed = 1
         val payload = PairingPayload("Mac", ByteArray(32) { 1 }, listOf("no-such-host.invalid", "127.0.0.1"), closed, ByteArray(32), Long.MAX_VALUE)
         try {
             PairingSession.start(payload, "Pixel", null, X25519.generatePrivateKey(), 0)

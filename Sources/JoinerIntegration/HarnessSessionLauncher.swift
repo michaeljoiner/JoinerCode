@@ -118,6 +118,7 @@ public final class HarnessSessionLauncher: SessionLauncher, OptionLaunching, Dir
         let effectiveProfile = HarnessCapabilities.effectiveToolProfile(manifestProfile: manifest.toolProfile, settings: capSettings)
         let defaults = launchDefaults(session: session, project: project)
         let scoutArgs = manifest.id == "claude" && !session.isCoordinator ? SessionIntegration.scoutArgs(model: defaults.scoutModel) : []
+        let lean = leanStart(session: session, project: project, account: account, manifest: manifest)
         let joinerCLIPath = cliInstaller?.refresh(log: log) ?? fixedCLIPath
         let mcpCommand = Self.mcpCommand(joinerCLIPath: joinerCLIPath, session: session, profile: effectiveProfile,
                                          token: daemon.sessionToken(for: session.id))
@@ -127,9 +128,12 @@ public final class HarnessSessionLauncher: SessionLauncher, OptionLaunching, Dir
             mcpServerCommand: mcpCommand,
             resumeConversationID: options?.resumeSessionID, fork: options?.forkSession ?? false,
             sessionInstructions: Self.systemPromptHint + (session.projectID == Project.generalID ? Self.generalHint
-                    : Self.buildHostHint(project: project, hosts: BuildHosts.service?.hosts() ?? []))
-                + CoordinationPrompts.suffix(for: session, scout: !scoutArgs.isEmpty),
-            skills: Self.skillFiles(for: session), compactWindow: defaults.compactWindow,
+                    : Self.buildHostHint(project: project, hosts: BuildHosts.offerable?.hosts() ?? [])
+                        + VerifyRecipe.instructionHint(root: session.cwd))
+                + (lean?.note ?? "") + CoordinationPrompts.suffix(
+                    for: session, scout: !scoutArgs.isEmpty,
+                    testCommand: project.verification?.enabled == false ? nil : project.verification?.verifyCommand),
+            skills: Self.skillFiles(for: session), compactWindow: defaults.compactWindow, lean: lean,
             httpHook: daemon.httpHookEndpoint.map { ($0.baseURL, $0.token) })
 
         var args = spec.arguments
@@ -205,6 +209,21 @@ public final class HarnessSessionLauncher: SessionLauncher, OptionLaunching, Dir
                                        global: registry.launchDefaults(session.harnessID))
     }
 
+    /// What this Claude session leaves out of its listings, or nil for everything: other harnesses, one-off
+    /// agents in the General project (documents and mail are their work), and projects set to full.
+    func leanStart(session: Session, project: Project, account: Account?, manifest: HarnessManifest) -> ClaudeLeanStart? {
+        guard manifest.hooks == .claudeSettings, session.projectID != Project.generalID,
+              LaunchDefaultsResolver.leanListings(project: project.launchDefaults?[manifest.id],
+                                                  global: registry.launchDefaults(manifest.id)) else { return nil }
+        let dir = account?.configDir ?? manifest.defaultConfigDir ?? "~/.claude"
+        let lean = ClaudeLeanStart.plan(
+            configDir: URL(fileURLWithPath: (dir as NSString).expandingTildeInPath),
+            projectRoot: URL(fileURLWithPath: session.cwd.isEmpty ? project.rootPath : session.cwd))
+        log?("lean start for \(session.title): \(lean.nameOnlySkills.count) skills by name only, claude.ai connectors "
+             + (lean.dropsConnectors ? "off" : "on (the project's instructions name one)"))
+        return lean
+    }
+
     /// `--plugin-dir` for the agent skills the selected Xcode ships (app-resizability for the iPhone
     /// Duo, swiftui-specialist and the rest), written under the session folder for workers with the
     /// iOS Simulator tools. Nothing when Xcode has none or the folder can't be written.
@@ -265,7 +284,8 @@ public final class HarnessSessionLauncher: SessionLauncher, OptionLaunching, Dir
         if !skipMCP, let command = mcpCommand.first {
             servers = [ACPMCPServer(name: "joiner", command: command, args: Array(mcpCommand.dropFirst()))]
         }
-        return ACPLaunchOptions(model: model, effort: effort, mode: session.permissionMode, mcpServers: servers)
+        // A coordinator keeps the read-only rules it launched with, never a stored permission mode.
+        return ACPLaunchOptions(model: model, effort: effort, mode: session.isCoordinator ? nil : session.permissionMode, mcpServers: servers)
     }
 
     /// `joiner mcp` with the session's tool toggles, role and profile as arguments, because some

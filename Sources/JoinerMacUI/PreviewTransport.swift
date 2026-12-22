@@ -13,7 +13,7 @@ public final class PreviewTransport: DaemonTransport, Sendable {
         let (s, c) = AsyncStream<ServerEvent>.makeStream(bufferingPolicy: .unbounded)
         stream = s; continuation = c
         state = PreviewState(seed: PreviewData.fullState())
-        c.yield(.welcome(wireVersion: JoinerWire.version, daemonVersion: "preview"))
+        c.yield(.welcome(wireVersion: JoinerWire.version, daemonVersion: "preview", features: [DaemonFeature.pages, DaemonFeature.showcase]))
         Task {
             c.yield(.snapshot(await self.state.full))
             c.yield(.devices(await self.state.devices))
@@ -317,7 +317,7 @@ enum PreviewData {
                       title: "relay on Cloudflare or Tailscale only?",
                       options: [AttentionOption(id: "cf", label: "Cloudflare", keystrokes: "1"),
                                 AttentionOption(id: "ts", label: "Tailscale", keystrokes: "2")],
-                      acceptsText: true, createdAt: ago(2)),
+                      acceptsText: true, createdAt: ago(2)).showing(ShowcaseDemo.relay),
             Attention(id: "att-apk", sessionID: "android-parity", kind: .permission,
                       title: "Install app-debug.apk on Pixel 9?", detail: "Bash",
                       options: [AttentionOption(id: "allow", label: "Allow", keystrokes: "1", isPrimary: true),

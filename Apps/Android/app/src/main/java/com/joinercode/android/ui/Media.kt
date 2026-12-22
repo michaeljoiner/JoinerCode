@@ -5,6 +5,8 @@ import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import android.util.Base64
+import com.joinercode.android.protocol.DaemonFeature
+import com.joinercode.android.protocol.LinkAddress
 import android.util.LruCache
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -33,6 +35,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -46,6 +49,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -54,6 +58,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -277,27 +282,49 @@ fun FileChips(store: ClientStore, sessionID: String, paths: List<String>) {
 }
 
 @Composable
-fun FilePreviewDialog(store: ClientStore, sessionID: String, path: String, onClose: () -> Unit) =
+fun FilePreviewDialog(store: ClientStore, sessionID: String, path: String, onClose: () -> Unit) {
+    // A session's HTML file loads on demand as a page, with its pictures, when the computer can serve them.
+    if (path.startsWith("/") && LinkAddress.extension(path) in LinkOpener.HTML && store.state.value.supports(DaemonFeature.LINKS)) {
+        LinkedPageDialog(store, sessionID, LinkAddress.fileUrl(path), null, LocalLinkOpener.current, onClose)
+    } else {
+        SessionFilePreview(store, sessionID, path, onClose)
+    }
+}
+
+@Composable
+private fun SessionFilePreview(store: ClientStore, sessionID: String, path: String, onClose: () -> Unit) =
     FilePreviewDialog(com.joinercode.android.protocol.HostPath.name(path), path,
         load = { store.request(Command.ReadFile(sessionID, path), FilePreview.serializer(), 30_000) }, onClose)
 
-/** Shows whatever [load] returns the way its kind reads best. It loads again when [key] changes. */
+/**
+ * Shows whatever [load] returns the way its kind reads best. It loads again when [key] changes, keeping what is
+ * on screen until the new one is there. [actions] sit in the title row, [banner] under it. [onLink] gets the
+ * address of a tapped link in an HTML page; without it links do nothing.
+ */
 @Composable
-fun FilePreviewDialog(title: String, key: String, load: suspend () -> FilePreview, onClose: () -> Unit) {
+fun FilePreviewDialog(title: String, key: String, load: suspend () -> FilePreview, onClose: () -> Unit,
+                      actions: @Composable RowScope.() -> Unit = {}, banner: @Composable () -> Unit = {},
+                      onLink: ((String) -> Unit)? = null) {
     val c = JC.c
     val context = LocalContext.current
     var file by remember { mutableStateOf<FilePreview?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(true) }
     var openFailed by remember { mutableStateOf(false) }
+    val linkHandler by rememberUpdatedState(onLink)
     LaunchedEffect(key) {
+        loading = true
         runCatching { load() }
-            .onSuccess { file = it }.onFailure { error = it.message ?: "Couldn't open the file." }
+            .onSuccess { file = it; error = null }
+            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; error = it.message ?: "Couldn't open the file." }
+        loading = false
     }
     Dialog(onClose, DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.fillMaxSize().background(c.bg).safeDrawingPadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(title, Modifier.weight(1f).padding(start = 12.dp), color = c.text, fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                actions()
                 val opened = file
                 if (opened != null && (opened.data != null || opened.text != null)) {
                     TextButton({
@@ -306,9 +333,11 @@ fun FilePreviewDialog(title: String, key: String, load: suspend () -> FilePrevie
                 }
                 TextButton(onClose) { Text("Done", color = c.accent, fontWeight = FontWeight.SemiBold) }
             }
+            banner()
             val f = file
+            if (loading && f != null) LinearProgressIndicator(Modifier.fillMaxWidth(), color = c.accent, trackColor = c.line)
             when {
-                error != null -> Text(error!!, Modifier.padding(24.dp), color = c.text2)
+                f == null && error != null -> Text(error!!, Modifier.padding(24.dp), color = c.text2)
                 f == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = c.accent) }
                 f.kind == "image" && f.data != null -> {
                     val bmp = remember(f) { Images.decode(f.data, 2400) }
@@ -320,18 +349,29 @@ fun FilePreviewDialog(title: String, key: String, load: suspend () -> FilePrevie
                     WebView(ctx).apply {
                         // A page an agent wrote. Scripts run and may load from the web (reports often pull a chart
                         // library from a CDN), as on iOS, but the page can't reach the phone's files and nothing may
-                        // navigate away from it: every link is swallowed.
+                        // navigate away from it: a tapped link goes to [onLink], which opens it outside the page.
                         settings.javaScriptEnabled = true
                         settings.allowFileAccess = false
                         settings.allowContentAccess = false
                         settings.blockNetworkLoads = false
                         settings.setSupportMultipleWindows(false)
                         webViewClient = object : WebViewClient() {
-                            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = true
+                            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                                val url = request.url.toString()
+                                // A jump inside the page itself.
+                                if (url.startsWith("about:blank#")) return false
+                                // Only a touch goes anywhere; a script in the page can't.
+                                if (request.isForMainFrame && request.hasGesture()) linkHandler?.invoke(url)
+                                return true
+                            }
                         }
-                        loadDataWithBaseURL(null, f.text, f.mediaType.ifEmpty { "text/html" }, "utf-8", null)
                     }
-                }, Modifier.fillMaxSize())
+                }, Modifier.fillMaxSize(), update = { web ->
+                    if (web.tag !== f) {
+                        web.tag = f
+                        web.loadDataWithBaseURL(null, f.text, f.mediaType.ifEmpty { "text/html" }, "utf-8", null)
+                    }
+                })
                 f.kind == FilePreview.KIND_FILE -> Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center) {
                     FileGlyph(c.accent, 40.dp)
@@ -344,6 +384,7 @@ fun FilePreviewDialog(title: String, key: String, load: suspend () -> FilePrevie
                 else -> Text(f.text ?: "", Modifier.verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState()).padding(16.dp),
                     color = c.text, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
             }
+            if (f != null && error != null) Text(error!!, Modifier.padding(12.dp), color = c.text2, fontSize = 13.sp)
             if (f?.truncated == true) Text("Only the start of the file came over.", Modifier.padding(12.dp), color = c.text2, fontSize = 13.sp)
             if (openFailed) Text("Couldn't open this file.", Modifier.padding(12.dp), color = c.red, fontSize = 13.sp)
         }

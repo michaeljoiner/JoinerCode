@@ -80,7 +80,7 @@ extension ToolCatalog {
                  [str("title", "Short title.", req: true), str("body", "Why this is worth doing."),
                   strs("tasks", "Task titles to add to the board."),
                   arrayOfObjects("spawn", "Agents to start on approval.", fields: [
-                      str("harness", "Harness id: claude, opencode, agy or pi.", req: true),
+                      str("harness", "Harness id: claude, codex, opencode2, agy or pi.", req: true),
                       str("title", "Agent title.", req: true), str("prompt", "First prompt for the agent.", req: true)])],
                  .mutating, timeout: 15),
         makeTool("propose_instruction_edit", "Propose instruction edit", .coordination,
@@ -93,7 +93,7 @@ extension ToolCatalog {
                  [str("harness", "Only this harness's accounts (claude, codex, agy...).")], .readOnlyTool, timeout: 15),
         makeTool("agent_spawn", "Start an agent", .coordination,
                  "Coordinator only. Asks for a new worker agent. The user approves it first unless this project auto-approves. At most 4 workers run per project; workers cannot start agents.",
-                 [str("harness", "Harness id: claude, opencode, agy or pi. Defaults to the replaced agent's, else the named account's, else yours."),
+                 [str("harness", "Harness id: claude, codex, opencode2, agy or pi. Defaults to the replaced agent's, else the named account's, else yours."),
                   str("title", "Short agent title (also its name for message_send). Defaults to the replaced agent's with replaces."),
                   str("replaces", "An agent this one takes over from (title or id, running or ended): it gets a brief of what that agent had open, said last and told the others, and takes over its unfinished tasks. A running one is stopped first."),
                   str("prompt", "The worker's first prompt: goal, files, how to finish.", req: true),

@@ -143,6 +143,13 @@ enum AutoTitle {
 
     // MARK: Output
 
+    /// The model to name with from `agy models`' list: a Gemini one at low effort, the last listed (Antigravity
+    /// lists its largest first).
+    static func smallestGemini(in list: String) -> String? {
+        list.split(whereSeparator: \.isNewline).compactMap { $0.split(whereSeparator: \.isWhitespace).first.map(String.init) }
+            .last { $0.hasPrefix("gemini-") && $0.hasSuffix("-low") }
+    }
+
     /// The `result` of `claude -p --output-format json`, else the text as is.
     /// Starts a runner's answer that is a failure report, not model output (never a name).
     static let failureMarker = "\u{1}joiner-autoname-failed: "
@@ -449,9 +456,17 @@ extension Daemon {
         case "agy": args = AutoTitle.agyArguments(model: job.model, prompt: job.prompt)
         default: args = AutoTitle.claudeArguments(model: job.model, prompt: job.prompt)
         }
-        let r = await ChildProcess.run(ChildProcessSpec(
-            executable: exe, arguments: args, environment: env, currentDirectory: dir.path, stdin: stdin,
-            timeout: .seconds(AutoTitle.timeout), outputLimit: 256 << 10))
+        func run(_ args: [String]) async -> ChildProcessResult {
+            await ChildProcess.run(ChildProcessSpec(
+                executable: exe, arguments: args, environment: env, currentDirectory: dir.path, stdin: stdin,
+                timeout: .seconds(AutoTitle.timeout), outputLimit: 256 << 10))
+        }
+        var r = await run(args)
+        // Antigravity renames its models between versions; ask it what it has now and use its smallest.
+        if job.provider == "agy", r.exitCode != 0, String(decoding: r.stderr + r.stdout, as: UTF8.self).contains("invalid model selection"),
+           let model = AutoTitle.smallestGemini(in: String(decoding: await run(["models"]).stdout, as: UTF8.self)), model != job.model {
+            r = await run(AutoTitle.agyArguments(model: model, prompt: job.prompt))
+        }
         if let e = r.launchError { return AutoTitle.failureMarker + "could not start: " + e }
         if r.timedOut { return AutoTitle.failureMarker + "timed out after \(Int(AutoTitle.timeout)) s" }
         // A failing CLI often prints nothing on stdout; its exit code and stderr say why.

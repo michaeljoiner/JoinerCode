@@ -52,8 +52,6 @@ struct RootView: View {
             // A picture opened from the Images panel, over the whole window.
             ImageViewerHost()
             OnboardingHost()
-            LocalNetworkBanner()
-            FullDiskAccessBanner()
             ZoomHUD()
         }
         .sheet(isPresented: $crashes.isPresented) { CrashReportSheet(monitor: crashes) }

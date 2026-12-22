@@ -28,7 +28,8 @@ Remote folder (`remoteRoot`): `~/JoinerBuilds` by default. Accepted: `~/x`, `/x`
 ## Calling a host
 
 Every step is one ssh call with a *role* and arguments. Roles: `lock`, `run`, `prepare`, `extract`,
-`finishSync`, `pull`, `clean`, `probe`.
+`finishSync`, `pull`, `clean`, `prune`, `probe`; on a Mac also `simlist`, `simhold`, `simtool`, `siminstall`,
+`simframes`; on a Mac or Linux also `moveprep`, `movein`, `moveundo`.
 
 - Mac: `/bin/zsh -c '<script>' joiner-<role> <args...>`, each word single-quoted by `ShellQuote`. Login shell
   semantics come from `zsh -lc` inside the `run` role.
@@ -52,10 +53,19 @@ treat end of input as "cancel" (see below).
 | `prepare` | root, slug |
 | `extract` | root, slug |
 | `finishSync` | root, slug, then paths to delete |
-| `run` | root, slug, subfolder (`.` for none), mode (`shell` or `argv`), then the command line, or the program and its arguments |
+| `run` | root, slug, subfolder (`.` for none), mode (`shell` or `argv`; on a Mac `shell-cc` or `argv-cc` to use the compilation cache), then the command line, or the program and its arguments |
 | `pull` | root, slug, then relative paths |
 | `clean` | root |
+| `prune` | root, bytes that should be free, slug to keep |
 | `probe` | root, `1` to measure mirror disk use |
+| `simlist` | root |
+| `simhold` | root, udid, label, mode (`slim` or `stock`), simslim categories to keep (comma separated), host name |
+| `simtool` | root, udid, `SIMCTL_CHILD_*=value` words, then `xcrun` or `axe` and its arguments |
+| `siminstall` | root, udid; stdin is a tar holding one `.app` |
+| `simframes` | root, udid; stdin carries credits |
+| `moveprep` | root, name |
+| `movein` | root, name, move id, head commit or `-`, branch, snapshot commit, origin URL or empty, conversation id, Claude folder name; stdin is a tar |
+| `moveundo` | root, name, move id, conversation id, Claude folder name |
 
 ## Lock
 
@@ -105,6 +115,66 @@ the pipeline: command's own; 255 ssh or sync failure; 124 timed out; 130 cancell
   command, so Windows hosts take PowerShell syntax, not cmd syntax. `argv` mode starts the program found on
   PATH directly (`.cmd` and `.bat` through `cmd /d /c`). `~/.cargo/bin` is added to PATH. Cancel kills the
   whole process tree (`taskkill /T /F`). stdout and stderr are pumped as raw bytes.
+
+### Compilation cache (Mac)
+
+With a `-cc` mode, `run` writes `<root>/.joiner-cache/xcode.xcconfig` and points `XCODE_XCCONFIG_FILE` at it, so any
+`xcodebuild` the command starts uses Xcode's compilation cache in `<root>/.joiner-cache/CompilationCache`, capped at
+5 GB by Xcode. Prefix mapping is on, so two worktrees share entries. The file sets only
+`COMPILATION_CACHE_ENABLE_CACHING_DEFAULT`, and only for Debug, so a project's or command's own
+`COMPILATION_CACHE_ENABLE_CACHING` wins. The client leaves `-cc` off when the command mentions `COMPILATION_CACHE_` or
+`XCODE_XCCONFIG_FILE`, or the project has a `.joiner/no-compilation-cache` file. The script skips it when
+`XCODE_XCCONFIG_FILE` is already set there or under 10 GB of disk is free. The same settings go on the command line of
+`xcode_build` and `xcode_test` on this Mac, with the cache in `~/Library/Caches/JoinerCode/CompilationCache`.
+
+DerivedData stays where `xcodebuild` puts it. A mirror's path never changes, so its DerivedData is reused.
+
+## Cleanup
+
+`clean` deletes every mirror. `prune` only makes room: the client runs it, holding the lock, before a job when the host
+has under 20 GB free, and on a host whose only blocker is a full disk, at most every 30 minutes per host. It starts
+with the mirror synced longest ago, skips the one about to be used and stops once enough is free. It deletes only build
+products: DerivedData folders (`Build/Intermediates.noindex` or `ModuleCache.noindex` inside), `.build` beside
+`Package.swift`, `build` beside a Gradle file, `target` beside `Cargo.toml`, never one that holds a synced file. On a Mac
+it then deletes folders in Xcode's own DerivedData whose `WorkspacePath` is inside a mirror. It prints the bytes freed.
+
+## Simulators on another Mac
+
+`simhold` works like `lock`: it boots one simulator, prints `JOINER-SIM-READY<TAB>slim|stock<TAB>name`, holds it until
+stdin ends, then shuts it down. A lost connection therefore never leaves one running. While it lives,
+`<root>/.joiner-sims/<udid>` holds `pid`, `label` and `mode`. The other roles need that folder and a live holder
+(exit 123 without), so nothing acts on a simulator the person at that Mac booted.
+
+The host decides whether it has room and exits 4 with the reason if not: under 12 GB of memory one booted simulator,
+slim only, and not during a build; under 20 GB two; otherwise three; one fewer (never under one) when not slim. At least
+15 percent of memory must be free. Simulators someone else booted count.
+
+`simtool` runs one command. An `@@OUT@@` argument becomes a temporary file that is printed as the output (screenshots).
+`simframes` is the live view: every line on stdin is a credit worth one frame, sent as `F <bytes>` and a newline, then a
+JPEG. A frame is captured only when its credit is spent, so none queue up on a slow link. The client keeps two credits
+out and shows the newest frame. Input goes through `simtool` on its own ssh channel.
+
+Agents write such a simulator as `<host>/<udid>` in `sim_boot` and the screen tools; `remote_sims` lists them.
+
+The Mac app shows them in its Devices panel with that Mac's name. The daemon sends the list as the event
+`remoteSims`, to Mac app connections only. Frames come over a socket connection of their own that starts with
+`{"simFrames":"<host>/<udid>"}`: length-prefixed JPEGs, as for a browser screencast. The next frame is asked for
+once the last one is fully written, so a reader that stops also stops the captures on the other Mac. A simulator
+with an open view isn't shut down for being unused; the 15 minutes start again when the view closes. Take control
+works through `device_hold` with the full name, and clicks, drags and typing go through the same tools agents use.
+
+## Moving an agent
+
+Only the owner can start one (`joiner remote move SESSION HOST`). `moveprep` reports the folder, Claude Code and git
+versions and free disk before anything stops. The client stops the agent and sends a tar with `work.bundle` (one ref,
+`refs/joiner/move`: a commit on top of HEAD with the uncommitted and untracked work) and `session/` (the Claude
+transcript and its side folder, project paths rewritten, signed thinking left as it was). `movein` builds
+`~/JoinerMoved/<name>` with the same branch and commit and the work uncommitted again, and puts the conversation in
+Claude's `projects` folder. It overwrites nothing. A bundle over 200 MB is sent again without history.
+
+Changed or untracked files that look like secrets (`.env`, `.p8`, keystores, key files) stay behind and are named.
+Ones already committed travel with the history and are named too. The snapshot is made in a throwaway repository, so the
+project here is only read. `moveundo` deletes the copy only while its commit, files and conversation are as they arrived.
 
 ## Pull back
 

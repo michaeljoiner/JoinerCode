@@ -22,6 +22,10 @@ public struct TerminalView: NSViewRepresentable {
     public var linkDirectory: String?
     /// The link under the pointer while ⌘ is held, nil when there is none.
     public var onHoverLink: (@MainActor (String?) -> Void)?
+    /// Asks what a click on the screen points at. Nil: only what the terminal can tell by itself.
+    public var resolveLink: LinkResolving?
+    /// Opens a page in the app instead of the browser.
+    public var openInApp: (@MainActor (URL) -> Void)?
     /// Where the surface waits while no view shows it. Nil: it's freed when the view goes away.
     public var surfaces: TerminalSurfaceCache?
     /// The surface's key in `surfaces`: a view with the same key shows the same surface.
@@ -38,7 +42,7 @@ public struct TerminalView: NSViewRepresentable {
     public init(sessionID: SessionID, attachCommand: [String], isVisible: Bool = true) {
         self.sessionID = sessionID; self.attachCommand = attachCommand; self.isVisible = isVisible
         self.onTitleChange = nil; self.onExit = nil; self.environment = [:]; self.workingDirectory = nil
-        self.linkDirectory = nil; self.onHoverLink = nil
+        self.linkDirectory = nil; self.onHoverLink = nil; self.resolveLink = nil; self.openInApp = nil
         self.surfaces = nil; self.surfaceKey = nil; self.focusRequest = nil
         self.turnStart = nil; self.turnActive = nil
     }
@@ -84,6 +88,10 @@ public struct TerminalView: NSViewRepresentable {
         var copy = self; copy.onHoverLink = action; return copy
     }
 
+    public func links(resolve: @escaping LinkResolving, openInApp: @escaping @MainActor (URL) -> Void) -> TerminalView {
+        var copy = self; copy.resolveLink = resolve; copy.openInApp = openInApp; return copy
+    }
+
     @MainActor
     public final class Coordinator: TerminalSurfaceTitleDelegate, TerminalSurfaceCloseDelegate,
                                     TerminalSurfaceOpenURLDelegate, TerminalSurfaceHoverLinkDelegate,
@@ -108,6 +116,9 @@ public struct TerminalView: NSViewRepresentable {
             onExit = t.onExit
             onHoverLink = t.onHoverLink
             linkDirectory = t.linkDirectory
+            chrome?.resolveLink = t.resolveLink
+            chrome?.openInApp = t.openInApp
+            chrome?.onLinkNote = { [weak self] in self?.onHoverLink?($0) }
             // Only a terminal on screen marks: a kept one coming back can't tell where a turn it
             // missed began.
             if let last = turns, let chrome, chrome.isShown,
@@ -129,7 +140,11 @@ public struct TerminalView: NSViewRepresentable {
         /// ⌘-click on a link or path. Taking it here (instead of Ghostty running `open` from the
         /// app's folder) lets relative paths resolve against the agent's folder.
         public func terminalDidRequestOpenURL(_ url: String, kind: TerminalOpenURLKind) {
-            if !LinkOpener.open(url, base: linkDirectory) { TerminalSound.beep() }
+            guard let chrome, let at = chrome.lastClick else {
+                if !LinkOpener.open(url, base: linkDirectory) { TerminalSound.beep() }
+                return
+            }
+            chrome.follow(at: at, reported: url, word: nil, inApp: false)
         }
 
         public func terminalDidUpdateHoverLink(_ url: String?) {
@@ -150,15 +165,6 @@ public struct TerminalView: NSViewRepresentable {
 
         public func terminalDidReportProgress(state: TerminalProgressState, percent: Int?) {
             chrome?.didReportProgress(state, percent: percent)
-        }
-
-        /// ⌘-click on text Ghostty didn't match as a link: open it if it names a real path.
-        func openPlainWord(_ word: String) {
-            let base = linkDirectory
-            Task.detached(priority: .userInitiated) {
-                guard let target = LinkOpener.resolveLoose(word, base: base) else { return }
-                await MainActor.run { _ = LinkOpener.perform(target) }
-            }
         }
 
         public func terminalDidChangeTitle(_ title: String) {
@@ -235,7 +241,6 @@ public struct TerminalView: NSViewRepresentable {
         coordinator.view = view
         let chrome = SurfaceChrome(view: view, sessionID: sessionID)
         coordinator.chrome = chrome
-        view.onPlainWordCommandClick = { [weak coordinator] in coordinator?.openPlainWord($0) }
         view.delegate = coordinator
         view.controller = TerminalEngine.controller
         view.configuration = surfaceOptions

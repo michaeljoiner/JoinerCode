@@ -86,17 +86,53 @@ struct AgentCapability: Identifiable, Hashable, Sendable {
     ]
 }
 
-/// macOS privacy panes for computer use. Agents run under joinerd (a launch agent of its own), so macOS
-/// asks about joinerd, not JoinerCode: the panes open with joinerd shown in Finder to drag into the list.
+/// macOS privacy panes for computer use. Agents run under joinerd, which lives in its own helper app
+/// (`Contents/Helpers/JoinerCode Agents.app`, listed as "JoinerCode Agents"), so macOS asks about that, not about
+/// JoinerCode: the panes open with the helper app shown in Finder to drag into the list.
 enum ComputerUseAccess {
     static let screenRecordingURL = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
     static let accessibilityURL = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+    static let helperBundleID = "com.joinercode.joinerd"
 
-    static func open(_ pane: String, daemonPath: String?) {
+    static func open(_ pane: String, grantPath: String?) {
         if let url = URL(string: pane) { NSWorkspace.shared.open(url) }
-        if let path = daemonPath, FileManager.default.fileExists(atPath: path) {
+        if let path = grantPath, FileManager.default.fileExists(atPath: path) {
             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
         }
+    }
+
+    /// The rows Repair clears: joinerd's own, and Screen Recording under JoinerCode, where macOS filed it
+    /// while joinerd had no bundle of its own. JoinerCode itself doesn't record the screen.
+    static let resets: [(service: String, bundleID: String)] = [
+        ("Accessibility", helperBundleID), ("PostEvent", helperBundleID), ("ScreenCapture", helperBundleID),
+        ("ScreenCapture", "com.joinercode.mac"),
+    ]
+
+    /// Clears the rows above with tccutil, which finds an app by bundle id through Launch Services, so
+    /// the helper app is registered first. Returns the resets that failed. A bare-binary "joinerd" row
+    /// from an older build can't be cleared this way; it has to be removed with the minus button.
+    static func repair(helperApp: String?) async -> [String] {
+        await Task.detached(priority: .userInitiated) {
+            if let helperApp, FileManager.default.fileExists(atPath: helperApp) {
+                LSRegisterURL(URL(fileURLWithPath: helperApp) as CFURL, true)
+            }
+            var failed: [String] = []
+            for r in resets where !run("/usr/bin/tccutil", ["reset", r.service, r.bundleID]) {
+                failed.append("\(r.service) for \(r.bundleID)")
+            }
+            return failed
+        }.value
+    }
+
+    private static func run(_ tool: String, _ args: [String]) -> Bool {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: tool)
+        p.arguments = args
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return false }
+        p.waitUntilExit()
+        return p.terminationStatus == 0
     }
 }
 
@@ -107,6 +143,9 @@ struct AgentCapabilitiesCard: View {
     private let url: URL
     @State private var file: AgentCapabilitiesFile
     @State private var grants: String?
+    @State private var repairing = false
+    @State private var repairNote: String?
+    @State private var confirmRestart = false
 
     init(url: URL = AgentCapabilitiesFile.url) {
         self.url = url
@@ -145,24 +184,55 @@ struct AgentCapabilitiesCard: View {
     }
 
     private var permissionsRow: some View {
-        let path = model.store.daemonAccess?.executablePath
-        return SettingsRow(title: "Screen access for computer use",
-                           subtitle: (grants.map { "joinerd now: \($0). " } ?? "")
-                               + "Agents run under joinerd, so turn on Accessibility (to act) and Screen Recording (for screenshots) for joinerd once. Claude's own computer use asks the first time too.") {
-            HStack(spacing: 8) {
-                Button("Screen Recording") { ComputerUseAccess.open(ComputerUseAccess.screenRecordingURL, daemonPath: path) }
-                    .settingsButton().help("Open Screen Recording settings and show joinerd in Finder")
-                Button("Accessibility") {
-                    // joinerd asks macOS itself first, so the list shows the joinerd that is running now.
-                    Task {
-                        let r = await model.tools.call("cu_status", ["ask": true], timeout: .seconds(10))
-                        grants = r.ok ? r.text : grants
-                        ComputerUseAccess.open(ComputerUseAccess.accessibilityURL, daemonPath: path)
-                    }
+        let path = model.store.daemonAccess?.grantPath
+        let name = DaemonAccess.displayName
+        return Group {
+            SettingsRow(title: "Screen access for computer use",
+                        subtitle: (grants.map { "\(name) now: \($0). " } ?? "")
+                            + "Agents run under \(name) (joinerd). In Privacy & Security, turn it on under \(DaemonAccess.Panes.control) (to act) and \(DaemonAccess.Panes.screen) (for screenshots). Each button asks macOS, which adds the row if it's missing.") {
+                HStack(spacing: 8) {
+                    Button(DaemonAccess.Panes.controlShort) { Task { await ask("accessibility", pane: ComputerUseAccess.accessibilityURL, path: path) } }
+                        .settingsButton().help("Ask macOS for \(DaemonAccess.Panes.control) and open its list")
+                    Button("Screen Recording") { Task { await ask("screen", pane: ComputerUseAccess.screenRecordingURL, path: path) } }
+                        .settingsButton().help("Ask macOS for \(DaemonAccess.Panes.screen) and open its list")
                 }
-                    .settingsButton().help("Open Accessibility settings and show joinerd in Finder")
+            }
+            SettingsRow(title: "On in System Settings but still not working?",
+                        subtitle: repairNote ?? "Rows from older builds can look on and not count. Repair clears them and asks macOS again. \(DaemonAccess.Panes.screenShort) applies after the background service restarts.") {
+                HStack(spacing: 8) {
+                    Button(repairing ? "Repairing..." : "Repair") { Task { await repair(path: path) } }
+                        .settingsButton().disabled(repairing)
+                        .help("Clear JoinerCode's permission rows and ask macOS again")
+                    Button("Restart service") { confirmRestart = true }.settingsButton()
+                        .help("Restart the background service")
+                }
+            }
+            .confirmationDialog("Restart the background service?", isPresented: $confirmRestart, titleVisibility: .visible) {
+                Button("Restart", role: .destructive) { LocalNetworkBanner.restartService() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Claude, Pi and shell agents keep running; the others stop and are resumed in a few seconds. An agent that was already running may need its own restart to pick up a new macOS permission.")
             }
         }
+    }
+
+    /// joinerd asks macOS itself first, so the list shows the joinerd that is running now.
+    private func ask(_ which: String, pane: String, path: String?) async {
+        let r = await model.tools.call("cu_status", ["request": which], timeout: .seconds(10))
+        grants = r.ok ? r.text : grants
+        ComputerUseAccess.open(pane, grantPath: path)
+    }
+
+    private func repair(path: String?) async {
+        repairing = true
+        defer { repairing = false }
+        let failed = await ComputerUseAccess.repair(helperApp: path)
+        let r = await model.tools.call("cu_status", ["request": "both"], timeout: .seconds(10))
+        grants = r.ok ? r.text : grants
+        ComputerUseAccess.open(ComputerUseAccess.accessibilityURL, grantPath: path)
+        let name = DaemonAccess.displayName
+        repairNote = (failed.isEmpty ? "Cleared. " : "Couldn't clear \(failed.joined(separator: ", ")). ")
+            + "Turn on \(name) under \(DaemonAccess.Panes.control) and \(DaemonAccess.Panes.screen), and remove any row named joinerd with the minus button (those are from older builds). Then restart the background service."
     }
 
     /// joinerd's own answer (`cu_status`): only the daemon can tell whether it has the grants.

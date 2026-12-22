@@ -1,0 +1,11 @@
+{
+  "MCP instructions, core profile": 880,
+  "MCP instructions, full profile": 780,
+  "coordinator system prompt": 6100,
+  "deferred tool names, full profile": 4320,
+  "scout agent definition": 710,
+  "skill names and descriptions": 1850,
+  "tools always loaded, full profile": 760,
+  "tools listed, core profile": 33090,
+  "worker system prompt": 3510
+}

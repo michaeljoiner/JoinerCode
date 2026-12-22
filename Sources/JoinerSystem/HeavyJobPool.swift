@@ -78,6 +78,20 @@ public enum HeavyJobPool {
     static let exclusiveWords = ["archive", "gradle", "ffmpeg", "4k", "blender", "render", "mlx", "whisper", "llama",
                                  "export", "emulator", "stock sim"]
 
+    /// The label words that name a job the owner always runs alone, whatever weight an agent asks for. The
+    /// rest of `exclusiveWords` are a guess ("fix the render loop") that an explicit weight can correct.
+    static let alwaysExclusiveWords = ["archive", "gradle", "ffmpeg", "4k", "mlx", "whisper", "llama"]
+
+    /// The weight that counts: what the agent asked for (`given`), except that it can't ask for less than
+    /// running alone for an archive, Gradle, ffmpeg or a local model.
+    public static func weight(kind: HeavyJobKind, command: String, announced: Bool, given: HeavyJobWeight?) -> HeavyJobWeight {
+        let own = weight(kind: kind, command: command, announced: announced)
+        guard let given, given != own else { return own }
+        guard own == .exclusive else { return given }
+        let l = command.lowercased()
+        return !announced || alwaysExclusiveWords.contains { l.contains($0) } ? .exclusive : given
+    }
+
     static func labelWeight(_ label: String) -> HeavyJobWeight {
         let l = label.lowercased()
         return exclusiveWords.contains { l.contains($0) } ? .exclusive : .standard
@@ -91,11 +105,25 @@ public enum HeavyJobPool {
         case exclusiveRunning(String)
         /// This job is exclusive and waits for the pool to empty.
         case waitsForIdle(running: Int)
+        /// A job that runs alone waits for the pool to empty; nothing new starts before it.
+        case exclusiveNext(String)
         /// Not enough memory left for what the job is given. `freeBytes` is the room under the hold line
         /// (`holdAt` of the Mac's memory) after what running jobs and booting devices will still take.
         case memory(neededBytes: UInt64, freeBytes: UInt64, holdAt: Double = 0.85)
         /// Memory pressure or swap growth: no job goes beside another.
         case pressure(String)
+
+        /// The kind of wait, without its numbers (they change every second).
+        var key: String {
+            switch self {
+            case .full: "full"
+            case .exclusiveRunning(let what): "beside:" + what
+            case .waitsForIdle: "idle"
+            case .exclusiveNext(let what): "next:" + what
+            case .memory: "memory"
+            case .pressure(let why): "pressure:" + why
+            }
+        }
 
         public var reason: String {
             switch self {
@@ -104,6 +132,7 @@ public enum HeavyJobPool {
                     : "The pool is full (\(n) of \(limit) running)"
             case .exclusiveRunning(let what): return "An exclusive job is running (\(what)); nothing runs beside it"
             case .waitsForIdle(let n): return "Runs alone: waiting for \(n == 1 ? "the running job" : "\(n) running jobs") to end"
+            case .exclusiveNext(let what): return "\(what) runs alone and goes first"
             case .memory(let need, let free, let holdAt):
                 return "Waiting for memory: needs about \(gbText(need)) GB, \(gbText(free)) GB free "
                     + "(keeping \(Int(((1 - holdAt) * 100).rounded()))% of memory spare)"

@@ -346,7 +346,8 @@ struct SimSurfaceView: NSViewRepresentable {
             layer?.masksToBounds = true
             layer?.cornerCurve = .continuous
             layer?.backgroundColor = NSColor.black.cgColor
-            content.contentsGravity = .resizeAspectFill
+            // Fit, never fill: the frame has the picture's shape to within half a point, and filling cut that off.
+            content.contentsGravity = .resizeAspect
             content.minificationFilter = .trilinear
             content.magnificationFilter = .linear
             layer?.addSublayer(content)

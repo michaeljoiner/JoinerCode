@@ -59,9 +59,6 @@ struct AgentsList: View {
     @AppStorage("home.foldedProjects") private var foldedRaw = ""
     /// Projects whose History is open. Starts closed each launch.
     @State private var showEnded: Set<ProjectID> = []
-    @State private var pagesOpen = false
-    /// This iPhone holds pages of this computer, so Pages shows even before it connects.
-    @State private var hasSavedPages = false
 
     var body: some View {
         List {
@@ -70,7 +67,6 @@ struct AgentsList: View {
             if let computer {
                 let store = computer.store
                 let groups = groups(store)
-                if !searching, showsPages(computer) { PagesRow { pagesOpen = true }.hairlineRow() }
                 TournamentsSection()
                 ForEach(groups) { group in
                     let folded = isFolded(group.project.id)
@@ -105,16 +101,6 @@ struct AgentsList: View {
         }
         .hairlineList()
         .refreshable { await computer?.reconnect() }
-        .sheet(isPresented: $pagesOpen) { PagesView() }
-        .task(id: computer?.id) {
-            guard let cache = computer?.pageCache else { return }
-            hasSavedPages = await Task.detached { !cache.list().isEmpty }.value
-        }
-    }
-
-    /// Hidden for a computer too old to keep pages.
-    private func showsPages(_ computer: Computer) -> Bool {
-        computer.store.supports(DaemonFeature.pages, evidence: hasSavedPages || computer.isDemo)
     }
 
     struct Group: Identifiable {

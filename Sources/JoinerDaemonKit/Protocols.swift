@@ -102,6 +102,12 @@ public protocol SessionLauncher: Sendable {
     func handlesAnswer(session: Session, attention: Attention) -> Bool
     /// Delivers the answer for an attention the launcher claimed with `handlesAnswer`. Throws when it fails.
     func answerDirectly(session: Session, attention: Attention, option: AttentionOption?, text: String?) async throws
+    /// True when this session's agent can carry on under another daemon: nothing it needs lives inside this one.
+    /// Only then is its terminal kept across a restart (TerminalVault.swift).
+    func survivesDaemonRestart(_ session: Session) -> Bool
+    /// The daemon took back an agent that kept running through a restart: start again whatever `launchSpec`
+    /// starts beside the process (event streams, transcript watchers).
+    func sessionAdopted(_ session: Session)
     /// Called when a session's process has exited, was removed, or failed to spawn after `launchSpec`.
     /// Launchers that started per-session helpers (event streams) stop them here.
     func sessionEnded(_ session: Session)
@@ -115,6 +121,10 @@ public protocol SessionLauncher: Sendable {
 }
 
 public extension SessionLauncher {
+    /// Claude reports through hooks, Pi through its screen, and a shell needs nothing. OpenCode, Codex and Antigravity
+    /// have helpers in the daemon (event stream, app-server, watchers), so they are resumed.
+    func survivesDaemonRestart(_ session: Session) -> Bool { ["claude", "pi", "generic"].contains(session.harnessID) }
+    func sessionAdopted(_ session: Session) {}
     func sessionEnded(_ session: Session) {}
     func sessionRemoved(_ session: Session) {}
     func conversationID(for session: Session) -> String? { nil }

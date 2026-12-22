@@ -714,7 +714,10 @@ struct ReadableView: View {
     /// are drawn, and each revision above the viewport slid the text under the reader (a jump per scroll).
     static let eagerTail = 120
 
-    var body: some View {
+    /// Links in replies that aren't the web or mail (relative files, folders, localhost) open through the computer.
+    var body: some View { feed.opensLinks(sessionID: readable.sessionID) }
+
+    @ViewBuilder private var feed: some View {
         let items = readable.items
         let cut = max(0, items.count - Self.eagerTail)
         ScrollView {

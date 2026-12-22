@@ -28,6 +28,10 @@ final class NotificationService: UNNotificationServiceExtension {
         if list.count > 1 { content.subtitle = computer.name }
         content.categoryIdentifier = push.category
         content.sound = computer.notifications ? Self.sound(for: push.category) : nil
+        // The next part of a question already announced replaces its text without a second alert.
+        let update = (request.content.userInfo["aps"] as? [String: Any])?["interruption-level"] as? String == "passive"
+            && push.category.hasPrefix("ATTENTION")
+        if update { content.sound = nil }
         if !computer.notifications { content.interruptionLevel = .passive }
         if let thread = push.threadID { content.threadIdentifier = list.count > 1 ? "\(computer.id)/\(thread)" : thread }
         var info = content.userInfo

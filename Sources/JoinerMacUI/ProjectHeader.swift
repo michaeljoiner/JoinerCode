@@ -36,7 +36,7 @@ struct ProjectHeader: View {
                 }
                 .layoutPriority(1)
             }
-            // Devices, Images, Usage, Board, "...": one group, the same order whatever is open.
+            // Devices, Images, Showcase, Usage, Board, "...": one group, the same order whatever is open.
             HStack(spacing: JC.z(2)) {
                 HeaderPanelButton(tool: .devices, on: model.isOn(.devices, in: project.id)) {
                     model.toggle(.devices, in: project.id)
@@ -48,6 +48,12 @@ struct ProjectHeader: View {
                     .overlay(alignment: .topTrailing) {
                         if !model.isOn(.images, in: project.id) { ImagesBadge(sessionID: s.id) }
                     }
+                }
+                HeaderPanelButton(tool: .showcase, on: model.isOn(.showcase, in: project.id)) {
+                    model.toggle(.showcase, in: project.id)
+                }
+                .overlay(alignment: .topTrailing) { if !model.isOn(.showcase, in: project.id) { ShowcaseDot(project: project.id) } }
+                if shown != nil {
                     // Usage: context, cost and the account's 5 hour and weekly windows, what /status and
                     // /usage print, one click away.
                     HeaderPanelButton(symbol: "gauge.with.dots.needle.50percent", title: "Usage",

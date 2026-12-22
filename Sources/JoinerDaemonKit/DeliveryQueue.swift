@@ -70,6 +70,9 @@ public struct DeliveryQueue: Sendable {
 
     public init() {}
 
+    /// Messages the last daemon hadn't handed over yet.
+    mutating func restore(_ items: [Item]) { self.items = Array(items.suffix(Self.maxQueued)) }
+
     public var isEmpty: Bool { items.isEmpty }
 
     /// Text exactly as the agent should see it.

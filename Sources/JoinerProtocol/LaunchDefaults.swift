@@ -29,11 +29,14 @@ public struct HarnessLaunchDefaults: Codable, Sendable, Hashable {
     /// Where new sessions of this harness start: `"chat"` or `"terminal"` (`startInChoices`). Nil inherits
     /// (project, then global, then the daemon's policy). Older daemons ignore it.
     public var startIn: String?
+    /// How much a Claude agent is told at the start about skills and connectors: `"lean"` or `"full"`
+    /// (`listingChoices`). Nil inherits (project, then global, then lean). Older daemons ignore it.
+    public var listings: String?
 
     public init(worker: RoleLaunchDefaults? = nil, coordinator: RoleLaunchDefaults? = nil, scoutModel: String? = nil,
-                titleModel: String? = nil, startIn: String? = nil) {
+                titleModel: String? = nil, startIn: String? = nil, listings: String? = nil) {
         self.worker = worker; self.coordinator = coordinator; self.scoutModel = scoutModel; self.titleModel = titleModel
-        self.startIn = startIn
+        self.startIn = startIn; self.listings = listings
     }
 
     /// The values `startIn` accepts.
@@ -41,14 +44,19 @@ public struct HarnessLaunchDefaults: Codable, Sendable, Hashable {
     public static let startInTerminal = "terminal"
     public static let startInChoices = [startInChat, startInTerminal]
 
+    /// The values `listings` accepts.
+    public static let listingsLean = "lean"
+    public static let listingsFull = "full"
+    public static let listingChoices = [listingsLean, listingsFull]
+
     /// The naming model when nothing is set: each provider's small, cheap one (checked on this Mac
-    /// 2026-11-14: `claude --help` aliases, `~/.codex/models_cache.json`, `agy models`). Nil: the harness
+    /// 2026-11-14: `claude --help` aliases, `~/.codex/models_cache.json`; `agy models` 2026-12-21). Nil: the harness
     /// has no one-shot mode JoinerCode drives, so its agents are named through Claude when it can.
     public static func builtinTitleModel(_ harness: HarnessID) -> String? {
         switch harness {
         case "claude": "haiku"
         case "codex": "gpt-6-luna"
-        case "agy": "gemini-3.8-flash-low"
+        case "agy": "gemini-4-hydrogen-low"
         default: nil
         }
     }
@@ -62,7 +70,7 @@ public struct HarnessLaunchDefaults: Codable, Sendable, Hashable {
 
     public var isEmpty: Bool {
         (worker?.isEmpty ?? true) && (coordinator?.isEmpty ?? true) && scoutModel == nil && titleModel == nil
-            && startIn == nil
+            && startIn == nil && listings == nil
     }
 
     /// What JoinerCode uses when nothing else is set. Only Claude has built-in choices.
@@ -89,6 +97,7 @@ public struct HarnessLaunchDefaults: Codable, Sendable, Hashable {
         if let m = scoutModel, !m.isEmpty, !ModelChoice.isValidID(m) { return "not a model id: \(m)" }
         if let m = titleModel, !m.isEmpty, !ModelChoice.isValidID(m) { return "not a model id: \(m)" }
         if let s = startIn, !s.isEmpty, !Self.startInChoices.contains(s) { return "start in must be chat or terminal" }
+        if let l = listings, !l.isEmpty, !Self.listingChoices.contains(l) { return "listings must be lean or full" }
         return nil
     }
 
@@ -139,6 +148,13 @@ public enum LaunchDefaultsResolver {
         let chosen = [project, global].lazy.compactMap { $0?.titleModel }.first ?? HarnessLaunchDefaults.builtinTitleModel(harness)
         guard let chosen, !chosen.isEmpty, ModelChoice.isValidID(chosen) else { return nil }
         return chosen
+    }
+
+    /// Whether an agent starts with the short listings (`HarnessLaunchDefaults.listings`): the project's choice,
+    /// then the global one, then yes. An empty or unknown value counts as not set.
+    public static func leanListings(project: HarnessLaunchDefaults?, global: HarnessLaunchDefaults?) -> Bool {
+        [project, global].lazy.compactMap { $0?.listings }.first { HarnessLaunchDefaults.listingChoices.contains($0) }
+            != HarnessLaunchDefaults.listingsFull
     }
 
     /// Where a new session of the harness starts by the owner's choice: the project's `startIn`, then the

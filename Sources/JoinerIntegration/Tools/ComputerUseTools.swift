@@ -48,8 +48,15 @@ extension JoinerToolRouter {
             guard let s else { throw ToolError("cu_release needs an agent session.") }
             reply = await cu.release(session: s, app: try a.optString("app"))
         case "cu_status":     // Settings asks joinerd about its own grants (app-only)
-            let ax = try a.bool("ask", default: false) ? CUPermissions.accessibilityAsking : CUPermissions.accessibility
-            reply = .ok("Accessibility \(ax ? "on" : "off"), Screen Recording \(CUPermissions.screenRecording ? "on" : "off")")
+            // request: "accessibility", "screen" or "both" asks macOS now (the owner pressed a button);
+            // ask: true is the older form, once per joinerd run.
+            switch try a.optString("request") {
+            case "accessibility": CUPermissions.requestAccessibility()
+            case "screen": CUPermissions.requestScreenRecording()
+            case "both": CUPermissions.requestAccessibility(); CUPermissions.requestScreenRecording()
+            default: if try a.bool("ask", default: false) { _ = CUPermissions.accessibilityAsking }
+            }
+            reply = .ok(CUPermissions.summary)
         case "cu_stop_all":   // the Mac app's Stop Computer Use (app-only, see `appOnlyTools`)
             let n = await cu.stopAll()
             reply = .ok(n == 0 ? "No agent was using an app." : "Stopped computer use in \(n) app\(n == 1 ? "" : "s").")

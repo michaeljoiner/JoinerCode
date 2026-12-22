@@ -57,8 +57,30 @@ class RequestsTest {
 
     @Test fun shadeOffersAllowOnlyForLowRisk() {
         assertEquals(listOf("no"), Notifier.shadeActions(permission).map { it.first.id })
-        assertEquals(listOf("no", "yes", "always"), Notifier.shadeActions(permission.copy(risk = "low")).map { it.first.id })
+        assertEquals(listOf("no", "yes"), Notifier.shadeActions(permission.copy(risk = "low")).map { it.first.id })
         val q = Attention("q", "s", "question", "Which?", options = listOf(AttentionOption("1", "Red"), AttentionOption("2", "Blue")))
         assertEquals(listOf("answer", "answer"), Notifier.shadeActions(q).map { it.second })
+    }
+
+    @Test fun headlineIsTheAgentsWordsAndTheCommandStays() {
+        val a = permission.copy(request = com.joinercode.android.protocol.AttentionRequest(tool = "Bash", command = "rm -rf build",
+            summary = "Delete the old build folder", reason = "Its products are stale."))
+        val s = RequestSummary.of(a)
+        assertEquals("Delete the old build folder", s.headline)
+        assertEquals("Delete the old build folder\nIts products are stale.\nrm -rf build", Notifier.shadeBody(s))
+        // Without the agent's words the title is today's wording and the row carries the command.
+        val old = RequestSummary.of(permission)
+        assertTrue(old.headline.endsWith("a command"))
+        assertTrue(old.rowTitle.endsWith("rm -rf build"))
+    }
+
+    @Test fun eachRequestAlertsOnce() {
+        var saved = ""
+        val a = com.joinercode.android.notify.AlertedRequests(null, cap = 2) { saved = it }
+        assertTrue(a.first("m/1")); assertTrue(!a.first("m/1")); assertTrue(a.first("m/2"))
+        // After a restart it still knows.
+        val b = com.joinercode.android.notify.AlertedRequests(saved, cap = 2) { saved = it }
+        assertTrue(!b.first("m/1")); assertTrue(b.first("m/3"))
+        assertEquals("m/2\nm/3", saved)
     }
 }

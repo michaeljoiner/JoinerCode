@@ -46,18 +46,24 @@ import JoinerCore
         let spec = NeedCardSpec.attention(Self.question, dismissable: true, placement: .overview)
         #expect(spec.kind == .question)
         #expect(spec.options.map(\.number) == [1, 2, 3])
-        #expect(spec.primary == NeedCardButton("Answer 1", .answer(optionID: "a")))
+        // The options are the answers; no button repeats one of them.
+        #expect(spec.primary == nil)
+        #expect(!spec.optionsAreButtons)
         #expect(spec.secondary == NeedCardButton("Type a reply", .reply))
         #expect(Self.titles(spec.overflow) == ["Open agent", "Copy question", "Dismiss"])
-        #expect(spec.filledButtons == 1)
+        #expect(spec.filledButtons == 0)
+        var short = Self.question
+        short.options = [Self.option("c", "Cloudflare"), Self.option("t", "Tailscale")]
+        #expect(NeedCardSpec.attention(short, dismissable: false, placement: .overview).optionsAreButtons)
     }
 
-    @Test func questionPrimaryIsTheRecommendedOption() {
+    @Test func questionWithoutTextOffersOnlyItsOptions() {
         var a = Self.question
         a.options[2].isPrimary = true
         a.acceptsText = false
         let spec = NeedCardSpec.attention(a, dismissable: false, placement: .reader)
-        #expect(spec.primary?.title == "Answer 3")
+        #expect(spec.primary == nil)
+        #expect(spec.action(for: .option(2)) == .answer(optionID: "c"))
         #expect(spec.secondary == nil)
         // On the agent's own screen there is no "Open agent".
         #expect(Self.titles(spec.overflow) == ["Copy question"])
@@ -88,6 +94,35 @@ import JoinerCore
         let spec = NeedCardSpec.attention(a, dismissable: false, placement: .terminal)
         #expect(spec.primary?.action == .answer(optionID: "deny"))
         #expect(spec.secondary?.action == .answer(optionID: "allow"))
+    }
+
+    @Test func hookPermissionSaysWhatWhyAndTheExactRule() {
+        var a = Self.permission
+        a.request = AttentionRequest(tool: "Bash", command: "xcrun simctl boot X")
+        a.request?.summary = "Boot the iPhone 17 Pro simulator"
+        a.request?.reason = "To check the retry."
+        a.request?.alwaysRule = "Bash(xcrun simctl boot:*) in this project"
+        let spec = NeedCardSpec.attention(a, dismissable: false, placement: .overview)
+        #expect(spec.title == "Boot the iPhone 17 Pro simulator")
+        #expect(spec.reason == "To check the retry.")
+        #expect(spec.always?.title == "Always allow Bash(xcrun simctl boot:*) in this project")
+        #expect(!Self.titles(spec.overflow).contains("Always allow"))
+        #expect(NotificationManager.permissionBody(a) == "Boot the iPhone 17 Pro simulator\nTo check the retry.\nxcrun simctl boot X")
+    }
+
+    @Test func destructivePermissionPutsDenyFirst() {
+        var a = Self.permission
+        a.request = AttentionRequest(tool: "Bash", command: "rm -rf build")
+        a.request?.destructive = true
+        a.request?.alwaysRule = "Bash(rm:*) in this project"
+        let spec = NeedCardSpec.attention(a, dismissable: false, placement: .overview)
+        #expect(spec.primary?.action == .answer(optionID: "no"))
+        #expect(spec.secondary == NeedCardButton("Allow anyway", .answer(optionID: "yes")))
+        #expect(spec.destructive && spec.always == nil)
+        // No shortcut allows it.
+        #expect(AttentionKeys.option(.allow, in: a) == nil)
+        #expect(AttentionKeys.option(.deny, in: a)?.id == "no")
+        #expect(AttentionKeys.option(.allow, in: Self.permission)?.id == "yes")
     }
 
     @Test func planApprovesOrKeepsPlanning() {
@@ -209,7 +244,8 @@ import JoinerCore
         let spec = NeedCardSpec.attention(Self.question, dismissable: true, placement: .overview)
         #expect(spec.action(for: .option(2)) == .answer(optionID: "c"))
         #expect(spec.action(for: .option(5)) == nil)
-        #expect(spec.action(for: .primary) == .answer(optionID: "a"))
+        // Return picks nothing: no option is marked as the main one.
+        #expect(spec.action(for: .primary) == nil)
         let permission = NeedCardSpec.attention(Self.permission, dismissable: false, placement: .overview)
         #expect(permission.action(for: .primary) == .answer(optionID: "yes"))
         #expect(permission.action(for: .option(0)) == nil)

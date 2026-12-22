@@ -4,6 +4,7 @@ import JoinerBrowser
 import JoinerDaemonKit
 import JoinerProtocol
 import JoinerSystem
+import Synchronization
 
 public enum ToolRouterFactory {
     /// Router for every non-browser tool. `browser_*` and `listing_preview` are app tools.
@@ -32,6 +33,17 @@ public enum ToolRouterFactory {
 /// so helpers deep in a tool don't need it passed down. Nil for the Mac app and tests.
 enum ToolCaller {
     @TaskLocal static var session: SessionID?
+    /// The tool being called, for the owner's take over (`checkTakeover`).
+    @TaskLocal static var tool = ""
+    /// Collects lines to add to the call's result (what the owner changed while they had the device).
+    @TaskLocal static var notes: CallNotes?
+}
+
+/// Lines a helper wants on the end of the running call's result.
+final class CallNotes: Sendable {
+    private let lines = Mutex<[String]>([])
+    func add(_ s: String) { lines.withLock { $0.append(s) } }
+    var all: [String] { lines.withLock { $0 } }
 }
 
 /// Mutable per-session bookkeeping: heavy-job tickets, recordings and emulator controllers.
@@ -72,9 +84,29 @@ actor ToolState {
     // v2 app dev: latest UI snapshot per device (for ref lookup) and simulators a session booted.
     func put(snapshot: UISnapshot) { uiSnapshots[snapshot.device] = snapshot }
     func snapshot(device: String) -> UISnapshot? { uiSnapshots[device] }
+    /// Stores a screen read behind the agent's back (after a tap, by ui_wait_for), keeping the refs it has.
+    @discardableResult
+    func adopt(snapshot s: UISnapshot) -> UISnapshot {
+        let out = uiSnapshots[s.device].map(s.carryingRefs) ?? s
+        uiSnapshots[s.device] = out
+        return out
+    }
+    /// The screen each agent was last told about, per device: what a diff compares with.
+    private var lastSeen: [String: (session: SessionID?, snapshot: UISnapshot)] = [:]
+    func noteSeen(_ s: UISnapshot, by session: SessionID?) { lastSeen[s.device] = (session, s) }
+    func seen(device: String, by session: SessionID?) -> UISnapshot? {
+        lastSeen[device].flatMap { $0.session == session ? $0.snapshot : nil }
+    }
+
+    // Take over (`device_hold`) and flow recordings, see UIActionTools.swift.
+    var holds: [String: DeviceHold] = [:]
+    var handbacks: [String: (note: String, told: Set<SessionID>)] = [:]
+    var flowRecordings: [String: (session: SessionID?, recorder: FlowRecorder)] = [:]
+    func edit<T: Sendable>(_ f: @Sendable (isolated ToolState) -> T) -> T { f(self) }
     func noteBooted(sim udid: String, session: SessionID?) { bootedSims[udid] = .some(session) }
     func bootedSims(session: SessionID?) -> [String] { bootedSims.filter { $0.value == session }.map(\.key) }
-    func noteShutdown(sim udid: String) { bootedSims.removeValue(forKey: udid); uiSnapshots.removeValue(forKey: udid) }
+    func noteShutdown(sim udid: String) { bootedSims.removeValue(forKey: udid); forgetScreen(udid) }
+    func forgetScreen(_ device: String) { uiSnapshots[device] = nil; lastSeen[device] = nil; flowRecordings[device] = nil }
     func takeBootedSims(session: SessionID?) -> [String] {
         let ids = bootedSims.filter { $0.value == session }.map(\.key)
         for i in ids { bootedSims.removeValue(forKey: i) }
@@ -179,6 +211,8 @@ public final class JoinerToolRouter: ToolRouter {
     let claimWait: Duration
     /// apksim apps agents started. The daemon has one; tests give each router its own.
     let apkSims: ApkSimRuns
+    /// A message to an agent's session.
+    let sendMessage: @Sendable (SessionID, String) -> Void
 
     public convenience init(admission: AdmissionController, monitor: ResourceMonitor) {
         self.init(admission: admission, runner: ProcessRunner(), credentials: KeychainASCCredentialStore(),
@@ -192,6 +226,7 @@ public final class JoinerToolRouter: ToolRouter {
          messages: @escaping @Sendable (SessionID, String) -> Void = { SessionMessages.send($0, $1) },
          simslim: SimSlim? = nil, apkSims: ApkSimRuns = .shared,
          apkSimAvailable: @escaping @Sendable () -> Bool = { ApkSim.isInstalled }, claimWait: Duration = .seconds(200)) {
+        self.sendMessage = messages
         self.apkSims = apkSims; self.apkSimAvailable = apkSimAvailable; self.claimWait = claimWait
         self.idleShutdownAfter = idleShutdownAfter
         self.simslim = SimSlimService(cli: simslim)
@@ -219,13 +254,14 @@ public final class JoinerToolRouter: ToolRouter {
     }
 
     /// Tools only the Mac app calls (credentials, live-view bookkeeping). An agent's call names its session.
-    static let appOnlyTools: Set<String> = ["store_credentials", "device_viewing", "cu_stop_all", "cu_status"]
+    static let appOnlyTools: Set<String> = ["store_credentials", "device_viewing", "device_hold", "cu_stop_all", "cu_status"]
 
     /// Call when a session ends: frees its manual heavy-job tickets and stops its screen recordings.
     public func sessionEnded(_ sessionID: SessionID) async {
         // Devices a hook leased for a shell boot become adopted (swept on the conservative clock).
         await admission.sessionEnded(sessionID)
         await phones.sessionEnded(sessionID)
+        await BuildHosts.sims?.sessionEnded(sessionID)
         for t in await state.takeTickets(session: sessionID) { await admission.release(t) }
         for r in await state.takeRecordings(session: sessionID) { _ = try? await Simctl(runner: runner, gate: OpenGate()).stopRecording(r.recording) }
         for r in await state.takeEmuRecordings(session: sessionID) { try? await adb.stopRecording(r.recording, pullTo: r.local) }
@@ -241,13 +277,15 @@ public final class JoinerToolRouter: ToolRouter {
         }
         await shutDownApkSims(ownedBy: sessionID)
         await state.forgetApkSimAdvice(sessionID)
+        await forgetActions(of: sessionID)
         await armIdleSweep()
         await BrowserEngine.shared.endSession(String(sessionID))
         await CUEngine.shared.sessionEnded(String(sessionID))
     }
 
     public func call(sessionID: SessionID?, name: String, argumentsJSON: String) async -> (ok: Bool, contentJSON: String) {
-        let out: ToolOutput
+        var out: ToolOutput
+        let notes = CallNotes()
         var inUse: [String] = []
         do {
             let args = try ToolArgs(json: argumentsJSON)
@@ -258,7 +296,11 @@ public final class JoinerToolRouter: ToolRouter {
             // (xcode_test runs up to 45 minutes), and so do the devices the calling session holds.
             inUse = await beginDeviceUse(args, session: sessionID)
             out = try await ToolCaller.$session.withValue(sessionID) {
-                try await dispatch(name: name, args: args, session: sessionID)
+                try await ToolCaller.$tool.withValue(name) {
+                    try await ToolCaller.$notes.withValue(notes) {
+                        try await dispatch(name: name, args: args, session: sessionID)
+                    }
+                }
             }
         } catch is CancellationError {
             out = .fail("Cancelled.")
@@ -269,6 +311,7 @@ public final class JoinerToolRouter: ToolRouter {
         } catch {
             out = .fail("\(name) failed: \(error)")
         }
+        for n in notes.all { out.blocks.append(.text(n)) }
         if !inUse.isEmpty {
             await admission.endDeviceUse(inUse)
             // The sweep skips in-use devices and may have ended for lack of a deadline: start it again.
@@ -308,6 +351,8 @@ public final class JoinerToolRouter: ToolRouter {
             await admission.touchDevices(heldBy: session)
         }
         if isAppTool(name) { return .fail("\(name) runs inside the Mac app and cannot be handled by the daemon.") }
+        // A udid written <host>/<udid> is a simulator on another Mac, see RemoteSimTools.swift.
+        if let out = try await dispatchRemoteSim(name: name, args: a, session: session) { return out }
         switch name {
         case "system_status": return await systemStatus()
         case "wait_for_resources": return try await waitForResources(a, session)
@@ -360,8 +405,9 @@ public final class JoinerToolRouter: ToolRouter {
         case "listing_lint": return try await listingLint(a)
         case "screenshot_plan": return try screenshotPlan(a)
         case "device_viewing": return try await deviceViewing(a)   // sent by the Mac app, see IdleShutdown.swift
+        case "device_hold": return try await deviceHold(a)         // the owner takes a device over, see UIActionTools.swift
 
-        case "notify_user", "ask_user", "page_save":
+        case "notify_user", "ask_user", "page_save", "page_list", "page_read":
             return .fail("\(name) is not available yet: only the daemon can answer it, and this call did not go through it.")
         default:
             // v2 groups live in their own files so parallel work never edits this switch.

@@ -27,6 +27,7 @@ extension JoinerToolRouter {
         }
         if mineSim.count == 1, await admission.leases(heldBy: ToolCaller.session).allSatisfy({ $0.platform != .android }) {
             await runs.touch(mineSim[0])
+            try await checkTakeover(mineSim[0])
             return mineSim[0]
         }
         let picked = try await pickOwnDevice(up.map { ($0.serial, $0.serial) }, what: "emulator", arg: arg, boot: "emu_boot",
@@ -192,6 +193,7 @@ extension JoinerToolRouter {
     func replaceApkSim(_ instance: String, _ session: SessionID?, root: String = ApkSim.runRoot) async throws {
         guard ApkSim.isValidInstance(instance), ApkSim.runningInstances(root: root).contains(instance) else { return }
         let serial = ApkSim.serial(instance: instance)
+        try await checkTakeover(serial)
         if let owner = await apkSims.owner(serial), let session, owner != session {
             throw ToolError("\(SessionNames.name(owner) ?? owner) is running this app under apksim (\(serial)). "
                             + "Pass instance with another name, such as \(instance).2, to run your own copy.")
@@ -214,6 +216,7 @@ extension JoinerToolRouter {
         let pkg = try a.string("package")
         let serial = try await resolveSerial(a)
         try await adb.launch(serial, package: pkg, activity: try a.optString("activity"))
+        await record(.launch(pkg, arguments: false), device: serial)
         return .text("Launched \(pkg).")
     }
 
@@ -247,8 +250,11 @@ extension JoinerToolRouter {
 
     func emuType(_ a: ToolArgs) async throws -> ToolOutput {
         let text = try a.string("text")
-        try await adb.text(try await resolveSerial(a), text)
-        return .text("Typed \(text.count) characters.")
+        let serial = try await resolveSerial(a)
+        let before = try await beforeAction(a, .android, serial)
+        try await adb.text(serial, text)
+        await record(.type(text, field: nil, pressReturn: false), device: serial, screen: before.screen)
+        return await afterAction("Typed \(text.count) characters.", .android, serial, before)
     }
 
     func emuScreenSize(_ serial: String) async throws -> (w: Int, h: Int) {
@@ -267,9 +273,11 @@ extension JoinerToolRouter {
     func emuSwipe(_ a: ToolArgs) async throws -> ToolOutput {
         let serial = try await resolveSerial(a)
         let dur = try a.int("durationMs", default: 300)
+        let before = try await beforeAction(a, .android, serial)
         if let fx = try a.optInt("fromX"), let fy = try a.optInt("fromY"), let tx = try a.optInt("toX"), let ty = try a.optInt("toY") {
             try await adb.swipe(serial, fromX: fx, fromY: fy, toX: tx, toY: ty, durationMs: dur)
-            return .text("Swiped.")
+            await record(.drag(fromX: Double(fx), fromY: Double(fy), toX: Double(tx), toY: Double(ty)), device: serial)
+            return await afterAction("Swiped.", .android, serial, before)
         }
         guard let dir = try a.optString("direction") else {
             throw ToolError("emu_swipe needs direction, or all of fromX, fromY, toX, toY.")
@@ -285,7 +293,8 @@ extension JoinerToolRouter {
         default: throw ToolError("Argument 'direction' must be up, down, left or right.")
         }
         try await adb.swipe(serial, fromX: cx - dx, fromY: cy - dy, toX: cx + dx, toY: cy + dy, durationMs: dur)
-        return .text("Swiped \(dir).")
+        await record(.swipe(direction: dir), device: serial)
+        return await afterAction("Swiped \(dir).", .android, serial, before)
     }
 
     static let keyAliases: [String: String] = [
@@ -298,8 +307,11 @@ extension JoinerToolRouter {
         let key = try a.string("key")
         let code = Self.keyAliases[key.lowercased()] ?? key
         guard code.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }) else { throw ToolError("Invalid key '\(key)'.") }
-        try await adb.keyEvent(try await resolveSerial(a), code)
-        return .text("Sent \(code).")
+        let serial = try await resolveSerial(a)
+        let before = try await beforeAction(a, .android, serial)
+        try await adb.keyEvent(serial, code)
+        await record(.key(code), device: serial)
+        return await afterAction("Sent \(code).", .android, serial, before)
     }
 
     func emuDescribeUI(_ a: ToolArgs) async throws -> ToolOutput {
@@ -332,8 +344,11 @@ extension JoinerToolRouter {
 
     func emuOpenURL(_ a: ToolArgs) async throws -> ToolOutput {
         let url = try a.string("url")
-        try await adb.openDeepLink(try await resolveSerial(a), url: url)
-        return .text("Opened \(url).")
+        let serial = try await resolveSerial(a)
+        let before = try await beforeAction(a, .android, serial)
+        try await adb.openDeepLink(serial, url: url)
+        await record(.open(url), device: serial)
+        return await afterAction("Opened \(url).", .android, serial, before)
     }
 
     func androidLogLines(_ a: ToolArgs) async throws -> ToolOutput {

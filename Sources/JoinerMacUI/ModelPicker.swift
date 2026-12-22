@@ -164,6 +164,7 @@ struct LaunchDefaultsMenuItems: View {
                 d.scoutModel = v
                 save(d.isEmpty ? nil : d)
             }
+            startListMenu
         }
         // The small model that writes this harness's agent names. Off leaves the names alone.
         if let builtin = HarnessLaunchDefaults.builtinTitleModel(harness.id) {
@@ -176,6 +177,26 @@ struct LaunchDefaultsMenuItems: View {
                 save(d.isEmpty ? nil : d)
             }
         }
+    }
+
+    /// Whether agents start with the short lists of skills and connectors (`HarnessLaunchDefaults.listings`).
+    private var startListMenu: some View {
+        func label(lean: Bool) -> String { lean ? "Short" : "Everything" }
+        return Menu("Skills and connectors") {
+            item("\(parentName) (\(label(lean: LaunchDefaultsResolver.leanListings(project: nil, global: parent))))",
+                 on: current?.listings == nil) { saveListings(nil) }
+            Divider()
+            item("Short: fewer tokens, claude.ai connectors off", on: current?.listings == HarnessLaunchDefaults.listingsLean) {
+                saveListings(HarnessLaunchDefaults.listingsLean)
+            }
+            item("Everything", on: current?.listings == HarnessLaunchDefaults.listingsFull) { saveListings(HarnessLaunchDefaults.listingsFull) }
+        }
+    }
+
+    private func saveListings(_ v: String?) {
+        var d = current ?? HarnessLaunchDefaults()
+        d.listings = v
+        save(d.isEmpty ? nil : d)
     }
 
     @ViewBuilder private func roleMenu(_ title: String, _ role: SessionRole) -> some View {

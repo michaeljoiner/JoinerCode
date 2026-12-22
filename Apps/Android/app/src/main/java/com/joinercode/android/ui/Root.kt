@@ -63,6 +63,9 @@ import com.joinercode.android.app.Route
 import com.joinercode.android.app.Sheet
 import com.joinercode.android.app.Tab
 import com.joinercode.android.R
+import com.joinercode.android.protocol.SavedPage
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 
 /** Beside the list, the open screen can take the whole window and give it back (a flat fold or a wide window). */
 class PaneWidth(val wide: Boolean, val toggle: () -> Unit)
@@ -151,10 +154,9 @@ private fun RouteScreen(model: AppModel, route: Route) {
     // A route on a computer that was just forgotten shows nothing until back() drops it.
     val link = model.link(route.computer) ?: return
     when (route) {
-        is Route.Agent -> AgentScreen(model, link, route.sessionID)
-        is Route.SubagentFeed -> SubagentScreen(model, link, route)
-        is Route.AgentFiles -> AgentFilesScreen(model, link, route.sessionID)
-        is Route.Pages -> PagesScreen(model, link)
+        is Route.Agent -> LinkHost(model, link, route.sessionID) { AgentScreen(model, link, route.sessionID) }
+        is Route.SubagentFeed -> LinkHost(model, link, route.sessionID) { SubagentScreen(model, link, route) }
+        is Route.AgentFiles -> LinkHost(model, link, route.sessionID) { AgentFilesScreen(model, link, route.sessionID) }
         is Route.NewAgent -> NewAgentScreen(model, link, route)
         is Route.AddProject -> AddProjectScreen(model, link)
         is Route.RemoteJobLog -> RemoteJobLogScreen(model, link, route.jobID)
@@ -167,6 +169,7 @@ private fun TabBody(model: AppModel, tab: Tab) {
     when (tab) {
         Tab.AGENTS -> AgentsPages(model)
         Tab.INBOX -> InboxScreen(model)
+        Tab.SHOWCASE -> ShowcaseScreen(model)
         Tab.SETTINGS -> SettingsScreen(model)
     }
 }
@@ -212,14 +215,22 @@ private fun InboxIcon(count: Int) {
 }
 
 @Composable
+private fun ShowcaseIcon(new: Boolean) {
+    BadgedBox(badge = { if (new) Badge(Modifier.semantics { contentDescription = "New" }, containerColor = JC.c.accent) }) {
+        Icon(painterResource(R.drawable.ic_showcase), null)
+    }
+}
+
+@Composable
 private fun AgentsIcon() = Icon(painterResource(R.drawable.ic_layers), null)
 
-/** The three tabs down the left edge, with New agent on top, for unfolded and wide windows. */
+/** The tabs down the left edge, with New agent on top, for unfolded and wide windows. */
 @Composable
 private fun Rail(model: AppModel, tab: Tab) {
     val c = JC.c
     val links by model.links.collectAsState()
     val count = inboxTotal(links)
+    val newPages = hasNewShowcase(model, links)
     val colors = NavigationRailItemDefaults.colors(
         selectedIconColor = c.accent, selectedTextColor = c.accent, indicatorColor = c.accent.copy(alpha = 0.14f),
         unselectedIconColor = c.text2, unselectedTextColor = c.text2,
@@ -232,6 +243,7 @@ private fun Rail(model: AppModel, tab: Tab) {
         Spacer(Modifier.height(8.dp))
         NavigationRailItem(tab == Tab.INBOX, { model.tab.value = Tab.INBOX }, { InboxIcon(count) }, label = { Text("Inbox") }, colors = colors)
         NavigationRailItem(tab == Tab.AGENTS, { model.tab.value = Tab.AGENTS }, { AgentsIcon() }, label = { Text("Agents") }, colors = colors)
+        NavigationRailItem(tab == Tab.SHOWCASE, { model.tab.value = Tab.SHOWCASE }, { ShowcaseIcon(newPages) }, label = { Text(SavedPage.COLLECTION, maxLines = 1) }, colors = colors)
         NavigationRailItem(tab == Tab.SETTINGS, { model.tab.value = Tab.SETTINGS }, { Icon(Icons.Filled.Settings, null) }, label = { Text("Settings") }, colors = colors)
     }
 }
@@ -242,6 +254,7 @@ private fun Tabs(model: AppModel, tab: Tab, body: @Composable () -> Unit) {
     val c = JC.c
     val links by model.links.collectAsState()
     val count = inboxTotal(links)
+    val newPages = hasNewShowcase(model, links)
     Scaffold(
         containerColor = c.bg,
         floatingActionButton = {
@@ -262,6 +275,7 @@ private fun Tabs(model: AppModel, tab: Tab, body: @Composable () -> Unit) {
                 )
                 NavigationBarItem(tab == Tab.INBOX, { model.tab.value = Tab.INBOX }, { InboxIcon(count) }, label = { Text("Inbox") }, colors = colors)
                 NavigationBarItem(tab == Tab.AGENTS, { model.tab.value = Tab.AGENTS }, { AgentsIcon() }, label = { Text("Agents") }, colors = colors)
+                NavigationBarItem(tab == Tab.SHOWCASE, { model.tab.value = Tab.SHOWCASE }, { ShowcaseIcon(newPages) }, label = { Text(SavedPage.COLLECTION, maxLines = 1) }, colors = colors)
                 NavigationBarItem(tab == Tab.SETTINGS, { model.tab.value = Tab.SETTINGS }, { Icon(Icons.Filled.Settings, null) }, label = { Text("Settings") }, colors = colors)
             }
         },

@@ -95,23 +95,23 @@ enum SimGeometry {
         }
     }
 
-    /// A point in a box showing `content` aspect-filled (centered, cropped), as a unit point of the
-    /// content. Nil outside the box or in the cropped-off part.
+    /// A point in a box showing `content` whole (centered, with bars where the shapes differ), as a unit
+    /// point of the content. Nil outside the box or on a bar. The last point beside the picture still counts
+    /// as its edge: boxes are whole points, and swipes from the edge start there.
     static func unitPoint(_ p: CGPoint, inBox box: CGSize, content: CGSize) -> CGPoint? {
         guard box.width > 0, box.height > 0, content.width > 0, content.height > 0,
               p.x >= 0, p.y >= 0, p.x <= box.width, p.y <= box.height else { return nil }
-        let s = max(box.width / content.width, box.height / content.height)
+        let s = min(box.width / content.width, box.height / content.height)
         let ox = (box.width - content.width * s) / 2, oy = (box.height - content.height * s) / 2
-        let u = CGPoint(x: (p.x - ox) / (content.width * s), y: (p.y - oy) / (content.height * s))
-        guard u.x >= 0, u.y >= 0, u.x <= 1, u.y <= 1 else { return nil }
-        return u
+        guard p.x >= ox - 1, p.y >= oy - 1, p.x <= box.width - ox + 1, p.y <= box.height - oy + 1 else { return nil }
+        return CGPoint(x: min(max((p.x - ox) / (content.width * s), 0), 1), y: min(max((p.y - oy) / (content.height * s), 0), 1))
     }
 
-    /// Like `unitPoint`, but a point in the cropped-off part is pulled to the nearest edge, so a drag
+    /// Like `unitPoint`, but a point beside the picture is pulled to the nearest edge, so a drag
     /// that leaves the screen still ends inside it.
     static func clampedUnitPoint(_ p: CGPoint, inBox box: CGSize, content: CGSize) -> CGPoint? {
         guard box.width > 0, box.height > 0, content.width > 0, content.height > 0 else { return nil }
-        let s = max(box.width / content.width, box.height / content.height)
+        let s = min(box.width / content.width, box.height / content.height)
         let ox = (box.width - content.width * s) / 2, oy = (box.height - content.height * s) / 2
         let x = (p.x - ox) / (content.width * s), y = (p.y - oy) / (content.height * s)
         return CGPoint(x: min(max(x, 0), 1), y: min(max(y, 0), 1))
@@ -452,6 +452,26 @@ enum SimKeys {
     ]
 
     static func usage(keyCode: UInt16) -> UInt32? { usages[keyCode] }
+
+    /// What a key types on the US layout the simulator's hardware keyboard uses. Nil for a key that types
+    /// nothing (return, delete, the arrows).
+    static func character(usage: UInt32, shift: Bool, capsLock: Bool = false) -> Character? {
+        switch usage {
+        case 0x04...0x1D:
+            let c = Character(UnicodeScalar(UInt8(0x61 + usage - 0x04)))
+            return shift != capsLock ? Character(c.uppercased()) : c
+        case 0x1E...0x27: return Array(shift ? "!@#$%^&*()" : "1234567890")[Int(usage - 0x1E)]
+        case 0x2C: return " "
+        default: return symbols[usage].map { shift ? $0.1 : $0.0 }
+        }
+    }
+    private static let symbols: [UInt32: (Character, Character)] = [
+        0x2D: ("-", "_"), 0x2E: ("=", "+"), 0x2F: ("[", "{"), 0x30: ("]", "}"), 0x31: ("\\", "|"), 0x33: (";", ":"),
+        0x34: ("'", "\""), 0x35: ("`", "~"), 0x36: (",", "<"), 0x37: (".", ">"), 0x38: ("/", "?"),
+        0x54: ("/", "/"), 0x55: ("*", "*"), 0x56: ("-", "-"), 0x57: ("+", "+"), 0x59: ("1", "1"), 0x5A: ("2", "2"),
+        0x5B: ("3", "3"), 0x5C: ("4", "4"), 0x5D: ("5", "5"), 0x5E: ("6", "6"), 0x5F: ("7", "7"), 0x60: ("8", "8"),
+        0x61: ("9", "9"), 0x62: ("0", "0"), 0x63: (".", "."), 0x67: ("=", "="),
+    ]
 
     /// Whether a modifier key's flag is now set, given the event's modifier flags raw value (for a
     /// flagsChanged event: down when its flag is on). Nil for a key that isn't a modifier.

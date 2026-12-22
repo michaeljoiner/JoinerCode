@@ -113,6 +113,11 @@ public enum DaemonFeature {
     public static let backgroundTasks = "backgroundTasks"
     /// `.listPages`, `.readPage` and `.removePage`.
     public static let pages = "pages"
+    /// Showcase: page types and versions, `.readPage` with a version, `ServerEvent.pageUpserted` and
+    /// `.pageRemoved`, `FullState.latestPageAt` and `Attention.pageID`.
+    public static let showcase = "showcase"
+    /// `.resolveLink`, `.listLinks`, `.listLinkedFolder` and `.readLinked`.
+    public static let links = "links"
 }
 
 public struct NewSessionRequest: Codable, Sendable {
@@ -369,10 +374,21 @@ public enum Command: Codable, Sendable {
     // Pages (SavedPages.swift): what agents saved for the owner with `page_save`. Need `DaemonFeature.pages`.
     /// Reply payload: `[SavedPage]`, newest first.
     case listPages
-    /// Reply payload: `FilePreview`, the saved copy with its pictures and styles inlined.
-    case readPage(id: String)
+    /// Reply payload: `FilePreview`, the saved copy with its pictures and styles inlined. `version` asks for
+    /// an earlier one (`SavedPage.versions`, needs `DaemonFeature.showcase`); nil is the current one.
+    case readPage(id: String, version: Int? = nil)
     /// Deletes the saved copy; the file it came from stays. No reply payload.
     case removePage(id: String)
+    // Links (Links.swift): what an agent's terminal and replies point at. Need `DaemonFeature.links`.
+    /// What a click or tap points at. Reply payload: `LinkTarget`, or `null` when there is no link there.
+    case resolveLink(sessionID: SessionID, tap: LinkTap)
+    /// Every link in the agent's replies, newest first, each target once. Reply payload: `[AgentLink]`.
+    case listLinks(sessionID: SessionID)
+    /// A folder the agent linked or works in. Reply payload: `LinkedFolder`.
+    case listLinkedFolder(sessionID: SessionID, path: String)
+    /// Part of a linked file, of something a linked page uses, or of a page on the computer's own
+    /// `localhost` at a port the agent linked. Reply payload: `LinkedData`.
+    case readLinked(sessionID: SessionID, request: LinkedRequest)
 }
 
 public struct CommandEnvelope: Codable, Sendable {
@@ -460,18 +476,22 @@ public struct FullState: Codable, Sendable {
     /// Build computers and recent remote jobs. Nil from older daemons and when there are none.
     public var buildHosts: [BuildHostState]?
     public var remoteJobs: [RemoteJob]?
+    /// When a page was last saved to the Showcase, so a client can mark something new without listing them.
+    /// Nil from older daemons and when there are none.
+    public var latestPageAt: Date?
 
     public init(projects: [Project] = [], accounts: [Account] = [], sessions: [Session] = [],
                 attention: [Attention] = [], harnesses: [HarnessInfo] = [], system: SystemSnapshot? = nil,
                 policy: AdmissionPolicy = .default, tasks: [BoardTask]? = nil, claims: [FileClaim]? = nil,
                 proposals: [Proposal]? = nil, subagents: [SessionID: [Subagent]]? = nil,
                 deliveries: [MessageDelivery]? = nil, host: HostInfo? = nil, buildHosts: [BuildHostState]? = nil,
-                remoteJobs: [RemoteJob]? = nil) {
+                remoteJobs: [RemoteJob]? = nil, latestPageAt: Date? = nil) {
         self.projects = projects; self.accounts = accounts; self.sessions = sessions
         self.attention = attention; self.harnesses = harnesses; self.system = system; self.policy = policy
         self.tasks = tasks; self.claims = claims; self.proposals = proposals
         self.subagents = subagents; self.deliveries = deliveries
         self.host = host; self.buildHosts = buildHosts; self.remoteJobs = remoteJobs
+        self.latestPageAt = latestPageAt
     }
 }
 
@@ -545,4 +565,11 @@ public enum ServerEvent: Codable, Sendable {
     /// A tournament run started or changed (`TournamentRunSummary.status`). Sent only when the daemon
     /// listed `DaemonFeature.tournamentsV2`; older clients skip it.
     case tournamentUpdated(TournamentRunSummary)
+    /// A page was saved to the Showcase, or saved again. Its content is not here: `.readPage`. Sent when the
+    /// daemon lists `DaemonFeature.showcase`; older clients skip it.
+    case pageUpserted(SavedPage)
+    case pageRemoved(id: String)
+    /// Full replacement of the simulators running on the owner's other Macs; ids are `<host>/<udid>`. Sent only
+    /// to the Mac app, never to phones; older clients skip it.
+    case remoteSims([DeviceLease])
 }

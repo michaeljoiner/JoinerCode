@@ -159,7 +159,7 @@ func csiParams(_ head: UnsafeBufferPointer<UInt8>) -> [Int?] {
 // MARK: Screen tracking
 
 /// Input modes and the active screen, as far as a replay needs them.
-struct TerminalModes: Sendable, Equatable {
+struct TerminalModes: Codable, Sendable, Equatable {
     /// Alternate screen (1049, 1047 or 47).
     var alt = false
     /// DEC private modes that change what the terminal sends: cursor keys, mouse, focus, paste.
@@ -323,6 +323,21 @@ struct ScreenTracker: Sendable {
     init(capacity: Int, initialAlt: Bool = false) {
         self.capacity = capacity
         state = ScreenState(initialAlt: initialAlt)
+    }
+
+    /// For an agent taken back after a daemon restart: `saved` is the end of its output, `modes` what the last
+    /// daemon knew. The modes win, since the output that set them is usually long gone.
+    init(capacity: Int, saved: Data, modes: TerminalModes?) {
+        self.init(capacity: capacity)
+        feed(saved)
+        guard let modes else { return }
+        if state.modes.alt != modes.alt {
+            self.init(capacity: capacity, initialAlt: modes.alt)
+            feed(saved)
+        }
+        // Output that switches screens after the note was made is newer than the note.
+        guard state.modes.alt == modes.alt else { return }
+        state.modes = modes
     }
 
     /// Total bytes seen.

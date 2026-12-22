@@ -125,6 +125,44 @@ public enum LinuxScripts {
     exec tar -cf - "$@"
     """#
 
+    /// Args: root, bytes that should be free, slug to keep. Frees space by deleting build products, never
+    /// whole mirrors: a job may have left results there that nobody copied back. Oldest synced mirror first,
+    /// stopping once enough is free. A product is a DerivedData folder (it holds `Build/Intermediates.noindex`
+    /// or `ModuleCache.noindex`), `.build` next to Package.swift, `build` next to a Gradle file, or `target`
+    /// next to Cargo.toml, and it must hold no synced file. Run it only while holding the lock. Prints the
+    /// bytes freed.
+    public static let prune = expandRoot + #"""
+    want=$(( $2 / 1024 )); keep=$3
+    freekb() { df -Pk "$root" 2>/dev/null | awk 'NR==2 {print $4}'; }
+    product() {
+      local d=$1 up=${1%/*}
+      [[ -d $d/Build/Intermediates.noindex || -d $d/ModuleCache.noindex ]] && return 0
+      case ${d##*/} in
+        .build) [[ -f $up/Package.swift ]] && return 0;;
+        build) [[ -f $up/build.gradle || -f $up/build.gradle.kts ]] && return 0;;
+        target) [[ -f $up/Cargo.toml ]] && return 0;;
+      esac
+      return 1
+    }
+    total=0
+    [[ -d $root ]] || { echo 0; exit 0; }
+    while IFS= read -r manifest; do
+      [[ -n $manifest ]] || continue
+      have=$(freekb); [[ ${have:-0} -ge $want ]] && break
+      mirror=${manifest%/.joiner-sync/manifest}
+      [[ ${mirror##*/} == "$keep" || -L $mirror ]] && continue
+      while IFS= read -r d; do
+        [[ -d $d && ! -L $d ]] || continue
+        product "$d" || continue
+        rel=${d#"$mirror"/}
+        awk -v p="$rel/" 'index($0,p)==1 {f=1; exit} END {exit !f}' "$manifest" && continue
+        n=$(du -sk -- "$d" 2>/dev/null | cut -f1)
+        rm -rf -- "$d" && total=$(( total + ${n:-0} ))
+      done < <(find "$mirror" -mindepth 1 -maxdepth 4 -type d -not -path '*/.git/*' 2>/dev/null)
+    done < <(stat -c '%Y %n' -- "$root"/*/.joiner-sync/manifest 2>/dev/null | sort -n | cut -d' ' -f2-)
+    echo $(( total * 1024 ))
+    """#
+
     /// Deletes everything in the mirror folder except the lock; prints the bytes freed.
     public static let clean = expandRoot + #"""
     kb=0

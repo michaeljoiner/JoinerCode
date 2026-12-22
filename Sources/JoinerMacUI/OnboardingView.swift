@@ -25,6 +25,10 @@ struct OnboardingHost: View {
         .onChange(of: ready && hasProjects) { _, existing in
             if existing, !done { done = true }
         }
+        // Held back at launch while onboarding was due (AppModel), so the prompt doesn't cover it.
+        .onChange(of: done) { _, now in
+            if now { model.notifications.requestAuthorization() }
+        }
     }
 }
 
@@ -323,10 +327,10 @@ struct OnboardingView: View {
         let access = model.store.daemonAccess
         return VStack(alignment: .leading, spacing: 14) {
             bullet("folder", "Full Disk Access lets agents read and write Desktop, Documents, Downloads and other apps' files without macOS stopping them to ask.")
-            bullet("network", "Local Network lets agents reach phones and other devices on your Wi-Fi. macOS asks for it once, when joinerd starts: choose Allow.")
-            bullet("key", "If macOS asks whether joinerd may use a keychain item, choose Always Allow.")
+            bullet("network", "Local Network lets agents reach phones and other devices on your Wi-Fi. macOS asks for it once for \(DaemonAccess.displayName): choose Allow.")
+            bullet("key", "If macOS asks whether joinerd (\(DaemonAccess.displayName)) may use a keychain item, choose Always Allow.")
             if access?.fullDiskAccess == true {
-                Label("joinerd has Full Disk Access", systemImage: "checkmark.circle.fill")
+                Label("\(DaemonAccess.displayName) has Full Disk Access", systemImage: "checkmark.circle.fill")
                     .font(JC.ui(JC.Size.body, weight: .medium)).foregroundStyle(JC.greenText)
             } else {
                 Text(FullDiskAccess.steps).font(JC.ui(JC.Size.small)).foregroundStyle(JC.secondaryStrong)

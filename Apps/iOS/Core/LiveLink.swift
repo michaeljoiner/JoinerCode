@@ -59,6 +59,7 @@ final class RemoteKitLink: MacLink {
 
     func connect() {
         Tailnet.shared.recoverIfFailed()
+        Tailnet.shared.resumed()   // before the redial, which waits for it
         transport.setForeground(true)
         guard !started else { return }
         started = true
@@ -97,6 +98,7 @@ final class RemoteKitLink: MacLink {
 
     /// Going to the background: stop keepalives; the connection drops on its own when iOS suspends us.
     func disconnect() {
+        Tailnet.shared.suspended()
         transport.setForeground(false)
     }
 

@@ -2,8 +2,9 @@ import SwiftUI
 import JoinerProtocol
 import JoinerTerminal
 
-/// An agent's terminal. Links and paths in its output open on ⌘-click, relative ones from the
-/// agent's own folder; while ⌘ is over one, where it goes shows in the bottom corner. It is the one
+/// An agent's terminal. Links, files and folders in its output open on ⌘-click, even while the agent has the
+/// mouse, and a title that shows no address opens what the agent linked there; ⇧⌘-click opens a page in
+/// the Browser panel. While ⌘ is over one, where it goes shows in the bottom corner. It is the one
 /// place to type to the agent. A picture pasted or dropped on it is written to the attachments folder
 /// and pastes as its path, and a file pastes as its path; Claude Code attaches an image path it sees
 /// in a paste (`TerminalPaste`).
@@ -48,6 +49,7 @@ struct AgentTerminal: View {
             .turnStart(store.live(id).turnMarkers.last { $0.kind == .start }.map { $0.promptID ?? "\($0.at.timeIntervalSince1970)" })
             .turnActive(inTurn)
             .onHoverLink { hoverLink = $0 }
+            .links(resolve: { await model.resolveLink(id, $0) }, openInApp: { model.openLinkedPage($0, from: id) })
             .onExit {
                 pool.attachEnded(runKey: run, key: key) {
                     guard let s = store.session(id) else { return false }

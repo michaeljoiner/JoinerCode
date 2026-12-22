@@ -69,7 +69,8 @@ struct OverviewView: View {
                  r.accountID.flatMap { id in model.store.accounts.first { $0.id == id }?.label },
                  r.useWorktree ? "own worktree" : nil].compactMap { $0 }.joined(separator: " \u{00B7} ")
             },
-            models: { s in model.harness(s.harnessID)?.models ?? [] })
+            models: { s in model.harness(s.harnessID)?.models ?? [] },
+            fullMessage: { id, clipped in await model.fullLastMessage(id, clipped: clipped) })
     }
 }
 
@@ -95,6 +96,9 @@ struct OverviewActions {
     var spawnMeta: @MainActor (SpawnRequest) -> String = { $0.harnessID }
     /// The models a failed agent's harness offers, for "Change model".
     var models: @MainActor (Session) -> [ModelChoice] = { _ in [] }
+    /// An agent's last message in full, for Details: sessions carry it cut to 280 characters. Nil when
+    /// it wasn't cut or can't be read.
+    var fullMessage: @MainActor (SessionID, String) async -> String? = { _, _ in nil }
 
     static let none = OverviewActions(openSession: { _ in }, openProject: { _ in },
                                       attention: { _, _ in }, resolve: { _, _ in })
@@ -110,14 +114,41 @@ struct OverviewBody: View {
     let actions: OverviewActions
     let live: @MainActor (SessionID) -> OverviewLive
     var canSend = true
+    /// The item that is open; its answers have the keyboard.
+    @State private var openID: String?
+    @State private var answered: [InboxQueue.Answered] = []
     @FocusState private var focusedCard: String?
 
-    /// "2 waiting, 3 working", as on the phones.
-    var summary: String { "\(snapshot.needs.count) waiting, \(working) working" }
+    /// "1 stopped, 3 working", as on the phones.
+    var summary: String { "\(snapshot.needs.count(where: \.stopsAgent)) stopped, \(working) working" }
 
     var body: some View {
+        // The first render has no state yet: the first item is the open one.
+        let ordered = InboxQueue.ordered(snapshot.needs)
+        let current = openID ?? ordered.first?.id
         VStack(alignment: .leading, spacing: JC.z(QI.Metric.space3)) {
             Text(summary).font(QI.Typo.secondary).foregroundStyle(QI.textMuted)
+            ForEach(InboxQueue.Section.allCases, id: \.self) { section in
+                let rows = InboxQueue.rows(section, needs: snapshot.needs, answered: answered)
+                if !rows.isEmpty {
+                    VStack(alignment: .leading, spacing: JC.z(2)) {
+                        Text(section.title).font(QI.Typo.secondary).foregroundStyle(QI.textMuted)
+                            .padding(.leading, JC.z(12)).padding(.bottom, JC.z(4))
+                            .accessibilityAddTraits(.isHeader)
+                        ForEach(rows) { row in
+                            switch row {
+                            case .answered(let a): InboxAnsweredRow(row: a)
+                            case .open(let need):
+                                let item = InboxItem(need: need, project: snapshot.projects[need.projectID], actions: actions, live: live)
+                                InboxQueueRow(item: item, open: need.id == current, canSend: canSend,
+                                         focus: NeedCardFocus(binding: $focusedCard, id: need.id, next: { openNext(after: need.id) }),
+                                         toggle: { open(need.id == current ? Self.none : need.id) },
+                                         answered: { note(need, item.spec.title, $0) })
+                            }
+                        }
+                    }
+                }
+            }
             if snapshot.needs.isEmpty {
                 VStack(spacing: JC.z(6)) {
                     Image(systemName: "tray").font(JC.ui(28)).foregroundStyle(QI.textMuted)
@@ -125,27 +156,44 @@ struct OverviewBody: View {
                     Text("Questions, approvals and failures show up here.").font(QI.Typo.secondary).foregroundStyle(QI.textMuted)
                 }
                 .frame(maxWidth: .infinity).padding(.vertical, JC.z(56))
-            } else {
-                VStack(alignment: .leading, spacing: JC.z(QI.Metric.space3)) {
-                    ForEach(snapshot.needs) { need in
-                        InboxCard(item: InboxItem(need: need, project: snapshot.projects[need.projectID], actions: actions, live: live),
-                                  canSend: canSend,
-                                  focus: NeedCardFocus(binding: $focusedCard, id: need.id, next: { focusNext(after: need.id) }))
-                    }
-                }
             }
         }
-        // The first card has the keyboard when the Inbox opens: 1 to 9 answer it, Tab moves on.
-        .onAppear { if focusedCard == nil { focusedCard = snapshot.needs.first?.id } }
-        .onChange(of: snapshot.needs.map(\.id)) { _, ids in
-            if let f = focusedCard, !ids.contains(f) { focusedCard = ids.first }
+        // The open item has the keyboard: 1 to 9 answer it, Tab opens the next.
+        .onAppear { if openID == nil { open(ordered.first?.id) } }
+        .onChange(of: ordered.map(\.id)) { old, ids in
+            guard let current = openID ?? old.first, current != Self.none else {
+                if old.isEmpty { open(ids.first) }
+                return
+            }
+            guard !ids.contains(current) else { return }
+            // The one that took its place, else the last.
+            let i = old.firstIndex(of: current) ?? 0
+            let next = old.dropFirst(i + 1).first { ids.contains($0) } ?? ids.last
+            open(next)
         }
     }
 
-    private func focusNext(after id: String) {
-        let ids = snapshot.needs.map(\.id)
+    /// Nothing is open: the user closed the item and nothing opens by itself.
+    private static let none = "-"
+
+    private func open(_ id: String?) {
+        openID = id
+        focusedCard = id == Self.none ? nil : id
+    }
+
+    private func openNext(after id: String) {
+        let ids = InboxQueue.ordered(snapshot.needs).map(\.id)
         guard let i = ids.firstIndex(of: id), !ids.isEmpty else { return }
-        focusedCard = ids[(i + 1) % ids.count]
+        open(ids[(i + 1) % ids.count])
+    }
+
+    /// Remembers what was answered, to show in place of the item once it's gone.
+    private func note(_ need: OverviewNeed, _ title: String, _ outcome: String) {
+        let rows = InboxQueue.rows(need.section, needs: snapshot.needs, answered: answered)
+        let i = rows.firstIndex { $0.id == need.id } ?? 0
+        answered.removeAll { $0.id == need.id }
+        answered.append(.init(id: need.id, section: need.section, after: i > 0 ? rows[i - 1].id : nil, title: title, outcome: outcome))
+        if answered.count > 20 { answered.removeFirst(answered.count - 20) }
     }
 }
 

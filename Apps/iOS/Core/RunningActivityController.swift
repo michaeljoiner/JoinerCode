@@ -16,6 +16,7 @@ final class RunningActivityController {
         let state = RunningAgentsAttributes.ContentState(
             running: snapshot.runningCount, needsYou: snapshot.needsYouCount,
             topTitle: snapshot.needsYou.first.map { $0.line ?? $0.title },
+            oldestAgent: snapshot.needsYou.first?.title, oldestSince: snapshot.needsYou.first?.since,
             since: snapshot.running.map(\.since).min())
         guard state.running + state.needsYou > 0 else { end(); return }
         guard state != last else { return }

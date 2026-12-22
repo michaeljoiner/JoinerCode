@@ -50,6 +50,13 @@ final class SurfaceChrome {
     var view: LinkClickView { stack.surfaceView }
     let sessionID: SessionID
     var linkDirectory: String?
+    var resolveLink: LinkResolving?
+    var openInApp: (@MainActor (URL) -> Void)?
+    /// Shows a line about a link where its address shows on hover; nil takes it away.
+    var onLinkNote: (@MainActor (String?) -> Void)?
+    /// Where the pointer last let go, from the top left.
+    var lastClick: CGPoint?
+    private var following: Task<Void, Never>?
     /// A view shows this surface (set by the host).
     var isShown = false
 
@@ -88,6 +95,7 @@ final class SurfaceChrome {
     func retire() {
         detach()
         previewTask?.cancel()
+        following?.cancel()
         dismissHints(refocus: false)
     }
 
@@ -228,24 +236,92 @@ final class SurfaceChrome {
     }
 
     private func open(_ hint: TerminalHint) {
+        let viewport = surface?.viewportText(scale: scale)
         dismissHints(refocus: true)
-        if hint.kind == .url {
-            if !LinkOpener.open(hint.text, base: linkDirectory) { TerminalSound.beep() }
-            return
+        let tap = viewport.flatMap { LinkFollowing.tap(rows: $0.rows, row: hint.row, column: hint.column) }
+        follow(tap, reported: hint.text, word: hint.kind == .path ? hint.text : nil, inApp: false)
+    }
+
+    // MARK: Following links
+
+    /// Opens what is at `point` (from the view's top left). `reported` is the link Ghostty found there, `word`
+    /// the word it sees; both only count when the daemon can't say.
+    func follow(at point: CGPoint, reported: String?, word: String?, inApp: Bool) {
+        follow(tap(at: point, reported: reported), reported: reported, word: word, inApp: inApp)
+    }
+
+    private func follow(_ tap: LinkTap?, reported: String?, word: String?, inApp: Bool) {
+        following?.cancel()
+        following = Task { [weak self] in
+            guard let found = await self?.target(tap, reported: reported, word: word), !Task.isCancelled, let self else { return }
+            switch found {
+            case .open(let t):
+                if inApp || TerminalLinkActions.isSaved(t.url), let openInApp = self.openInApp, TerminalLinkActions.isPage(t.url) { openInApp(t.url) } else if !LinkOpener.perform(t) { TerminalSound.beep() }
+            case .gone(let path): self.note("Not there any more: \(path)"); TerminalSound.beep()
+            case .nothing: if reported != nil { TerminalSound.beep() }
+            }
+        }
+    }
+
+    /// ⌘ with the right button: the link's menu, once it's known what the link is.
+    func showLinkMenu(at point: CGPoint, reported: String?, word: String?) {
+        let tap = tap(at: point, reported: reported)
+        following?.cancel()
+        following = Task { [weak self] in
+            guard let found = await self?.target(tap, reported: reported, word: word), !Task.isCancelled, let self else { return }
+            switch found {
+            case .open(let t):
+                TerminalLinkActions.menu(for: t, openInApp: self.openInApp)
+                    .popUp(positioning: nil, at: NSPoint(x: point.x, y: self.view.bounds.height - point.y), in: self.view)
+            case .gone(let path): self.note("Not there any more: \(path)")
+            case .nothing: break
+            }
+        }
+    }
+
+    private enum Found { case open(LinkOpener.Target), gone(String), nothing }
+
+    private func target(_ tap: LinkTap?, reported: String?, word: String?) async -> Found {
+        if let resolveLink, let tap {
+            switch await resolveLink(tap) {
+            case .target(let t):
+                if t.kind == .missing { return .gone(t.path ?? "") }
+                if let opens = LinkFollowing.opens(t) { return .open(opens) }
+            case .nothing: if reported == nil { return .nothing }
+            case .unavailable: break
+            }
         }
         let base = linkDirectory
-        let text = hint.text
-        Task.detached(priority: .userInitiated) {
-            let target = LinkOpener.resolveLoose(text, base: base)
-            await MainActor.run {
-                if let target { _ = LinkOpener.perform(target) } else { TerminalSound.beep() }
-            }
+        return await Task.detached(priority: .userInitiated) {
+            if let reported, let t = LinkOpener.resolve(reported, base: base) { return Found.open(t) }
+            if let word, let t = LinkOpener.resolveLoose(word, base: base) { return Found.open(t) }
+            return .nothing
+        }.value
+    }
+
+    private func tap(at point: CGPoint, reported: String?) -> LinkTap? {
+        guard let viewport = surface?.viewportText(scale: scale), viewport.cellSize.width > 0, viewport.cellSize.height > 0 else { return nil }
+        let row = Int(((point.y - viewport.origin.y) / viewport.cellSize.height).rounded(.down))
+        let column = Int(((point.x - viewport.origin.x) / viewport.cellSize.width).rounded(.down))
+        guard var tap = LinkFollowing.tap(rows: viewport.rows, row: row, column: column) else { return nil }
+        // An address that isn't written on screen came with the text (OSC 8), so it is the answer.
+        if let reported, !LinkFollowing.isVisible(reported, in: tap.rows) { tap.address = reported }
+        return tap
+    }
+
+    private func note(_ text: String) {
+        onLinkNote?(text)
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard let self, self.view.hoverLink == nil else { return }
+            self.onLinkNote?(nil)
         }
     }
 
     // MARK: Link menu and preview
 
-    /// Right-click on a link or a path that exists: Open, Reveal in Finder, Copy.
+    /// Right-click on a link or a path that exists: Open, Reveal in Finder, Copy. Only what the terminal can tell
+    /// at once; `showLinkMenu` asks the daemon.
     func linkMenu(at point: CGPoint) -> NSMenu? {
         guard let surface, !surface.hasSelection(), !surface.isMouseCaptured else { return nil }
         surface.sendMousePos(x: point.x, y: point.y)
@@ -253,7 +329,7 @@ final class SurfaceChrome {
         guard let raw, !raw.isEmpty else { return nil }
         let word = raw.trimmingCharacters(in: CharacterSet(charactersIn: ".,;!?)]}>…").union(.whitespaces))
         guard let target = LinkOpener.resolve(word, base: linkDirectory) else { return nil }
-        return TerminalLinkActions.menu(for: target)
+        return TerminalLinkActions.menu(for: target, openInApp: openInApp)
     }
 
     /// ⌘ over a link: a picture or PDF path gets a Quick Look preview by the pointer.

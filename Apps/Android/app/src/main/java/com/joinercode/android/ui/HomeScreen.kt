@@ -32,6 +32,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -63,7 +64,6 @@ fun HomeScreen(model: AppModel, link: MacLink, showTitle: Boolean = true) {
     val c = JC.c
     val readOnly by link.transport.readOnly.collectAsState()
     LoadTournaments(link, state)
-    val pages = showsPages(model, link, state)
     var query by rememberSaveable { mutableStateOf("") }
     var folded by remember { mutableStateOf(setOf<String>()) }
     var showHistory by remember { mutableStateOf(setOf<String>()) }
@@ -89,7 +89,6 @@ fun HomeScreen(model: AppModel, link: MacLink, showTitle: Boolean = true) {
                     unfocusedContainerColor = c.surface, focusedContainerColor = c.surface))
         }
         item { ConnectionLine(model, link, onlyWhenDown = true) }
-        if (pages && !searching) item(key = "pages") { PagesRow { openPages(model, link) } }
         tournamentItems(model, link, state, readOnly)
         for (g in groups) {
             val p = g.project
@@ -135,10 +134,12 @@ private fun ProjectHeader(model: AppModel, link: MacLink, state: StoreState, g: 
         .padding(start = 16.dp, end = 12.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         ProjectTile(p)
         Spacer(Modifier.width(QI.Metric.space3))
-        Text(p.name, Modifier.weight(1f, fill = false), color = c.text, style = QI.Typo.rowStrong, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Icon(if (folded) Icons.AutoMirrored.Filled.KeyboardArrowRight else Icons.Filled.KeyboardArrowDown,
-            if (folded) "Unfold" else "Fold", Modifier.padding(start = 2.dp).size(18.dp), tint = c.text2)
-        Spacer(Modifier.weight(1f))
+        // One share of the row for both, so the badge and "+" line up from project to project.
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            Text(p.name, Modifier.weight(1f, fill = false), color = c.text, style = QI.Typo.rowStrong, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Icon(if (folded) Icons.AutoMirrored.Filled.KeyboardArrowRight else Icons.Filled.KeyboardArrowDown,
+                if (folded) "Unfold" else "Fold", Modifier.padding(start = 2.dp).size(18.dp), tint = c.text2)
+        }
         when {
             needing > 0 -> Text("$needing", Modifier.clip(RoundedCornerShape(QI.Metric.radiusPill)).background(q.attention)
                 .padding(horizontal = 7.dp, vertical = 1.dp), color = q.onAttention, style = QI.Typo.badge)

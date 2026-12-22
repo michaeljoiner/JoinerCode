@@ -13,6 +13,8 @@ import com.joinercode.android.protocol.MessageDelivery
 import com.joinercode.android.protocol.TurnMarker
 import com.joinercode.android.protocol.Project
 import com.joinercode.android.protocol.Proposal
+import com.joinercode.android.protocol.DaemonFeature
+import com.joinercode.android.protocol.SavedPage
 import com.joinercode.android.protocol.ServerEvent
 import com.joinercode.android.protocol.Session
 import com.joinercode.android.protocol.Subagent
@@ -62,6 +64,12 @@ data class StoreState(
     val features: Set<String> = emptySet(),
     /** Tournament runs pushed with `tournamentUpdated`, newest first, at most 20. */
     val tournaments: List<TournamentRunSummary> = emptyList(),
+    /** The Showcase as last listed (`ClientStore.loadPages`) and kept up by events, newest first. Null until listed. */
+    val pages: List<SavedPage>? = null,
+    /** When a page was last saved, from the snapshot and `pageUpserted`. Null: none known, or an older computer. */
+    val latestPageAt: java.time.Instant? = null,
+    /** Pages were saved while this phone was away, so the list is asked for again. */
+    val pagesStale: Boolean = false,
 ) {
     /**
      * True when the daemon listed [feature]. A phone behind the gateway never sees the daemon's welcome, so
@@ -69,6 +77,11 @@ data class StoreState(
      * for it. Features without evidence stay off then.
      */
     fun supports(feature: String, evidence: Boolean = false) = if (features.isEmpty()) evidence else feature in features
+
+    /** The computer keeps a Showcase with types and versions. Behind the gateway there is no welcome, so a page time or version stands in. */
+    val seesShowcase: Boolean get() = supports(DaemonFeature.SHOWCASE, evidence = latestPageAt != null || pages.orEmpty().any { it.version != null })
+
+    fun page(id: String) = pages?.firstOrNull { it.id == id }
 
     /** Some session carries chat driver fields, so the daemon has chatDriversV2. */
     val seesChatDrivers: Boolean get() = sessions.any { it.driverCapabilities != null }
@@ -148,6 +161,9 @@ class ClientStore(private val sendEnvelope: (CommandEnvelope) -> Unit) {
                 host = event.state.host ?: s.host,
                 buildHosts = event.state.buildHosts ?: s.buildHosts,
                 remoteJobs = event.state.remoteJobs?.let(::newestFirst) ?: s.remoteJobs,
+                latestPageAt = event.state.latestPageAt ?: s.latestPageAt,
+                // Something was saved while this phone was away: list again when next asked.
+                pagesStale = s.pagesStale || ShowcaseList.savedSince(s.pages, event.state.latestPageAt),
             )
             is ServerEvent.ProjectUpserted -> s.copy(projects = s.projects.upsert(event.project) { it.id })
             is ServerEvent.ProjectRemoved -> s.copy(projects = s.projects.filter { it.id != event.id })
@@ -197,9 +213,26 @@ class ClientStore(private val sendEnvelope: (CommandEnvelope) -> Unit) {
             }
             is ServerEvent.BuildHosts -> s.copy(buildHosts = event.hosts)
             is ServerEvent.RemoteJobUpserted -> s.copy(remoteJobs = newestFirst(s.remoteJobs.upsert(event.job) { it.id }).take(MAX_JOBS))
+            is ServerEvent.PageUpserted -> s.copy(
+                latestPageAt = maxOf(s.latestPageAt ?: java.time.Instant.EPOCH, event.page.updatedAt),
+                pages = s.pages?.let { ShowcaseList.upserted(it, event.page) },
+            )
+            is ServerEvent.PageRemoved -> s.copy(pages = s.pages?.filter { it.id != event.id })
             is ServerEvent.Notification, is ServerEvent.RemoteJobOutput, is ServerEvent.Unknown -> s
         }
         _events.tryEmit(event)
+    }
+
+    /**
+     * Lists the Showcase. After the first time events keep it current, so this asks again only when [again] is
+     * set, the computer is an older one that sends no page events, or pages were saved while this phone was away.
+     */
+    suspend fun loadPages(again: Boolean = false): List<SavedPage> {
+        val s = _state.value
+        s.pages?.let { if (!again && !s.pagesStale && s.seesShowcase) return it }
+        val list = request(Command.ListPages, kotlinx.serialization.builtins.ListSerializer(SavedPage.serializer()), 20_000)
+        synchronized(this) { _state.value = _state.value.copy(pages = list, pagesStale = false) }
+        return list
     }
 
     /** Build computers and jobs fetched with `buildHosts` and `remoteJobs` (computers send them in the snapshot too). */
@@ -276,4 +309,17 @@ private inline fun <T> List<T>.upsert(item: T, id: (T) -> String): List<T> {
     if (i < 0) return this + item
     if (this[i] == item) return this
     return toMutableList().also { it[i] = item }
+}
+
+/** How the Showcase list follows events (ClientStore.swift). Pure, so the tests can pin it. */
+object ShowcaseList {
+    /** The page first, whatever place it had. */
+    fun upserted(pages: List<SavedPage>, page: SavedPage): List<SavedPage> = listOf(page) + pages.filter { it.id != page.id }
+
+    /** A snapshot that names a save newer than anything in the list held. */
+    fun savedSince(pages: List<SavedPage>?, latest: java.time.Instant?): Boolean {
+        if (pages == null || latest == null) return false
+        val newest = pages.maxOfOrNull { it.updatedAt } ?: return true
+        return latest.isAfter(newest)
+    }
 }

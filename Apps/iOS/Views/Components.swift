@@ -257,6 +257,14 @@ extension Date {
     var timeText: String { formatted(date: .omitted, time: .shortened) }
 }
 
+extension Date {
+    /// "now", "4m", "2h", "3d": an age in a row.
+    var compactAge: String {
+        let s = max(0, Int(Date.now.timeIntervalSince(self)))
+        return s < 60 ? "now" : s < 3600 ? "\(s / 60)m" : s < 86_400 ? "\(s / 3600)h" : "\(s / 86_400)d"
+    }
+}
+
 func relative(_ date: Date) -> String {
     let f = RelativeDateTimeFormatter()
     f.unitsStyle = .abbreviated

@@ -389,7 +389,7 @@ private actor Core {
             try? await Task.sleep(for: .seconds(10))
             if !Task.isCancelled { ch.close() }
         }
-        try await ch.send(.message(.hello(RemoteHello(appVersion: appVersion, resume: resume))))
+        try await ch.send(.message(.hello(RemoteHello(appVersion: appVersion, resume: resume, accepts: [RemoteHello.deflate]))))
         let first = try await ch.receiveFrame()
         guardTask.cancel()
         if case .message(.error(let reason)) = first, reason == RemoteMessage.notPairedReason {
@@ -429,9 +429,10 @@ private actor Core {
             // A channel error (decryption, framing, a closed socket) ends the connection. A message
             // this build can't decode (a newer Mac's event, say) is skipped, and its sequence number
             // still counts, so the resume after a reconnect doesn't send it again.
-            let data = try await ch.receive()
+            let received = try await ch.receive()
             liveness.inbound()
             lastInbound = .now
+            guard let data = try? RemoteFrame.unpacked(received) else { continue }
             let frame: RemoteFrame
             do {
                 frame = try RemoteFrame.decode(data)

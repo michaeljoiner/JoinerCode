@@ -129,11 +129,15 @@ extension JoinerToolRouter {
         guard FileManager.default.fileExists(atPath: path) else { throw ToolError("No flow file at \(path). List flows with flow_list.") }
         let device = try await appDevDevice(p, a, session)
         try requireAVD(device, "flow_run")
+        let env = try a.stringArray("env")
+        if let bad = env.first(where: { $0.prefixMatch(of: /[A-Za-z_][A-Za-z0-9_]*=/) == nil }) {
+            throw ToolError("env takes NAME=value entries; '\(bad.prefix(20))' isn't one.")
+        }
         return try await withAppDevHeavyJob(kind: .other, command: "maestro test \((file as NSString).lastPathComponent)", session: session, args: a, tool: "flow_run") {
             let out = TraceStore.defaultDirectory() + "/maestro-\(Int(Date().timeIntervalSince1970))"
             try FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
             let junit = out + "/report.xml", debug = out + "/debug"
-            var spec = CommandSpec("maestro", MaestroTool.testArguments(file: path, platform: p, device: device, junitPath: junit, debugDir: debug), timeout: 900)
+            var spec = CommandSpec("maestro", MaestroTool.testArguments(file: path, platform: p, device: device, junitPath: junit, debugDir: debug, env: env), timeout: 900)
             spec.currentDirectory = root
             let r = try await runner.run(spec)
             if r.timedOut { return .fail("maestro timed out after 900 s on \(file).") }
@@ -213,15 +217,20 @@ extension JoinerToolRouter {
             : try await run()
     }
 
+    /// Runs a flow that ends on the screen to capture.
+    func runCaptureFlow(_ flow: String, _ p: JoinerAppDev.DevicePlatform, device: String, project: String) async throws {
+        var spec = CommandSpec("maestro", ["--platform", p.rawValue, "--device", device, "test", flow], timeout: 600)
+        spec.currentDirectory = project
+        let r = try await runner.run(spec)
+        if r.exitCode != 0 { throw ToolError("flow \(flow) failed: " + String((r.err.isEmpty ? r.out : r.err).suffix(300))) }
+    }
+
     private func captureShot(_ s: StoreShot, udid: String, bundleID: String, project: String, maestro: Bool) async throws -> (path: String, warning: String?) {
         _ = try? await plainSim.terminate(udid, bundleID: bundleID)
         try await plainSim.setAppearance(udid, s.appearance)
         _ = try await plainSim.launch(udid, bundleID: bundleID, args: s.launchArguments)
         if let flow = s.screen.flow, maestro {
-            var spec = CommandSpec("maestro", ["--platform", "ios", "--device", udid, "test", flow], timeout: 600)
-            spec.currentDirectory = project
-            let r = try await runner.run(spec)
-            if r.exitCode != 0 { throw ToolError("flow \(flow) failed: " + String((r.err.isEmpty ? r.out : r.err).suffix(300))) }
+            try await runCaptureFlow(flow, .ios, device: udid, project: project)
         } else if let link = s.screen.deepLink {
             try await plainSim.openURL(udid, url: link)
         }

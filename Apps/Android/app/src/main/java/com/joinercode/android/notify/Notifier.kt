@@ -54,6 +54,10 @@ class Notifier(private val context: Context, private val model: AppModel) {
     /** Each computer's remote jobs at the last look, so a job that just failed or finished says so once. */
     private val lastJobs = HashMap<String, MutableMap<String, RemoteJob>>()
 
+    private val alerted: AlertedRequests = context.getSharedPreferences("alerted", Context.MODE_PRIVATE).let { p ->
+        AlertedRequests(p.getString("requests", null)) { p.edit().putString("requests", it).apply() }
+    }
+
     private val allowed: Boolean
         get() = context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
@@ -61,7 +65,7 @@ class Notifier(private val context: Context, private val model: AppModel) {
         val c = link.computer.value
         val posting = !model.foreground && c.notifications
         when (event) {
-            is ServerEvent.AttentionRaised -> if (posting && event.attention.asksOwner) postAttention(c, event.attention, state)
+            is ServerEvent.AttentionRaised -> if (event.attention.asksOwner) announce(c, event.attention, state, posting)
             is ServerEvent.AttentionResolved -> manager.cancel(tag(c.id, event.id), ID_ATTENTION)
             is ServerEvent.ProposalUpserted -> {
                 val p = event.proposal
@@ -78,9 +82,22 @@ class Notifier(private val context: Context, private val model: AppModel) {
                 val open = event.state.attention.map { tag(c.id, it.id) }.toSet()
                 manager.activeNotifications.filter { it.id == ID_ATTENTION && it.tag?.startsWith(tag(c.id, "")) == true && it.tag !in open }
                     .forEach { manager.cancel(it.tag, ID_ATTENTION) }
+                // Requests raised while it was down.
+                event.state.attention.filter { it.asksOwner }.forEach { announce(c, it, state, posting) }
             }
             else -> Unit
         }
+    }
+
+    /**
+     * One alert per request, across reconnects. A request that comes again (its next question, a replay) only
+     * updates a notification that is still showing. With the app in front it counts as seen.
+     */
+    private fun announce(c: Computer, a: Attention, state: StoreState, posting: Boolean) {
+        val tag = tag(c.id, a.id)
+        val first = alerted.first(tag)
+        if (!posting) return
+        if (first || manager.activeNotifications.any { it.id == ID_ATTENTION && it.tag == tag }) postAttention(c, a, state)
     }
 
     /**
@@ -149,13 +166,14 @@ class Notifier(private val context: Context, private val model: AppModel) {
         val s = state.session(a.sessionID)
         val title = listOfNotNull(s?.let { state.project(it.projectID)?.name }, s?.displayTitle).joinToString(" · ").ifEmpty { "An agent" }
         val summary = RequestSummary.of(a)
-        val body = listOfNotNull(summary.verb + ":", summary.title, shadeText(summary.body)).joinToString(" ")
+        val body = shadeBody(summary)
         val b = Notification.Builder(context, CH_NEEDS)
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle(title)
-            .setContentText(body)
+            .setContentText(summary.rowTitle)
             .setStyle(Notification.BigTextStyle().bigText(body))
             .setCategory(Notification.CATEGORY_MESSAGE)
+            .setOnlyAlertOnce(true)
             .setAutoCancel(true)
             .setContentIntent(openIntent(c.id, a.sessionID, a.id, null, tag(c.id, a.id).hashCode()))
         computerLabel(c)?.let { b.setSubText(it) }
@@ -203,21 +221,24 @@ class Notifier(private val context: Context, private val model: AppModel) {
     }
 
     /** The ongoing notification of Stay connected: the one computer by name, or how many. */
-    fun linkNotification(names: List<String>, running: Int = 0, needing: Int = 0, topTitle: String? = null): Notification =
+    fun linkNotification(names: List<String>, running: Int = 0, needing: Int = 0, oldest: String? = null, since: Instant? = null): Notification =
         Notification.Builder(context, CH_LINK)
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle(when {
-                needing > 0 -> if (needing == 1) "1 agent needs you" else "$needing agents need you"
+                needing > 0 -> "$needing stopped" + if (running > 0) " · $running working" else ""
                 running > 0 -> if (running == 1) "1 agent running" else "$running agents running"
                 else -> when (names.size) { 0 -> "Stay connected"; 1 -> "Connected to ${names[0]}"; else -> "Connected to ${names.size} computers" }
             })
             .setContentText(when {
-                needing > 0 && topTitle != null -> topTitle
+                needing > 0 && oldest != null -> "Oldest: $oldest"
                 running > 0 || needing > 0 -> when (names.size) { 1 -> "On ${names[0]}"; else -> "On ${names.size} computers" }
                 else -> "Tells you when an agent needs you. Turn off in Settings."
             })
             .setContentIntent(openIntent(null, null, null, null, 0))
             .setOngoing(true)
+            // Android shows and moves the age itself.
+            .setShowWhen(needing > 0 && since != null)
+            .setWhen(since?.toEpochMilli() ?: 0)
             .build()
 
     companion object {
@@ -225,8 +246,9 @@ class Notifier(private val context: Context, private val model: AppModel) {
         fun tag(computerID: String, id: String) = "$computerID/$id"
 
         /**
-         * The buttons a request gets in the shade (at most three). Deny is always safe. Allow and Always allow
-         * only for low-risk requests, as on iOS; the rest open the app, where the fingerprint is asked for.
+         * The buttons a request gets in the shade (at most three). Deny is always safe. Allow only for low-risk
+         * requests, as on iOS; the rest open the app, where the fingerprint is asked for. Always allow is only in
+         * the app, where its exact rule fits.
          * A question with one answer to pick gets its choices; one with several, or none, opens the app.
          */
         fun shadeActions(a: Attention): List<Pair<AttentionOption, String>> {
@@ -235,13 +257,16 @@ class Notifier(private val context: Context, private val model: AppModel) {
                 return listOfNotNull(
                     b.deny?.let { it.copy(label = it.label.ifEmpty { "Deny" }) to "deny" },
                     b.allow?.takeIf { a.isLowRisk }?.let { it.copy(label = it.label.ifEmpty { "Allow" }) to "allow" },
-                    b.always?.takeIf { a.isLowRisk }?.let { it.copy(label = it.label.ifEmpty { "Always allow" }) to "allow" },
                 )
             }
             val q = QuestionChoices(a)
             if (q.multiSelect || q.rows.isEmpty() || q.rows.size > 3) return emptyList()
             return q.rows.map { it.option.copy(label = it.label) to "answer" }
         }
+
+        /** What it wants, why, then the exact command or file, each on its line. */
+        fun shadeBody(s: RequestSummary): String =
+            listOfNotNull(s.headline, s.reason, shadeText(s.body)).filter { it.isNotBlank() }.joinToString("\n")
 
         private fun shadeText(b: RequestSummary.Body?): String? = when (b) {
             is RequestSummary.Body.Command -> b.text

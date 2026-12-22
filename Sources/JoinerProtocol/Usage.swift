@@ -226,12 +226,14 @@ public enum UsagePricing {
         }
     }
 
-    public static let pricesDate = "2026-11-11"
+    public static let pricesDate = "2026-12-21"
 
     /// Matched against the model id, lowercased with dots turned into dashes ("claude-opus-5-5").
     static let table: [(match: String, label: String, price: Price)] = [
         ("fable-5-2", "Fable 5.2", Price(input: 8, output: 40, cacheRead: 0.20)),
+        ("opus-5-6", "Opus 5.6", Price(input: 4, output: 20, cacheRead: 0.20)),
         ("opus-5-5", "Opus 5.5", Price(input: 4, output: 20, cacheRead: 0.20)),
+        ("sonnet-5-6", "Sonnet 5.6", Price(input: 2, output: 10, cacheRead: 0.10)),
         ("sonnet-5-5", "Sonnet 5.5", Price(input: 2, output: 10, cacheRead: 0.10)),
         ("haiku-5-5", "Haiku 5.5", Price(input: 0.10, output: 0.50, cacheRead: 0.01)),
     ]

@@ -100,6 +100,7 @@ public final class HarnessRegistry: Sendable {
                                    installed: installed, installedVersion: installed ? iv[m.id] : nil,
                                    latestVersion: lv[m.id], lastCheckedAt: ca[m.id],
                                    statusStrategy: m.statusStrategy, supportsAccounts: m.supportsAccounts)
+            info.canCoordinate = CoordinatorHarness.supports(m.id)
             if let opts = m.modelOptions {
                 let fixed = Set(opts.models.map(\.id))
                 let models = opts.models + (listed[m.id] ?? []).filter { !fixed.contains($0.id) }
@@ -252,12 +253,13 @@ public final class HarnessRegistry: Sendable {
     ///   - sessionInstructions: JoinerCode's rules for this session, added the way the manifest's
     ///     `instructions` says (system prompt flag, Codex developer instructions, OpenCode instructions file).
     ///   - skills: the skill pack, placed the way the manifest's `skills` says.
+    ///   - lean: what a Claude session leaves out of its listings (`ClaudeLeanStart`). Nil: nothing.
     ///   - compactWindow: auto-compact window in tokens, passed with `ModelOptions.compactArgs`. Nil: none.
     public func launchSpec(session: Session, project: Project, account: Account?, initialPrompt: String?,
                            joinerCLIPath: String, mcpServerCommand: [String]? = nil, port: Int? = nil,
                            resumeConversationID: String? = nil, fork: Bool = false,
                            sessionInstructions: String? = nil, skills: [SkillFile] = [],
-                           compactWindow: Int? = nil,
+                           compactWindow: Int? = nil, lean: ClaudeLeanStart? = nil,
                            httpHook: (baseURL: String, token: String)? = nil) throws -> LaunchSpec {
         guard let m = manifest(session.harnessID) else { throw HarnessError.unknownHarness(session.harnessID) }
         guard let exe = resolveExecutable(m.id) else { throw HarnessError.notInstalled(m.id) }
@@ -265,6 +267,9 @@ public final class HarnessRegistry: Sendable {
         if let account, let why = account.refusal(for: m.id) {
             throw HarnessError.accountNotAllowed("\(account.label) can't be used with \(m.displayName). \(why)")
         }
+
+        // Never a coordinator that could write: an agent without a fence doesn't start as one.
+        if session.isCoordinator, let why = CoordinatorHarness.refusal(m.id, name: m.displayName) { throw HarnessError.io(why) }
 
         let cwd = session.cwd.isEmpty ? project.rootPath : session.cwd
         let sessionDir = paths.sessionDir(session.id)
@@ -317,14 +322,16 @@ public final class HarnessRegistry: Sendable {
             prepareClaudeGlobalConfig(account: account, harness: m.id, cwd: cwd, computerUse: computerUse,
                                       chrome: capabilities.contains(HarnessCapabilities.claudeChrome.id))
             let url = sessionDir.appending(path: "claude-settings.json")
-            try Self.write(Self.claudeSettings(joinerCLIPath: joinerCLIPath, sessionID: session.id, sessionDir: sessionDir.path,
+            var settings = Self.claudeSettings(joinerCLIPath: joinerCLIPath, sessionID: session.id, sessionDir: sessionDir.path,
                                                attachmentsDir: paths.attachmentsDir.path, theme: look?.themeSetting,
-                                               deniedTools: computerUse ? [] : [Self.computerUseToolRule], httpHook: httpHook), to: url)
+                                               deniedTools: computerUse ? [] : [Self.computerUseToolRule], httpHook: httpHook)
+            lean?.apply(to: &settings)
+            try Self.write(settings, to: url)
             if httpHook != nil { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path) }
             vars["settingsPath"] = url.path; generated.append(url.path)
         }
         // Literal arguments added around the template-expanded ones (their text may contain braces).
-        let capabilityPieces = HarnessCapabilities.launchPieces(for: m.id, enabled: capabilities)
+        var capabilityPieces = HarnessCapabilities.launchPieces(for: m.id, enabled: capabilities)
         var leadingArgs: [String] = [], trailingArgs: [String] = []
         for (k, v) in capabilityPieces.env { extraEnv[k] = v }
         var opencodeSkillDirs: [String] = []
@@ -356,8 +363,14 @@ public final class HarnessRegistry: Sendable {
                 do { try Data(instructions.utf8).write(to: url, options: .atomic) }
                 catch { throw HarnessError.io("Cannot write \(url.path): \(error.localizedDescription)") }
                 opencodeInstructionFiles.append(url.path); generated.append(url.path)
-            case .none: break
+            case .none:
+                // Pi takes the same flag as Claude. Its workers run without JoinerCode's text; a coordinator can't.
+                if session.isCoordinator, m.id == "pi" { trailingArgs += ["--append-system-prompt", instructions] }
             }
+        }
+        if session.isCoordinator, m.id == "pi" {
+            // In place of the capability's `--tools`, which adds to the default tools (bash, edit, write).
+            capabilityPieces.args = CoordinatorFence.piArgs()
         }
         switch m.mcp {
         case .codexConfigOverrides:
@@ -373,6 +386,7 @@ public final class HarnessRegistry: Sendable {
             if !opencodeInstructionFiles.isEmpty { cfg["instructions"] = opencodeInstructionFiles }
             if !opencodeSkillDirs.isEmpty { cfg["skills"] = opencodeSkillDirs }
             if let model = m.modelOptions?.configModel(model: session.model, effort: session.effort) { cfg["model"] = model }
+            if session.isCoordinator { CoordinatorFence.opencode2(&cfg) }
             if let data = try? JSONSerialization.data(withJSONObject: cfg, options: [.sortedKeys, .withoutEscapingSlashes]) {
                 extraEnv["OPENCODE_CONFIG_CONTENT"] = String(decoding: data, as: UTF8.self)
             }
@@ -388,6 +402,9 @@ public final class HarnessRegistry: Sendable {
         var env: [String: String] = [:]
         for (k, v) in m.env { if let s = Template.substitute(v, vars) { env[k] = s } }
         for (k, v) in extraEnv { env[k] = v }
+        if session.isCoordinator, m.id == "codex" {
+            leadingArgs += CoordinatorFence.codexArgs(others: try CoordinatorFence.codexServers(executable: exe, environment: env, cwd: cwd))
+        }
         env["JOINER_SESSION_ID"] = session.id
         env["JOINER_PROJECT_ID"] = project.id
         env["JOINER_CLI"] = joinerCLIPath

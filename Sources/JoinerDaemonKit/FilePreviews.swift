@@ -45,6 +45,7 @@ extension Daemon {
     func previewRoots(for s: Session) -> [String] {
         Self.previewRoots([s.cwd, s.worktree?.path, projects[s.projectID]?.rootPath, AttachmentFolder.url.path])
             + writtenFiles(s.id).map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
+            + (linkHub[s.id]?.grants.roots ?? [])
     }
 
     /// The file a path names: `~`, `file://` and paths relative to `base` resolved, symlinks too.
@@ -58,7 +59,8 @@ extension Daemon {
     struct PreviewError: Error { var message: String }
 
     /// Reads and encodes one preview. Runs off the daemon queue.
-    static func buildPreview(_ raw: String, base: String, roots: [String]) -> Result<FilePreview, PreviewError> {
+    /// `maxPixels` scales down the pictures put into a page.
+    static func buildPreview(_ raw: String, base: String, roots: [String], maxPixels: Int? = nil) -> Result<FilePreview, PreviewError> {
         let url = previewURL(raw, base: base)
         guard previewAllowed(url, roots: roots) else { return .failure(PreviewError(message: "That file can't be previewed from here.")) }
         // No known extension: text when the start reads as UTF-8 with no NUL bytes, else the bytes as a file.
@@ -80,7 +82,7 @@ extension Daemon {
             if file.total > previewTextCap { out.truncated = true }
             if kind == .html, media == "text/html" {
                 text = inlineLocalAssets(text, folder: url.deletingLastPathComponent(), roots: roots)
-                text = inlineLocalImages(text, folder: url.deletingLastPathComponent(), roots: roots)
+                text = inlineLocalImages(text, folder: url.deletingLastPathComponent(), roots: roots, maxPixels: maxPixels)
             }
             out.text = text
         }
@@ -105,11 +107,11 @@ extension Daemon {
         return ["/private/tmp", "/tmp"] + user
     }()
 
-    /// Reads at most `cap` bytes of the regular file at `url`. The check is made again on the path of
+    /// Reads at most `cap` bytes, from `offset`, of the regular file at `url`. The check is made again on the path of
     /// the descriptor actually opened, so a link swapped in after `previewAllowed` can't redirect the
     /// read; FIFOs and devices are refused (a FIFO would block the queue, a device never ends).
     /// `total` is the file's size.
-    static func readConfined(_ url: URL, roots: [String], cap: Int) -> (data: Data, total: Int)? {
+    static func readConfined(_ url: URL, roots: [String], cap: Int, from offset: Int = 0) -> (data: Data, total: Int)? {
         let fd = Darwin.open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { return nil }
         defer { Darwin.close(fd) }
@@ -122,13 +124,13 @@ extension Daemon {
         for alias in ["/private/tmp/", "/private/var/"] where real.hasPrefix(alias) { real.removeFirst("/private".count) }
         guard previewAllowed(URL(fileURLWithPath: real), roots: roots) else { return nil }
         let total = Int(st.st_size)
-        let want = max(0, min(total, cap))
+        let want = max(0, min(total - max(0, offset), cap))
         var data = Data(count: want)
         var got = 0
         let ok = data.withUnsafeMutableBytes { raw -> Bool in
             guard let base = raw.baseAddress else { return true }
             while got < want {
-                let n = Darwin.read(fd, base + got, want - got)
+                let n = Darwin.pread(fd, base + got, want - got, off_t(max(0, offset) + got))
                 if n < 0 { if errno == EINTR { continue }; return false }
                 if n == 0 { break }
                 got += n
@@ -182,7 +184,12 @@ extension Daemon {
         let css = /<link\b[^>]*?\brel=["']?stylesheet["']?[^>]*?\bhref=(["'])([^"']+?\.css)\1[^>]*>|<link\b[^>]*?\bhref=(["'])([^"']+?\.css)\3[^>]*?\brel=["']?stylesheet["']?[^>]*>/
             .ignoresCase()
         for m in out.matches(of: css).reversed() {
-            guard let rel = m.output.2 ?? m.output.4, let body = read(String(rel)) else { continue }
+            guard let rel = m.output.2 ?? m.output.4, var body = read(String(rel)) else { continue }
+            // Its pictures are named from where it sits; the page's own folder is what counts once it's inline.
+            let sub = (String(rel) as NSString).deletingLastPathComponent
+            if !sub.isEmpty {
+                body.replace(/url\(\s*(["']?)([^"':()\/#][^"':()]*)\1\s*\)/) { "url(\($0.output.1)\(sub)/\($0.output.2)\($0.output.1))" }
+            }
             out.replaceSubrange(m.range, with: "<style>\n" + body.replacingOccurrences(of: "</style", with: "<\\/style") + "\n</style>")
         }
         let js = /<script\b([^>]*?)\bsrc=(["'])([^"']+?\.m?js)\2([^>]*)>\s*<\/script>/.ignoresCase()
@@ -195,23 +202,54 @@ extension Daemon {
         return out
     }
 
-    /// `<img src="cards/x.png">` and the like become data URIs, so the page shows its pictures on a
-    /// device that can't reach the Mac's files. Stops inlining past the data cap. Each picture's
-    /// symlinks are resolved before the check, so a link can't pull in a file from elsewhere.
-    static func inlineLocalImages(_ html: String, folder: URL, roots: [String]) -> String {
-        var out = html
-        var budget = previewDataCap
-        let pattern = /src=(["'])([^"':]+?\.(?:png|jpe?g|gif|webp|svg))\1/
-        for m in html.matches(of: pattern).reversed() {
-            let rel = String(m.output.2)
-            let file = folder.appendingPathComponent(rel).standardizedFileURL.resolvingSymlinksInPath()
-            guard budget > 0, previewAllowed(file, roots: roots), let (_, media) = FilePreview.kind(forExtension: file.pathExtension),
-                  let read = readConfined(file, roots: roots, cap: budget), read.total < budget else { continue }
-            let data = read.data
-            budget -= data.count
-            let q = String(m.output.1)
-            out.replaceSubrange(m.range, with: "src=\(q)data:\(media);base64,\(data.base64EncodedString())\(q)")
+    /// The file a page's address points at: relative to `folder`, absolute, or `file://`. Symlinks are
+    /// resolved here, so a link can't pull in a file from elsewhere. Nil for the web and other schemes.
+    static func localFile(_ ref: String, folder: URL) -> URL? {
+        if ref.lowercased().hasPrefix("file:") {
+            guard let u = URL(string: ref), u.isFileURL else { return nil }
+            return u.standardizedFileURL.resolvingSymlinksInPath()
         }
-        return out
+        guard !ref.contains(":"), !ref.hasPrefix("//"), !ref.isEmpty else { return nil }
+        func url(_ p: String) -> URL {
+            (p.hasPrefix("/") ? URL(fileURLWithPath: p) : folder.appendingPathComponent(p)).standardizedFileURL.resolvingSymlinksInPath()
+        }
+        let plain = url(ref)
+        if !FileManager.default.fileExists(atPath: plain.path), let decoded = ref.removingPercentEncoding, decoded != ref { return url(decoded) }
+        return plain
+    }
+
+    /// A picture file as a data URI, scaled down to `maxPixels` when set. Nil when it may not be read, isn't
+    /// a picture, or doesn't fit `budget`, which it's taken from.
+    static func pictureURI(_ file: URL, roots: [String], maxPixels: Int?, budget: inout Int) -> String? {
+        guard budget > 0, previewAllowed(file, roots: roots), let (_, media) = FilePreview.kind(forExtension: file.pathExtension),
+              media.hasPrefix("image/") else { return nil }
+        if let maxPixels, let small = ScaledPictures.shared.scaled(file, roots: roots, maxPixels: maxPixels) {
+            guard small.data.count < budget else { return nil }
+            budget -= small.data.count
+            return "data:\(small.mediaType);base64,\(small.data.base64EncodedString())"
+        }
+        guard let read = readConfined(file, roots: roots, cap: budget), read.total < budget else { return nil }
+        budget -= read.data.count
+        return "data:\(media);base64,\(read.data.base64EncodedString())"
+    }
+
+    /// `<img src="cards/x.png">`, `poster=` and CSS `url(bg.png)` become data URIs, so the page shows its
+    /// pictures on a device that can't reach the Mac's files. Stops inlining past the data cap.
+    static func inlineLocalImages(_ html: String, folder: URL, roots: [String], maxPixels: Int? = nil) -> String {
+        var budget = previewDataCap
+        let tags = /\b(?:src|poster)=(["'])((?:file:)?[^"':<>]+?\.(?:png|jpe?g|gif|webp|svg|heic))\1/.ignoresCase()
+        let styles = /url\(\s*(["']?)((?:file:)?[^"':()<>]+?\.(?:png|jpe?g|gif|webp|svg|heic))\1\s*\)/.ignoresCase()
+        let found = html.matches(of: tags).map { ($0.output.2.startIndex..<$0.output.2.endIndex, String($0.output.2)) }
+            + html.matches(of: styles).map { ($0.output.2.startIndex..<$0.output.2.endIndex, String($0.output.2)) }
+        // Put together front to back: replacing in place would move the whole page once per picture.
+        var out = "", at = html.startIndex
+        for (range, ref) in found.sorted(by: { $0.0.lowerBound < $1.0.lowerBound }) where range.lowerBound >= at {
+            guard let file = localFile(ref.replacingOccurrences(of: "&amp;", with: "&"), folder: folder),
+                  let uri = pictureURI(file, roots: roots, maxPixels: maxPixels, budget: &budget) else { continue }
+            out += html[at..<range.lowerBound]
+            out += uri
+            at = range.upperBound
+        }
+        return out + html[at...]
     }
 }

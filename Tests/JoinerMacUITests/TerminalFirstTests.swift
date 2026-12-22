@@ -28,7 +28,7 @@ import JoinerTerminal
         #expect(s.tool == "Bash")
         #expect(s.body == .command("swift test --filter Charge"))
         #expect(s.note == nil)
-        #expect(AttentionCard.headline(a, s) == "Bash wants to run a command")
+        #expect(AttentionCard.headline(a, s).hasPrefix("Run "))
     }
 
     @Test func bashAsAStep() {
@@ -49,7 +49,7 @@ import JoinerTerminal
         #expect(path == "Sources/Billing/Charge.swift")
         #expect(diff.map(\.kind) == [.hunk, .context, .removed, .added, .added])
         #expect(diff[2].text == "try await bill(order)")
-        #expect(AttentionCard.headline(a, s) == "Edit wants to change a file")
+        #expect(AttentionCard.headline(a, s).hasPrefix("Change "))
     }
 
     @Test func aHookCardSaysWhatItIsAbout() {

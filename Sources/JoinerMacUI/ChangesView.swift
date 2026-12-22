@@ -450,10 +450,16 @@ struct ChangesView: View {
     // MARK: Sources and rewind
 
     private var sourcePicker: some View {
-        Picker("Source", selection: $source) {
+        let picker = Picker("Source", selection: $source) {
             ForEach(ChangesSource.allCases) { Text($0.title).tag($0) }
         }
-        .pickerStyle(.segmented).labelsHidden()
+        .labelsHidden()
+        // The four segments need about 360 points and won't shrink; in a narrower pane they pushed the whole
+        // list out past both its edges, so it becomes a menu there.
+        return ViewThatFits(in: .horizontal) {
+            picker.pickerStyle(.segmented)
+            picker.pickerStyle(.menu).frame(maxWidth: .infinity, alignment: .leading)
+        }
         .padding(EdgeInsets(top: 0, leading: 0, bottom: 8, trailing: 0))
         .onChange(of: source) { _, _ in selected = nil; lines = []; rewindStatus = nil }
     }

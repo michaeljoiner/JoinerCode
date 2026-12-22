@@ -105,6 +105,18 @@ private final class FakeVerifier: @unchecked Sendable {
         #expect(CoordinationPrompts.scoutHandoff(scoutAgent: false, taskNumber: nil).contains("read the code"))
     }
 
+    /// The full suite runs once: by JoinerCode when it will verify with a test command, else by the worker.
+    @Test func workersLeaveTheFullSuiteToTheVerifierOnlyWhenItRunsOne() {
+        let worker = Session(id: "s", projectID: "p", harnessID: "claude", title: "t", cwd: "/tmp", role: .worker)
+        for none in [nil, "", "  "] {
+            #expect(CoordinationPrompts.suffix(for: worker, testCommand: none).contains("Run the full test suite once, at the end."))
+        }
+        let own = CoordinationPrompts.suffix(for: worker, testCommand: "make test")
+        #expect(own.contains("(make test)") && own.contains("don't run them first"))
+        let lead = Session(id: "c", projectID: "p", harnessID: "claude", title: "t", cwd: "/tmp", role: .coordinator)
+        #expect(!CoordinationPrompts.suffix(for: lead, testCommand: "make test").contains("make test"))
+    }
+
     @Test func spawnAddsTheScoutStepUnlessSkipped() throws {
         let log = PromptLog()
         let dir = FileManager.default.temporaryDirectory.appending(path: "jc\(UInt32.random(in: 0..<1_000_000))")

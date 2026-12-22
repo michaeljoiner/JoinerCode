@@ -106,9 +106,9 @@ extension ToolGroup {
         case .android: "Android emulator: boot, install, launch, keys, swipes, deep links, snapshots."
         case .browser: "Headless Chrome per agent: open, snapshot with refs, click, fill, console, network, screenshots, emulation, dev-server previews."
         case .appStore: "App Store Connect: apps, builds, TestFlight, listing text, reviews, listing lint and preview."
-        case .joiner: "Reach the user: notifications, blocking questions and pages they can open on their phone."
+        case .joiner: "Reach the user: notifications, blocking questions and the Showcase (pages, plans and screenshots they can open on any device)."
         case .coordination: "Other agents: peers, board tasks, file claims, messages, proposals."
-        case .workspace: "Your own changes and pull request status."
+        case .workspace: "Your own changes, pull request status and the project's verify recipe."
         case .computer: "Mac apps in the background: accessibility tree with refs, window screenshots, click, type, keys, scroll, menus, waits. Never moves the owner's cursor."
         }
     }
@@ -135,10 +135,10 @@ public enum ToolGuide {
 
     public static let help = makeTool(
         helpName, "JoinerCode tool guide", .joiner,
-        "Index of every JoinerCode tool and workflow skill. No arguments: groups, tool names and skills. query: search tools by words (\"deep link\", \"console errors\"). tool: full description and parameters of one tool. group: that group's tools with one line each; add load true to add them to your tool list. skill: a workflow guide (joiner-ios-simulator, joiner-browser, ...). Instant, no side effects.",
+        "Finds JoinerCode tools and workflow guides. No arguments: the whole index. query searches by words (\"deep link\"), tool gives one tool's parameters, group lists a group, skill reads a guide.",
         [str("query", "Words describing what you want to do."), str("tool", "Exact tool name."),
          str("group", "Group name: system, ios, xcode, mobile, android, browser, appstore, user, coordination, workspace, computer."),
-         bool("load", "With group: also add the group's tools to your tool list."), str("skill", "Skill name.")],
+         bool("load", "With group: add its tools to your list."), str("skill", "Skill name.")],
         .readOnlyTool, timeout: 10)
 
     public static let call = makeTool(
@@ -150,16 +150,16 @@ public enum ToolGuide {
 
     public static let batch = makeTool(
         batchName, "Run a pipeline or parallel fan-out of JoinerCode tools in one turn", .joiner,
-        "Runs up to 20 JoinerCode tools in a single call, eliminating model round-trips for multi-step device, browser or build workflows. Set parallel: true for concurrent read-only probes. In sequential mode, string arguments may reference prior outputs with $prev, $prev.json.<path>, $step.<aliasOrIndex> or $step.<aliasOrIndex>.json.<path> (e.g. $step.sims.json.simulators[0].udid). Default output mode 'summary' keeps intermediate noise out of context.",
-        [prop("array", "steps", "Ordered list of tool calls: each object has 'tool' (string), optional 'arguments' (object) and optional 'as' (short name for $step.<name>).", req: true,
+        "Runs up to 20 JoinerCode tools in one call, for multi-step device, browser or build work. In order, string arguments can use earlier results: $prev, $step.<as or index>, or a field with $step.sims.json.simulators[0].udid.",
+        [prop("array", "steps", "Tool calls, in order.", req: true,
               extra: ["items": obj([
-                  str("tool", "Tool name to invoke.", req: true),
-                  prop("object", "arguments", "Tool arguments object.", req: false),
-                  str("as", "Optional step alias for later $step.<as> references."),
+                  str("tool", "Tool name.", req: true),
+                  prop("object", "arguments", "Its arguments.", req: false),
+                  str("as", "Name for $step.<as>."),
               ])]),
-         bool("parallel", "Run all steps concurrently instead of sequentially. Ideal for read-only probes (system_status, sim_list, peers_list, changes_list). Default false."),
-         bool("stopOnError", "In sequential mode, stop on the first failing step. Default true."),
-         str("output", "What to return: 'summary' (default: brief earlier steps + full final step), 'last' (final step only) or 'all' (every step in full).", oneOf: ["summary", "last", "all"])],
+         bool("parallel", "Run all steps at once. For read-only calls."),
+         bool("stopOnError", "Stop at the first failure (default true)."),
+         str("output", "summary (default): the last step in full, the others in brief.", oneOf: ["summary", "last", "all"])],
         .mutating, timeout: 3700)
 
     // MARK: Rendering
@@ -262,13 +262,13 @@ public enum ToolGuide {
         case .core:
             s += " Only the common tools are listed. joiner_help indexes and searches all of them; joiner_call runs any tool by name; joiner_batch chains multi-step flows in one turn."
         case .full:
-            s += " joiner_help indexes and searches every tool; joiner_batch chains multi-step flows in one turn."
+            s += " joiner_help finds any tool; joiner_batch chains steps in one call."
         }
         if !skills.isEmpty {
-            s += " Workflow skills: " + skills.map(\.name).joined(separator: ", ") + " (read with joiner_help {skill})."
+            s += " Workflow guides (joiner_help {skill}): " + skills.map { $0.name.hasPrefix("joiner-") ? String($0.name.dropFirst(7)) : $0.name }.joined(separator: ", ") + "."
         }
         s += " Prefer accessibility trees (ui_tree, browser_snapshot) over screenshots for reading screens."
-        s += " When the user asks for an HTML page, report or artifact, write the file and call page_save so they can open it on their phone."
+        s += " When the user asks for a plan, report, preview, page, artifact or screenshots to look at, save it with page_save: it opens on their Mac and phone."
         if !host.summary.isEmpty { s += " " + host.summary }
         return s
     }

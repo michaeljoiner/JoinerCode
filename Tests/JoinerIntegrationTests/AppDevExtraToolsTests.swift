@@ -23,8 +23,9 @@ private let axeJSON = """
         #expect(tree.ok && text(tree).contains("- Button \"Sign in\" [id=sign_in] [ref=e1] (20,200,360,50)"))
         let tap = await router.call(sessionID: "s", name: "ui_tap", argumentsJSON: #"{"platform":"ios","device":"AAAA","ref":"e1"}"#)
         #expect(tap.ok)
-        let last = runner.calls.last
+        let last = runner.calls.last { $0.arguments.first == "tap" }
         #expect(last?.executable == "axe" && last?.arguments.prefix(5) == ["tap", "-x", "200", "-y", "225"])
+        #expect(text(tap).contains("Nothing changed on screen."))
         let stale = await router.call(sessionID: "s", name: "ui_tap", argumentsJSON: #"{"platform":"ios","device":"AAAA","ref":"e9"}"#)
         #expect(!stale.ok && text(stale).contains("ui_tree"))
         let noSnap = await router.call(sessionID: "s", name: "ui_tap", argumentsJSON: #"{"platform":"ios","device":"ZZZZ","ref":"e1"}"#)

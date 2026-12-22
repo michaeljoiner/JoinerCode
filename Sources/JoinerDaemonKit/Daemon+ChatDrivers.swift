@@ -144,7 +144,7 @@ extension Daemon {
         if let m = firstMessage?.trimmingCharacters(in: .whitespacesAndNewlines), !m.isEmpty { state.pending.append(m) }
         if kind == .acp { installDriverSource(sid) }
         session.driverCapabilities = Self.wireCapabilities(driver.capabilities, kind: kind, harness: session.harnessID,
-                                                           modes: driver.permissionModes)
+                                                           modes: Self.offeredModes(driver.permissionModes, session))
         let q = queue
         // Every event but an exit or an error is output: the agent started (`hasStarted`).
         let callbacks = ChatDriverHub.Callbacks(
@@ -197,6 +197,11 @@ extension Daemon {
         return out + ["app-server"]
     }
 
+    /// The permission modes the apps may offer: none for a coordinator that isn't Claude (`handlePermissionMode`).
+    static func offeredModes(_ modes: [String], _ s: Session) -> [String] {
+        s.isCoordinator && s.harnessID != "claude" ? [] : modes
+    }
+
     static func wireCapabilities(_ c: DriverCapabilities, kind: ChatDriverKind, harness: HarnessID,
                                  modes: [String] = []) -> SessionDriverCapabilities {
         SessionDriverCapabilities(streaming: c.streaming, thinking: c.thinking, approvals: c.approvals,
@@ -237,7 +242,7 @@ extension Daemon {
     /// Reads the driver's capabilities and permission modes again and publishes them when they changed.
     func chatRefreshCapabilities(_ sid: SessionID) {
         guard let st = chat.sessions[sid], let caps = chatDrivers.capabilities(for: sid), var s = sessions[sid] else { return }
-        let wire = Self.wireCapabilities(caps, kind: st.kind, harness: s.harnessID, modes: chatDrivers.permissionModes(for: sid))
+        let wire = Self.wireCapabilities(caps, kind: st.kind, harness: s.harnessID, modes: Self.offeredModes(chatDrivers.permissionModes(for: sid), s))
         if s.driverCapabilities != wire { s.driverCapabilities = wire; commit(s) }
     }
 

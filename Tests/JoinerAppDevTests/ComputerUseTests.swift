@@ -2,7 +2,9 @@ import AppKit
 import ApplicationServices
 import CoreGraphics
 import Foundation
+import SQLite3
 import Testing
+import JoinerProtocol
 @testable import JoinerAppDev
 
 /// Background computer use: tree text, coordinate mapping, approvals and leases, the sentinel list, keys,
@@ -212,7 +214,7 @@ import Testing
     @Test func missingAccessibilityIsAClearError() async {
         guard !AXIsProcessTrusted() else { return }
         let r = await CUEngine().snapshot(session: "s", app: "Finder", window: nil, ref: nil, scope: nil, maxLines: nil)
-        #expect(!r.ok && r.text.contains("Accessibility") && r.text.contains("owner"))
+        #expect(!r.ok && r.text.contains(DaemonAccess.Panes.control) && r.text.contains("owner"))
     }
 
     // MARK: Live (TextEdit)
@@ -283,5 +285,29 @@ import Testing
         for _ in 0..<30 where !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.TextEdit").isEmpty {
             try? await Task.sleep(for: .milliseconds(100))
         }
+    }
+}
+
+/// Old path rows for joinerd (`CULeftoverGrants`), read from a TCC-shaped database.
+struct LeftoverGrantTests {
+    @Test func findsOnlyJoinerdPathRows() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: "tcc-\(UUID().uuidString).db")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var db: OpaquePointer?
+        #expect(sqlite3_open(url.path, &db) == SQLITE_OK)
+        let sql = """
+        CREATE TABLE access (service TEXT, client TEXT, client_type INTEGER);
+        INSERT INTO access VALUES ('kTCCServiceAccessibility', '/Apps/JoinerCode.app/Contents/Helpers/joinerd', 1);
+        INSERT INTO access VALUES ('kTCCServiceScreenCapture', '/repo/.build/release/joinerd', 1);
+        INSERT INTO access VALUES ('kTCCServiceAccessibility', 'com.joinercode.joinerd', 0);
+        INSERT INTO access VALUES ('kTCCServiceAccessibility', '/usr/local/bin/other', 1);
+        INSERT INTO access VALUES ('kTCCServiceCamera', '/x/joinerd', 1);
+        """
+        #expect(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(db)
+        let rows = try #require(CULeftoverGrants.read(url.path))
+        #expect(rows.map(\.service).sorted() == [DaemonAccess.Panes.control, DaemonAccess.Panes.screen].sorted())
+        #expect(CULeftoverGrants.note(rows)?.contains(DaemonAccess.Panes.control) == true)
+        #expect(CULeftoverGrants.note([]) == nil && CULeftoverGrants.note(nil) == nil)
     }
 }

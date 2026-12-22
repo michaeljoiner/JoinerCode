@@ -99,8 +99,11 @@ public struct FilePreview: Codable, Sendable, Hashable {
     public var data: String?
     /// The file was longer than what came back.
     public var truncated: Bool?
+    /// The Markdown a saved page was made from, when `text` is the page made of it.
+    public var source: String?
 
-    public init(path: String, kind: Kind, mediaType: String, text: String? = nil, data: String? = nil, truncated: Bool? = nil) {
+    public init(path: String, kind: Kind, mediaType: String, text: String? = nil, data: String? = nil, truncated: Bool? = nil, source: String? = nil) {
+        self.source = source
         self.path = path; self.kind = kind; self.mediaType = mediaType; self.text = text; self.data = data; self.truncated = truncated
     }
 

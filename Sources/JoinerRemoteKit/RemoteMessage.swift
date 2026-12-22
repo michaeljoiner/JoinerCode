@@ -4,6 +4,7 @@ import JoinerProtocol
 // Inner frames carried inside the encrypted channel. The first byte is the type:
 //   0x01 JSON `RemoteMessage`
 //   0x02 terminal bytes: one length byte, the session id (UTF-8), then the payload
+//   0x03 either of the above, deflated (FramePacking.swift)
 
 public struct RemoteResume: Codable, Sendable, Hashable {
     public var runID: String
@@ -15,8 +16,12 @@ public struct RemoteHello: Codable, Sendable {
     public var wireVersion: Int
     public var appVersion: String
     public var resume: RemoteResume?
-    public init(wireVersion: Int = JoinerWire.version, appVersion: String, resume: RemoteResume? = nil) {
-        self.wireVersion = wireVersion; self.appVersion = appVersion; self.resume = resume
+    /// Frame encodings this phone can read besides the plain ones (`deflate`). Nil from older builds.
+    public var accepts: [String]?
+    /// Packed frames (`RemoteFrame.packed`).
+    public static let deflate = "deflate"
+    public init(wireVersion: Int = JoinerWire.version, appVersion: String, resume: RemoteResume? = nil, accepts: [String]? = nil) {
+        self.wireVersion = wireVersion; self.appVersion = appVersion; self.resume = resume; self.accepts = accepts
     }
 }
 

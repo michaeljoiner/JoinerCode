@@ -16,6 +16,11 @@ struct TerminalPane: View {
     var link: any MacLink
     var session: Session
 
+    @Environment(\.agentLinks) private var agentLinks
+    @Environment(\.openURL) private var openURL
+    @State private var preview: FileChips.PreviewTarget?
+    @State private var textWidth: CGFloat = 0
+
     @Environment(\.scenePhase) private var scenePhase
     @State private var mirror = TerminalMirror()
     @State private var attempt = 0
@@ -88,9 +93,13 @@ struct TerminalPane: View {
                             .frame(maxWidth: .infinity, alignment: .leading).clipped()
                     } else {
                         Text(row.line.text).frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                            // Beside long-press selection, scrolling and pinch: a tap on a link, path or title opens it.
+                            .simultaneousGesture(SpatialTapGesture().onEnded { tap(row: row, at: $0.location) })
                     }
                 }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { textWidth = $0 }
             .font(.system(size: TerminalFont.points(fontSize, scale: typeScale), design: .monospaced))
             .foregroundStyle(TerminalMirror.foreground)
             .textSelection(.enabled)
@@ -137,10 +146,44 @@ struct TerminalPane: View {
             await mirror.run(link.terminal(session.id))
         }
         .accessibilityLabel("Terminal output for \(session.title)")
+        .sheet(item: $preview) { FilePreviewView(sessionID: session.id, path: $0.path) }
         // No painting while the app is in the background or this view is off screen; one repaint on return.
         .onChange(of: scenePhase, initial: true) { _, phase in mirror.setActive(phase == .active) }
         .onAppear { mirror.setActive(scenePhase == .active) }
         .onDisappear { mirror.setActive(false) }
+    }
+
+    /// A tap on a line. The line is laid out again at the font and width the screen drew it in to find the
+    /// character under the finger (SwiftUI gives a tap's place, not its character). A tap on a blank, or
+    /// where nothing is linked, does nothing.
+    private func tap(row: TerminalRow, at point: CGPoint) {
+        guard !agentLinks.busy, textWidth > 0,
+              let offset = TerminalHit.offset(in: row.line.plain, at: point, width: textWidth,
+                                              size: TerminalFont.points(fontSize, scale: typeScale)) else { return }
+        if let address = row.line.address(at: offset) {
+            if case .showcase? = LinkTapBuilder.fallback(for: address) {
+                agentLinks.open(LinkTarget(kind: .web, url: address))   // a saved page opens in the app
+            } else if agentLinks.available { agentLinks.resolve(LinkTap(address: address)) }
+            else if let url = URL(string: address), ["http", "https"].contains(url.scheme?.lowercased() ?? "") { openURL(url) }
+            else if address.lowercased().hasPrefix("file://"), case .file(let path)? = LinkTapBuilder.fallback(for: address) {
+                preview = FileChips.PreviewTarget(path: path)
+            }
+            return
+        }
+        if let token = LinkTapBuilder.token(in: row.line.plain, at: offset), case .showcase(let id)? = LinkTapBuilder.fallback(for: token) {
+            agentLinks.open(LinkTarget(kind: .web, url: SavedPage.linkScheme + "://" + id))   // a saved page opens in the app
+        } else if agentLinks.available {
+            let rows = mirror.lines.map(\.line.plain)
+            guard let at = mirror.lines.firstIndex(where: { $0.id == row.id }),
+                  let tap = LinkTapBuilder.tap(rows: rows, row: at, offset: offset) else { return }
+            agentLinks.resolve(tap)
+        } else if let token = LinkTapBuilder.token(in: row.line.plain, at: offset), let found = LinkTapBuilder.fallback(for: token) {
+            switch found {
+            case .web(let url): openURL(url)
+            case .file(let path): preview = FileChips.PreviewTarget(path: path)
+            case .showcase(let id): agentLinks.open(LinkTarget(kind: .web, url: SavedPage.linkScheme + "://" + id))
+            }
+        }
     }
 
     @ViewBuilder
@@ -155,6 +198,28 @@ struct TerminalPane: View {
                 ProgressView().tint(JC.text2)
             }
         }
+    }
+}
+
+/// Finds the character at a point in a line drawn as wrapping monospaced text.
+enum TerminalHit {
+    /// The UTF-16 offset of the character under `point`, or nil when the point is past the text or on a blank.
+    static func offset(in text: String, at point: CGPoint, width: CGFloat, size: CGFloat) -> Int? {
+        guard !text.isEmpty, width > 0 else { return nil }
+        let storage = NSTextStorage(string: text, attributes: [.font: UIFont.monospacedSystemFont(ofSize: size, weight: .regular)])
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        layout.ensureLayout(for: container)
+        var fraction: CGFloat = 0
+        let index = layout.characterIndex(for: point, in: container, fractionOfDistanceBetweenInsertionPoints: &fraction)
+        guard index < storage.length else { return nil }
+        let glyphs = layout.glyphRange(forCharacterRange: NSRange(location: index, length: 1), actualCharacterRange: nil)
+        let box = layout.boundingRect(forGlyphRange: glyphs, in: container)
+        guard point.x >= box.minX - 2, point.x <= box.maxX + 2 else { return nil }
+        return index
     }
 }
 
@@ -180,6 +245,19 @@ struct TerminalLine: Sendable, Equatable {
     /// Only box-drawing characters: drawn on one clipped line.
     var isRule: Bool
     var isBlank: Bool
+    /// The characters shown, as plain text, for finding what a tap points at.
+    var plain = ""
+    /// Terminal hyperlinks (OSC 8) in the line.
+    var links: [Link] = []
+
+    struct Link: Sendable, Equatable {
+        /// UTF-16 offsets into `plain`.
+        var range: Range<Int>
+        var address: String
+    }
+
+    /// The hyperlink at a UTF-16 offset of `plain`.
+    func address(at offset: Int) -> String? { links.first { $0.range.contains(offset) }?.address }
 }
 
 /// A line with its identity: the absolute line number in the terminal's buffer, which doesn't change
@@ -454,7 +532,7 @@ actor TerminalEngine {
                                 applicationCursor: terminal.applicationCursor, bracketedPaste: terminal.bracketedPasteMode)
     }
 
-    private struct Cell { var ch: Character; var attr: Attribute }
+    private struct Cell { var ch: Character; var attr: Attribute; var link: String? }
 
     private static func cells(_ line: BufferLine) -> (Int, [Cell]) {
         let n = line.getTrimmedLength()
@@ -466,11 +544,20 @@ actor TerminalEngine {
             if cd.width == 0 { continue }   // the second half of a wide character
             var ch = cd.getCharacter()
             if ch == "\u{0}" { ch = " " }
-            cells.append(Cell(ch: ch, attr: cd.attribute))
+            let link = cd.hasPayload ? Self.hyperlinkAddress(cd.getPayload()) : nil
+            cells.append(Cell(ch: ch, attr: cd.attribute, link: link))
             h.combine(ch)
             h.combine(cd.attribute)
+            h.combine(link)
         }
         return (h.finalize(), cells)
+    }
+
+    /// A cell's OSC 8 payload is `params;uri` (`id=x;https://...`): the address is what follows the first `;`.
+    private static func hyperlinkAddress(_ payload: Any?) -> String? {
+        guard let text = payload as? String, let semi = text.firstIndex(of: ";") else { return nil }
+        let address = String(text[text.index(after: semi)...])
+        return address.isEmpty ? nil : address
     }
 
     private static let verticalEdges: Set<Character> = ["│", "┃", "║", "╎", "╏", "┆", "┇", "┊", "┋"]
@@ -502,20 +589,37 @@ actor TerminalEngine {
         var text = AttributedString()
         var run = ""
         var runAttr = cells[0].attr
+        var runLink = cells[0].link
+        var plain = ""
+        var links: [TerminalLine.Link] = []
+        var spanStart = 0
+        var offset = 0
         func flush() {
             guard !run.isEmpty else { return }
-            text += styled(run, runAttr)
+            text += styled(run, runAttr, linked: runLink != nil)
             run = ""
         }
+        func closeSpan() {
+            if let runLink, offset > spanStart { links.append(TerminalLine.Link(range: spanStart..<offset, address: runLink)) }
+            spanStart = offset
+        }
         for c in cells {
-            if c.attr != runAttr { flush(); runAttr = c.attr }
+            if c.attr != runAttr || c.link != runLink {
+                flush()
+                if c.link != runLink { closeSpan() }
+                runAttr = c.attr
+                runLink = c.link
+            }
             run.append(c.ch)
+            plain.append(c.ch)
+            offset += c.ch.utf16.count
         }
         flush()
-        return TerminalLine(text: text, isRule: isRule, isBlank: false)
+        closeSpan()
+        return TerminalLine(text: text, isRule: isRule, isBlank: false, plain: plain, links: links)
     }
 
-    private static func styled(_ s: String, _ a: Attribute) -> AttributedString {
+    private static func styled(_ s: String, _ a: Attribute, linked: Bool = false) -> AttributedString {
         var out = AttributedString(a.style.contains(.invisible) ? String(repeating: " ", count: s.count) : s)
         var fg = color(a.fg)
         var bg = color(a.bg)
@@ -531,7 +635,7 @@ actor TerminalEngine {
         if a.style.contains(.bold) { intent.insert(.stronglyEmphasized) }
         if a.style.contains(.italic) { intent.insert(.emphasized) }
         if !intent.isEmpty { out.inlinePresentationIntent = intent }
-        if a.style.contains(.underline) { out.underlineStyle = .single }
+        if a.style.contains(.underline) || linked { out.underlineStyle = .single }
         if a.style.contains(.crossedOut) { out.strikethroughStyle = .single }
         return out
     }

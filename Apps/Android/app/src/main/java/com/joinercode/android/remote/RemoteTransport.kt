@@ -113,6 +113,17 @@ object HostRace {
 }
 
 /**
+ * Closes and removes every socket in a concurrent set that dials add to and remove from meanwhile. Not
+ * `toList()`: it reads the size first and threw when the only socket was removed right after (crash 12/21).
+ */
+internal fun closeAll(sockets: MutableSet<Socket>) {
+    for (s in sockets) {
+        runCatching { s.close() }
+        sockets.remove(s)
+    }
+}
+
+/**
  * The link to a paired Mac (RemoteTransport.swift). Dials each host in order, runs the IK handshake, sends
  * `hello` with the resume point, and hands every event to [onEvent] in order. Reconnects by itself with
  * backoff, at once on [nudge] (network change, app to the front). Reads block on the socket; the only timer
@@ -188,10 +199,7 @@ class RemoteTransport(
         _connected.value = false
     }
 
-    private fun closeDialing() {
-        dialing.toList().forEach { runCatching { it.close() } }
-        dialing.clear()
-    }
+    private fun closeDialing() = closeAll(dialing)
 
     val isRunning: Boolean @Synchronized get() = runJob?.isActive == true
 
@@ -344,7 +352,7 @@ class RemoteTransport(
     private fun session(ch: SecureChannel): Long {
         val resume = runID?.let { RemoteResume(it, lastSeq) }
         ch.setReadTimeout(10_000)
-        ch.send(RemoteMessage.Hello(appVersion, resume))
+        ch.send(RemoteMessage.Hello(appVersion, resume, accepts = listOf(RemoteMessage.DEFLATE)))
         val first = try { ch.receiveFrame() } catch (e: Exception) { ch.close(); throw e }
         val m = (first as? RemoteFrame.Message)?.message
         if (m is RemoteMessage.Error && m.message == RemoteMessage.NOT_PAIRED) { ch.close(); throw NotPairedException() }
@@ -369,7 +377,7 @@ class RemoteTransport(
             while (!ch.closed) {
                 val data = ch.receive()
                 lastInbound = System.currentTimeMillis()
-                val frame = runCatching { RemoteFrame.decode(data) }.getOrNull() ?: continue
+                val frame = runCatching { RemoteFrame.decode(RemoteFrame.unpacked(data)) }.getOrNull() ?: continue
                 when (frame) {
                     is RemoteFrame.Message -> handle(frame.message)
                     is RemoteFrame.Terminal -> deliverTerminal(frame.sessionID, frame.bytes)

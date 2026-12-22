@@ -97,7 +97,7 @@ public final class SessionTokens: Sendable {
 extension Daemon {
     /// Tools only the Mac app may call: saving App Store credentials, and telling the daemon which
     /// device window is on screen.
-    static let appOnlyTools: Set<String> = ["store_credentials", "device_viewing"]
+    static let appOnlyTools: Set<String> = ["store_credentials", "device_viewing", "device_hold"]
 
     /// Nil when the call may go ahead, else the refusal. The Mac app is exempt when it proves itself with
     /// its token (or, until `enforceMac`, when it sends none). A call without a session id is otherwise

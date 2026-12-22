@@ -9,10 +9,11 @@ public enum MaestroTool {
     }
 
     /// Argument list for `maestro ... test`. Flag spelling follows Maestro 1.x docs and was not checked against a live install.
-    public static func testArguments(file: String, platform: DevicePlatform, device: String?, junitPath: String, debugDir: String) -> [String] {
+    public static func testArguments(file: String, platform: DevicePlatform, device: String?, junitPath: String, debugDir: String,
+                                     env: [String] = []) -> [String] {
         var a = ["--platform", platform.rawValue]
         if let device, !device.isEmpty { a += ["--device", device] }
-        a += ["test", file, "--format", "junit", "--output", junitPath, "--debug-output", debugDir]
+        a += ["test"] + env.flatMap { ["-e", $0] } + [file, "--format", "junit", "--output", junitPath, "--debug-output", debugDir]
         return a
     }
 }
@@ -44,7 +45,7 @@ public enum MaestroFlows {
         return out.sorted { $0.relativePath < $1.relativePath }
     }
 
-    static func summarize(text: String, path: String, relativePath: String) -> FlowInfo {
+    public static func summarize(text: String, path: String, relativePath: String) -> FlowInfo {
         var appID: String?, name: String?
         var commands = 0
         var pastHeader = false

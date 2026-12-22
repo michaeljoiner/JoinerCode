@@ -1,4 +1,5 @@
 import AppKit
+import JoinerProtocol
 import QuickLookThumbnailing
 import UniformTypeIdentifiers
 
@@ -11,12 +12,25 @@ enum TerminalLinkActions {
         return type.conforms(to: .image) || type.conforms(to: .pdf)
     }
 
-    /// The menu for `target`: Open, Reveal in Finder for files, and Copy Path or Copy Link.
-    static func menu(for target: LinkOpener.Target) -> NSMenu {
+    /// A page the app can show itself: an HTML file or a web address.
+    nonisolated static func isPage(_ url: URL) -> Bool {
+        if url.isFileURL { return ["html", "htm", "svg"].contains(url.pathExtension.lowercased()) }
+        return ["http", "https"].contains(url.scheme?.lowercased() ?? "") || isSaved(url)
+    }
+
+    /// A page in the Showcase, which only JoinerCode can open.
+    nonisolated static func isSaved(_ url: URL) -> Bool { SavedPage.id(fromLink: url.absoluteString) != nil }
+
+    /// The menu for `target`: Open, Open in JoinerCode for pages, Reveal in Finder for files, and Copy Path or
+    /// Copy Link.
+    static func menu(for target: LinkOpener.Target, openInApp: (@MainActor (URL) -> Void)? = nil) -> NSMenu {
         let menu = NSMenu()
         let isFile = target.url.isFileURL
         let openTitle = isFile && target.line != nil ? "Open in Editor" : "Open"
-        menu.addItem(ActionItem(openTitle) { _ = LinkOpener.perform(target) })
+        if !isSaved(target.url) { menu.addItem(ActionItem(openTitle) { _ = LinkOpener.perform(target) }) }
+        if let openInApp, isPage(target.url) {
+            menu.addItem(ActionItem("Open in JoinerCode") { openInApp(target.url) })
+        }
         if isFile {
             menu.addItem(ActionItem("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([target.url]) })
         }

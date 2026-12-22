@@ -64,7 +64,8 @@ struct NotificationPayload: Sendable {
         allowOptionID = info["allow"] as? String
         denyOptionID = info["deny"] as? String
         risk = (info["risk"] as? String).flatMap(AttentionRisk.init(rawValue:))
-        summary = (info["summary"] as? String) ?? "Agent request"
+        // The headline only: what follows a push's first line is the reason and the command.
+        summary = (info["summary"] as? String)?.split(whereSeparator: \.isNewline).first.map(String.init) ?? "Agent request"
     }
 }
 
@@ -79,7 +80,7 @@ enum Notifications {
                                                    textInputButtonTitle: "Send", textInputPlaceholder: "Your answer")
         // The extension picks the permission category by which of Allow and Deny the computer marked.
         let categories: Set<UNNotificationCategory> = [
-            UNNotificationCategory(identifier: NotificationIDs.permission, actions: [allow, deny, open], intentIdentifiers: [], options: []),
+            UNNotificationCategory(identifier: NotificationIDs.permission, actions: [deny, allow, open], intentIdentifiers: [], options: []),
             UNNotificationCategory(identifier: NotificationIDs.permissionAllowOnly, actions: [allow, open], intentIdentifiers: [], options: []),
             UNNotificationCategory(identifier: NotificationIDs.permissionDenyOnly, actions: [deny, open], intentIdentifiers: [], options: []),
             UNNotificationCategory(identifier: NotificationIDs.permissionOpenOnly, actions: [], intentIdentifiers: [], options: []),

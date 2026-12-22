@@ -1,3 +1,4 @@
+import JoinerProtocol
 import ApplicationServices
 import CoreGraphics
 import Foundation
@@ -205,7 +206,7 @@ enum CUAX {
     static func describe(_ err: AXError) -> String {
         switch err {
         case .success: return "ok"
-        case .apiDisabled: return "Accessibility access is off for joinerd"
+        case .apiDisabled: return "\(DaemonAccess.Panes.control) access is off for JoinerCode Agents (joinerd)"
         case .actionUnsupported: return "the element doesn't support that action"
         case .attributeUnsupported: return "the element doesn't have that attribute"
         case .cannotComplete: return "the app didn't answer in time"

@@ -150,6 +150,10 @@ public final class ClientStore {
     /// Tournament runs pushed with `.tournamentUpdated`, newest first (the last 20), by `runID`.
     public private(set) var tournaments: [TournamentRunSummary] = []
     public private(set) var daemonFeatures: Set<String> = []
+    /// The Showcase as last listed (`loadPages`) and kept up by events, newest first. Nil until listed.
+    public private(set) var pages: [SavedPage]?
+    /// When a page was last saved. Known without listing them.
+    public private(set) var latestPageAt: Date?
     /// Bumps each time a session's readable turns change; views refetch when their session's value moves.
     public private(set) var turnsRevision: [SessionID: Int] = [:]
     /// Each session's subagents, newest last. Reading this subscribes to every session's subagents;
@@ -172,6 +176,9 @@ public final class ClientStore {
     /// Recent remote jobs, newest first, at most `remoteJobCap`. Their output is not kept here: watch a
     /// job with `.watchRemoteJob` and read it through `onRemoteJobOutput`, or ask for `.remoteJobLog`.
     public private(set) var remoteJobs: [RemoteJob] = []
+
+    /// Simulators running on the owner's other Macs (the Mac app only); ids are `<host>/<udid>`.
+    public private(set) var remoteSims: [DeviceLease] = []
 
     static let settledDeliveryCap = 200
     static let remoteJobCap = 100
@@ -203,13 +210,14 @@ public final class ClientStore {
             }
             self?.connected = false
             self?.daemonFeatures = []
+            self?.pagesAreStale = true
             self?.failPending()
         }
         stateTask?.cancel()
         stateTask = Task { [weak self, transport] in
             for await up in transport.connectionStates() {
                 self?.connected = up
-                if !up { self?.daemonFeatures = []; self?.failPending() }
+                if !up { self?.daemonFeatures = []; self?.pagesAreStale = true; self?.failPending() }
             }
         }
         if !transport.sendsHelloOnConnect {
@@ -273,6 +281,19 @@ public final class ClientStore {
         if next != daemonFeatures { daemonFeatures = next }
     }
 
+    @ObservationIgnored private var pagesAreStale = false
+
+    /// Lists the Showcase. After the first time, events keep `pages` current, so this only asks again when
+    /// `again` is set, the daemon is an older one that sends none, or pages were saved while disconnected.
+    @discardableResult
+    public func loadPages(again: Bool = false) async throws -> [SavedPage] {
+        if let pages, !again, !pagesAreStale, daemonFeatures.contains(DaemonFeature.showcase) { return pages }
+        let list = try await request(.listPages, as: [SavedPage].self, timeout: .seconds(20))
+        pages = list
+        pagesAreStale = false
+        return list
+    }
+
     public func apply(_ event: ServerEvent) {
         switch event {
         case .welcome(_, _, let features):
@@ -291,6 +312,9 @@ public final class ClientStore {
             host = s.host
             buildHosts = s.buildHosts ?? []
             remoteJobs = Self.newestJobs(s.remoteJobs ?? [])
+            // Something was saved while this client was away: list again when next asked.
+            if let at = s.latestPageAt, let pages, at > pages.first?.updatedAt ?? .distantPast { pagesAreStale = true }
+            latestPageAt = s.latestPageAt
             connected = true
         case .projectUpserted(let p): upsert(\.projects, p)
         case .projectRemoved(let id): projects.removeAll { $0.id == id }
@@ -340,6 +364,11 @@ public final class ClientStore {
                 tournaments.insert(run, at: 0)
                 if tournaments.count > 20 { tournaments.removeLast(tournaments.count - 20) }
             }
+        case .pageUpserted(let p):
+            latestPageAt = max(latestPageAt ?? .distantPast, p.updatedAt)
+            if pages != nil { pages = [p] + (pages ?? []).filter { $0.id != p.id } }
+        case .pageRemoved(let id):
+            pages?.removeAll { $0.id == id }
         case .subagents(let sid, let list):
             subagents[sid] = list.isEmpty ? nil : list
             subagentsRaw[sid] = list.isEmpty ? nil : list
@@ -353,6 +382,7 @@ public final class ClientStore {
             if sessionStorage.contains(where: { $0.id == m.sessionID }) { live(m.sessionID).addTurnMarker(m) }
         case .agentNotification(let n): onAgentNotification?(n)
         case .buildHosts(let hosts): buildHosts = hosts
+        case .remoteSims(let sims): if remoteSims != sims { remoteSims = sims }
         case .remoteJobUpserted(let job): applyRemoteJob(job)
         case .remoteJobOutput(let jobID, let base64):
             if let data = Data(base64Encoded: base64) { onRemoteJobOutput?(jobID, data) }

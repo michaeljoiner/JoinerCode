@@ -23,6 +23,7 @@ enum CommandCase: String, CaseIterable {
     case restoreCheckpoint, startTournament, telemetryReport, listTournaments, mergeTournamentWinner
     case setPermissionMode, forkFromCheckpoint, backgroundTaskOutput
     case listPages, readPage, removePage
+    case resolveLink, listLinks, listLinkedFolder, readLinked
 
     init(_ value: Command) {
         switch value {
@@ -84,6 +85,10 @@ enum CommandCase: String, CaseIterable {
         case .listAgentFiles: self = .listAgentFiles
         case .listPages: self = .listPages
         case .readPage: self = .readPage
+        case .resolveLink: self = .resolveLink
+        case .listLinks: self = .listLinks
+        case .listLinkedFolder: self = .listLinkedFolder
+        case .readLinked: self = .readLinked
         case .removePage: self = .removePage
         case .uploadAttachment: self = .uploadAttachment
         case .listTranscripts: self = .listTranscripts
@@ -129,7 +134,7 @@ enum EventCase: String, CaseIterable {
     case taskRemoved, claims, proposalUpserted, proposalRemoved, devices, pairingRequest
     case pairingResolved, remoteNetwork, turnsChanged, subagents, subagentTurnsChanged, localNetwork
     case daemonAccess, messageDelivery, turnMarker, agentNotification, buildHosts, remoteJobUpserted
-    case remoteJobOutput, readerDelta, tournamentUpdated
+    case remoteJobOutput, readerDelta, tournamentUpdated, pageUpserted, pageRemoved, remoteSims
 
     init(_ value: ServerEvent) {
         switch value {
@@ -172,6 +177,9 @@ enum EventCase: String, CaseIterable {
         case .remoteJobOutput: self = .remoteJobOutput
         case .readerDelta: self = .readerDelta
         case .tournamentUpdated: self = .tournamentUpdated
+        case .pageUpserted: self = .pageUpserted
+        case .pageRemoved: self = .pageRemoved
+        case .remoteSims: self = .remoteSims
         }
     }
 }

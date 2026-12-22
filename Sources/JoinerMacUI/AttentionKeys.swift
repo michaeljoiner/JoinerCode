@@ -28,7 +28,9 @@ enum AttentionKeys {
 
     /// The option `key` picks on `a`, if any.
     static func option(_ key: Key, in a: Attention) -> AttentionOption? {
-        switch key {
+        // Something that can't be undone takes a click.
+        if a.request?.destructive == true, key == .allow || key == .allowAlways { return nil }
+        return switch key {
         case .allow: a.allowOption
         case .allowAlways: a.kind == .permission ? a.options.first { $0.role == .allowAlways } : nil
         case .deny: a.denyOption

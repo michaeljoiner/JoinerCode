@@ -37,7 +37,8 @@ struct NewAgentLauncher: View {
     private var existingCoordinator: Session? {
         projectID.flatMap { id in model.store.sessions(in: id).first { $0.isCoordinator && $0.state != .exited } }
     }
-    private var claudeInstalled: Bool { harnesses.first { $0.id == "claude" }?.installed ?? false }
+    /// The installed agents that can coordinate, default first (Claude Code when it's there).
+    private var coordinators: [HarnessInfo] { CoordinatorHarness.choices(harnesses) }
     /// Another agent already works in the project, so this one gets its own checkout by default.
     /// Its own worktree whenever another agent is live in the project, the coordinator included: a
     /// coordinator merges its workers' branches into the main folder, and an agent editing there blocks that.
@@ -47,7 +48,7 @@ struct NewAgentLauncher: View {
     private var accounts: [Account] { model.store.accounts.filter { $0.harnessID == harnessID } }
     private var selectedAccount: Account? { accountID.flatMap { id in accounts.first { $0.id == id } } }
     private var accountProblem: String? { selectedAccount?.refusal(for: harnessID) }
-    private var coordinatorBlocked: Bool { existingCoordinator != nil || !claudeInstalled }
+    private var coordinatorBlocked: Bool { existingCoordinator != nil || coordinators.isEmpty }
     /// The one-off choice: no code project. The daemon makes the General project on first use.
     private var isGeneral: Bool { projectID == Project.generalID }
     private var canStart: Bool {
@@ -78,7 +79,7 @@ struct NewAgentLauncher: View {
                 }
                 if showPicks || needsPicks {
                     if model.launcherTask == nil { projectRow }
-                    if !coordinatorMode { harnessRow } else { coordinatorHarnessNote }
+                    harnessRow
                     accountRow
                 } else {
                     picksSummary
@@ -107,7 +108,7 @@ struct NewAgentLauncher: View {
         if !(harnesses.first { $0.id == harnessID }?.installed ?? false), let first = harnesses.first(where: \.installed) {
             harnessID = first.id
         }
-        if coordinatorMode { harnessID = "claude" }
+        if coordinatorMode { harnessID = Self.coordinatorHarness(harnessID, in: harnesses) }
         accountID = defaultAccount(for: harnessID)
         loadModelChoice()
         focus = true
@@ -134,7 +135,14 @@ struct NewAgentLauncher: View {
         guard on != coordinatorMode else { return }
         if on && coordinatorBlocked { return }
         withAnimation(.smooth(duration: 0.2)) { coordinatorMode = on }
-        if on && harnessID != "claude" { setHarness("claude") } else { loadModelChoice() }
+        let next = on ? Self.coordinatorHarness(harnessID, in: harnesses) : harnessID
+        if next != harnessID { setHarness(next) } else { loadModelChoice() }
+    }
+
+    /// The agent a coordinator starts on when the launcher switches to one: Claude Code when it's installed,
+    /// else the first installed one that can coordinate.
+    static func coordinatorHarness(_ current: HarnessID, in harnesses: [HarnessInfo]) -> HarnessID {
+        CoordinatorHarness.choices(harnesses).first?.id ?? current
     }
 
     private func pick(_ id: ProjectID?) {
@@ -152,7 +160,7 @@ struct NewAgentLauncher: View {
     /// "tennis · Claude Code · Seat 4": project, harness and account on one line; a click opens the rows.
     private var picksSummary: some View {
         let parts = [isGeneral ? "General" : project?.name,
-                     coordinatorMode ? model.harness("claude")?.displayName : model.harness(harnessID)?.displayName,
+                     model.harness(harnessID)?.displayName,
                      accounts.isEmpty ? nil : (selectedAccount ?? accounts.first)?.label]
         return Button {
             withAnimation(.smooth(duration: 0.2)) { showPicks = true }
@@ -178,7 +186,7 @@ struct NewAgentLauncher: View {
                      icon: "safari", tint: JC.coordinatorTint, on: coordinatorMode,
                      disabledReason: projectID == nil ? nil : (isGeneral ? "Only for a project"
                                                               : existingCoordinator != nil ? "This project already has a coordinator"
-                                                              : (!claudeInstalled ? "Needs Claude Code installed" : nil))) {
+                                                              : (coordinators.isEmpty ? "Needs Claude Code, Codex, OpenCode 2 or Pi" : nil))) {
                 setCoordinatorMode(true)
             }
         }
@@ -254,20 +262,14 @@ struct NewAgentLauncher: View {
     private var harnessRow: some View {
         labeled("Harness") {
             Picker("Harness", selection: Binding<HarnessID>(get: { harnessID }, set: setHarness)) {
-                ForEach(harnesses) { h in
+                ForEach(coordinatorMode ? coordinators : harnesses) { h in
                     Text(h.installed ? h.displayName : "\(h.displayName) (not installed)").tag(h.id)
                         .selectionDisabled(!h.installed)
                 }
             }
             .labelsHidden().pickerStyle(.menu).fixedSize()
-            .help("Which agent program to run")
-        }
-    }
-
-    private var coordinatorHarnessNote: some View {
-        labeled("Harness") {
-            Text("Claude Code").font(JC.ui(JC.Size.body))
-            Text("The coordinator runs on Claude Code only.").font(JC.ui(JC.Size.label)).foregroundStyle(JC.secondary)
+            .help(coordinatorMode ? "Which agent plans the work. Only the ones JoinerCode can keep read-only are listed"
+                                  : "Which agent program to run")
         }
     }
 
@@ -437,11 +439,11 @@ struct NewAgentLauncher: View {
             if launched { prompt = "" }
             return
         }
-        let harness: HarnessID = coordinatorMode ? "claude" : harnessID
+        let harness = harnessID
         model.rememberModel(chosenModel, effort: chosenEffort, for: harness, role: coordinatorMode ? .coordinator : nil)
         let request = coordinatorMode
             ? NewSessionRequest(
-                projectID: pid, harnessID: "claude", accountID: accountID, title: "Coordinator",
+                projectID: pid, harnessID: harness, accountID: accountID, title: "Coordinator",
                 initialPrompt: text.isEmpty ? nil : text, useWorktree: false, role: .coordinator)
             : NewSessionRequest(
                 projectID: pid, harnessID: harness, accountID: accountID,

@@ -20,6 +20,8 @@ enum PreviewPayloads {
             // The first page carries the conversation; later asks have nothing new.
             return json(ReadableTurnsPage(available: true, turns: after == nil ? turns : [], cursor: turns.last?.id,
                                           hasEarlier: after == nil ? false : nil))
+        case .listPages: return json(ShowcaseDemo.pages(state.sessions))
+        case .readPage(let id, let version): return json(ShowcaseDemo.content(id, version: version))
         default: return nil
         }
     }

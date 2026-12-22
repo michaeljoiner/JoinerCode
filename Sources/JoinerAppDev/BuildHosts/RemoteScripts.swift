@@ -70,12 +70,14 @@ public enum RemoteScripts {
     release
     """#
 
-    /// Args: root, project slug, subfolder ("." for the project root), mode (`shell` or `argv`), then the
-    /// command: one shell line, or the argv to run as is. Runs it in the mirror through `zsh -lc` (so
+    /// Args: root, project slug, subfolder ("." for the project root), mode (`shell` or `argv`, with `-cc`
+    /// added to use the compilation cache), then the command: one shell line, or the argv to run as is. Runs it in the mirror through `zsh -lc` (so
     /// Homebrew and Xcode paths from the login profile apply) in its own process group, passes its exit
     /// code on, and kills the whole group when stdin closes (the local caller was interrupted or died).
     public static let run = expandRoot + #"""
     dir=$root/$2/$3; mode=$4; shift 4
+
+    """# + CompilationCache.runScriptPart + #"""
     cd -- "$dir" 2>/dev/null || { print -u2 -r -- "joiner remote: no folder $dir on the build Mac"; exit \#(missingFolderExit) }
     killtree() { local c; for c in $(/usr/bin/pgrep -P $1 2>/dev/null); do killtree $c $2; done; kill -$2 $1 2>/dev/null }
     launch=()
@@ -127,11 +129,61 @@ public enum RemoteScripts {
     exec /usr/bin/tar -xf -
     """#
 
+    /// Args: root, bytes that should be free, slug to keep. Frees space by deleting build products, never
+    /// whole mirrors: a job may have left results there that nobody copied back. Oldest synced mirror first,
+    /// stopping once enough is free. A product is a DerivedData folder (it holds `Build/Intermediates.noindex`
+    /// or `ModuleCache.noindex`), `.build` next to Package.swift, `build` next to a Gradle file, or `target`
+    /// next to Cargo.toml, and it must hold no synced file. Run it only while holding the lock. Prints the
+    /// bytes freed.
+    public static let prune = expandRoot + #"""
+    want=$(( $2 / 1024 )); keep=$3
+    freekb() { /bin/df -Pk "$root" 2>/dev/null | /usr/bin/awk 'NR==2 {print $4}'; }
+    product() {
+      local d=$1 up=${1%/*}
+      [[ -d $d/Build/Intermediates.noindex || -d $d/ModuleCache.noindex ]] && return 0
+      case ${d##*/} in
+        .build) [[ -f $up/Package.swift ]] && return 0;;
+        build) [[ -f $up/build.gradle || -f $up/build.gradle.kts ]] && return 0;;
+        target) [[ -f $up/Cargo.toml ]] && return 0;;
+      esac
+      return 1
+    }
+    total=0
+    [[ -d $root ]] || { echo 0; exit 0; }
+    while IFS= read -r manifest; do
+      [[ -n $manifest ]] || continue
+      have=$(freekb); [[ ${have:-0} -ge $want ]] && break
+      mirror=${manifest%/.joiner-sync/manifest}
+      [[ ${mirror##*/} == "$keep" || -L $mirror ]] && continue
+      while IFS= read -r d; do
+        [[ -d $d && ! -L $d ]] || continue
+        product "$d" || continue
+        rel=${d#"$mirror"/}
+        /usr/bin/awk -v p="$rel/" 'index($0,p)==1 {f=1; exit} END {exit !f}' "$manifest" && continue
+        n=$(/usr/bin/du -sk -- "$d" 2>/dev/null | /usr/bin/cut -f1)
+        /bin/rm -rf -- "$d" && total=$(( total + ${n:-0} ))
+      done < <(/usr/bin/find "$mirror" -mindepth 1 -maxdepth 4 -type d -not -path '*/.git/*' 2>/dev/null)
+    done < <(/usr/bin/stat -f '%m %N' -- "$root"/*/.joiner-sync/manifest(N) 2>/dev/null | /usr/bin/sort -n | /usr/bin/cut -d' ' -f2-)
+    # xcodebuild without -derivedDataPath builds a mirror in Xcode's own folder: the same products, elsewhere.
+    real=${root:A}
+    for plist in "$HOME"/Library/Developer/Xcode/DerivedData/*/info.plist(N); do
+      have=$(freekb); [[ ${have:-0} -ge $want ]] && break
+      from=$(/usr/bin/plutil -extract WorkspacePath raw -o - "$plist" 2>/dev/null)
+      [[ $from == $real/* || $from == $root/* ]] || continue
+      [[ -n $keep && $from == */$keep/* ]] && continue
+      d=${plist%/info.plist}
+      [[ -L $d ]] && continue
+      n=$(/usr/bin/du -sk -- "$d" 2>/dev/null | /usr/bin/cut -f1)
+      /bin/rm -rf -- "$d" && total=$(( total + ${n:-0} ))
+    done
+    echo $(( total * 1024 ))
+    """#
+
     /// Args: root. Deletes every mirror (not the lock) and prints the bytes freed.
     public static let clean = expandRoot + #"""
     kb=0
     for d in "$root"/*(N) "$root"/.[^.]*(N); do
-      [[ ${d:t} == .joiner-lock || ${d:t} == .joiner-lock.break ]] && continue
+      [[ ${d:t} == .joiner-lock || ${d:t} == .joiner-lock.break || ${d:t} == .joiner-sims ]] && continue
       n=$(/usr/bin/du -sk -- "$d" 2>/dev/null | /usr/bin/cut -f1); kb=$(( kb + ${n:-0} ))
       /bin/rm -rf -- "$d"
     done

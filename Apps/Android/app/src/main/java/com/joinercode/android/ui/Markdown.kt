@@ -24,6 +24,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
+import com.joinercode.android.protocol.SavedPage
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
@@ -145,6 +146,14 @@ object Markdown {
                     while (j > i && s[j - 1] in TRAILING) j--
                     val url = s.substring(i, j)
                     withLink(LinkAnnotation.Url(url, linkStyle)) { append(url) }
+                    i = j
+                }
+                ch == 'j' && s.startsWith("joiner-page://", i) -> {
+                    var j = i
+                    while (j < hi && !s[j].isWhitespace() && s[j] != ')') j++
+                    while (j > i && s[j - 1] in TRAILING) j--
+                    val url = s.substring(i, j)
+                    if (SavedPage.idFromLink(url) != null) withLink(LinkAnnotation.Url(url, linkStyle)) { append(url) } else append(url)
                     i = j
                 }
                 else -> { append(ch); i++ }

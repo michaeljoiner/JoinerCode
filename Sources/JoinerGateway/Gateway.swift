@@ -100,7 +100,8 @@ public actor Gateway: RemoteControl {
     private var routeCounter = 0
     private var unauthenticated = 0
     /// Connections counted in `unauthenticated` that haven't been released yet, with their source.
-    private var unauthenticatedSlots: [UUID: String] = [:]
+    private var unauthenticatedSlots: [UUID: (source: String, order: UInt64, net: any ByteStream)] = [:]
+    private var slotOrder: UInt64 = 0
     private var unauthenticatedBySource: [String: Int] = [:]
     /// Keys revoked in this run. Refused even if the device table couldn't be saved.
     private var revokedKeys: Set<Data> = []
@@ -536,7 +537,14 @@ public actor Gateway: RemoteControl {
     private func serve(_ net: any ByteStream) async {
         let source = net.remoteHost ?? "unknown"
         // Before the handshake finishes a connection holds a place; one address can't take them all.
-        guard unauthenticated < 16, unauthenticatedBySource[source, default: 0] < config.maxUnauthenticatedPerSource else {
+        // Past its share the address loses its oldest one, not the new one: a phone coming back from
+        // sleep delivers the dials it already gave up on together with the one it is waiting for.
+        if unauthenticatedBySource[source, default: 0] >= config.maxUnauthenticatedPerSource,
+           let oldest = unauthenticatedSlots.filter({ $0.value.source == source }).min(by: { $0.value.order < $1.value.order }) {
+            oldest.value.net.cancel()
+            releaseSlot(oldest.key)
+        }
+        guard unauthenticated < 16 else {
             config.log("remote: dropped a connection from \(source): too many unfinished handshakes")
             net.cancel(); return
         }
@@ -545,7 +553,8 @@ public actor Gateway: RemoteControl {
         unauthenticated += 1
         unauthenticatedBySource[source, default: 0] += 1
         let slot = UUID()
-        unauthenticatedSlots[slot] = source
+        slotOrder += 1
+        unauthenticatedSlots[slot] = (source, slotOrder, net)
         func release() { releaseSlot(slot) }
         let deadline = config.preAuthTimeout
         do {
@@ -610,7 +619,7 @@ public actor Gateway: RemoteControl {
 
     /// Releases a connection's place in `unauthenticated` once; later calls do nothing.
     private func releaseSlot(_ slot: UUID) {
-        guard let source = unauthenticatedSlots.removeValue(forKey: slot) else { return }
+        guard let source = unauthenticatedSlots.removeValue(forKey: slot)?.source else { return }
         unauthenticated -= 1
         let left = (unauthenticatedBySource[source] ?? 1) - 1
         unauthenticatedBySource[source] = left > 0 ? left : nil
@@ -660,7 +669,8 @@ public actor Gateway: RemoteControl {
         }
         guard let device = store.device(id: deviceID) else { channel.close(); return }
         let link = Link(deviceID: deviceID, readOnly: device.readOnly, channel: channel,
-                        compatibility: ClientCompatibility(appVersion: hello.appVersion))
+                        compatibility: ClientCompatibility(appVersion: hello.appVersion),
+                        packs: hello.accepts?.contains(RemoteHello.deflate) == true)
         // One phone per device key: an older link for the same device is a stale socket the phone
         // already abandoned (it reconnected, usually after a network change). Drop it so it can't hold
         // the device "online" or keep receiving events.

@@ -6,7 +6,7 @@ import JoinerProtocol
 import JoinerCore
 import JoinerTerminal
 
-public enum SidePanel: String, Sendable { case devices, browser, board, context, images }
+public enum SidePanel: String, Sendable { case devices, browser, board, context, images, showcase }
 /// What fills a project's main area. Agents is the default (tabs plus terminal).
 public enum ProjectPage: String, Sendable { case agents, instructions, store, history }
 /// What a session's area shows: its terminal, or (with Settings > Show changes) a read-only diff.
@@ -31,6 +31,9 @@ public final class AppModel {
     /// Devices whose screen is currently wider than tall (landscape, or a Duo open wide); the
     /// Devices panel gives them a wide tile.
     var wideDevices: Set<String> = []
+    /// The screen box each device gets at 100%, once its picture has arrived (`DeviceFrame.screenSize`), so
+    /// Fit leaves room for the real shape.
+    var deviceScreens: [String: CGSize] = [:]
     /// Devices shown in their own window (DeviceWindow); the panel shows a placeholder for them.
     var poppedDevices: Set<String> = [] {
         didSet { AppActivity.shared.setPopouts(!poppedDevices.isEmpty) }
@@ -67,6 +70,13 @@ public final class AppModel {
         return studio
     }
     var panels: [ProjectID: SidePanel] = [:]
+    /// The page each project's Browser panel shows because the owner opened it from a link.
+    var linkedPages: [ProjectID: URL] = [:]
+    /// The saved page open in each project's Showcase panel; none means its list.
+    var showcasePage: [ProjectID: String] = [:]
+    /// When each project's Showcase was last looked at (ShowcasePanel.swift).
+    var showcaseSeen = UserDefaults.standard.dictionary(forKey: "showcaseSeen") as? [ProjectID: Date] ?? [:]
+    @ObservationIgnored let showcaseSince = AppModel.loadShowcaseSince()
     var pages: [ProjectID: ProjectPage] = [:]
     var sessionPanes: [SessionID: SessionPane] = [:]
     /// The subagent shown in place of a tab's terminal, if any.
@@ -308,6 +318,7 @@ public final class AppModel {
     @ObservationIgnored private var branchReads: Set<ProjectID> = []
     @ObservationIgnored private var lastStates: [SessionID: SessionState] = [:]
     @ObservationIgnored private var knownAttention: Set<AttentionID> = []
+    @ObservationIgnored private var announcedAttention: Set<AttentionID> = []
     @ObservationIgnored private var lastAttention: [Attention]?
     @ObservationIgnored private var lastSessions: [Session]?
     @ObservationIgnored private var primed = false
@@ -392,7 +403,7 @@ public final class AppModel {
         store.onAgentNotification = { n in
             TerminalActivity.shared.notify(TerminalNotification(sessionID: n.sessionID, title: n.title ?? "", body: n.body))
         }
-        notifications.requestAuthorization()
+        notifications.requestAuthorization(ask: UserDefaults.standard.bool(forKey: Onboarding.doneKey))
         observeStore()
         observeDevices()
         observeConnection()
@@ -987,6 +998,7 @@ public final class AppModel {
     private func observeDevices() {
         withObservationTracking {
             _ = store.system?.devices
+            _ = store.remoteSims
         } onChange: { [weak self] in
             Task { @MainActor in self?.devicesChanged(); self?.observeDevices() }
         }
@@ -994,14 +1006,16 @@ public final class AppModel {
 
     private func devicesChanged() {
         // Equal values don't notify observers, so this only redraws on a real change.
-        bootedDevices = store.system?.devices ?? []
+        bootedDevices = (store.system?.devices ?? []) + store.remoteSims
         deviceLimit = store.system?.maxDevices
         hasHeavyJobs = store.system?.heavyJobs.isEmpty == false
-        guard let devices = store.system?.devices else { return }
+        guard store.system?.devices != nil else { return }
+        let devices = bootedDevices
         let ids = Set(devices.map(\.id))
         defer { knownDeviceIDs = ids }
         guard let known = knownDeviceIDs, ids != known else { return }
         wideDevices.formIntersection(ids)
+        deviceScreens = deviceScreens.filter { ids.contains($0.key) }
         for gone in known.subtracting(ids) { SimFramebufferHub.shared.forget(gone) }
         for d in devices where !known.contains(d.id) {
             guard let sid = d.holderSessionID, let p = store.session(sid)?.projectID, panels[p] != .devices else { continue }
@@ -1035,7 +1049,9 @@ public final class AppModel {
             if primed {
                 if attentionChanged {
                     // A usage limit is not a demand: no banner (older daemons still raise one).
-                    for a in attention where !knownAttention.contains(a.id) && appInactive && a.kind != .limit {
+                    // Once per request: a reconnect lists the same ones again.
+                    for a in attention where !knownAttention.contains(a.id) && !announcedAttention.contains(a.id) && appInactive && a.kind != .limit {
+                        announcedAttention.insert(a.id)
                         let session = store.session(a.sessionID)
                         notifications.postAttention(a, session: session, project: session.flatMap { store.project($0.projectID) },
                                                     dismissable: Self.attentionDismissable(a, session: session))

@@ -29,7 +29,7 @@ extension ToolCatalog {
               int("maxLines", "Line cap, default 600.")],
              .readOnlyTool, timeout: 150),
         makeTool("cu_screenshot", "Window screenshot", .computer,
-             "Captures one window of the app, even when it's behind other windows, as a JPEG at most 1280 px on the long side. cu_click x/y are pixels of the latest screenshot. Use it to check layout or when an element is missing from cu_snapshot. Needs Screen Recording for joinerd.",
+             "Captures one window of the app, even when it's behind other windows, as a JPEG at most 1280 px on the long side. cu_click x/y are pixels of the latest screenshot. Use it to check layout or when an element is missing from cu_snapshot. Needs Screen Recording (Screen & System Audio Recording) for JoinerCode Agents (joinerd).",
              [CUParams.app, CUParams.window], .readOnlyTool, timeout: 150),
         makeTool("cu_click", "Click", .computer,
              "Clicks an element in the background. With a ref it uses the element's accessibility action (press, show menu), which needs no pointer. With x/y it presses the element at that point when it has a press action, else sends the click to the app's process only. Reports what changed. Your clicks never move the owner's cursor.",

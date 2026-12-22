@@ -67,6 +67,7 @@ import com.joinercode.android.protocol.NewSessionRequest
 import com.joinercode.android.protocol.Project
 import com.joinercode.android.protocol.SessionState
 import com.joinercode.android.protocol.SubscriptionPolicy
+import com.joinercode.android.protocol.coordinatorChoices
 import com.joinercode.android.store.StoreState
 import kotlinx.coroutines.launch
 
@@ -80,7 +81,7 @@ fun StoreState.coordinator(projectID: String) =
 /**
  * Start an agent or a coordinator (NewAgentView.swift on iPhone, NewAgentLauncher.swift on the Mac).
  * Agent: project, harness and account, model and effort, Git worktree, prompt; sends `newSession` as the
- * iPhone does. Coordinator: Claude Code only, one per project, no worktree; sent as the Mac sends it.
+ * iPhone does. Coordinator: an agent the computer can keep read-only, one per project, no worktree; sent as the Mac sends it.
  */
 @Composable
 fun NewAgentScreen(model: AppModel, link: MacLink, route: Route.NewAgent) {
@@ -114,12 +115,14 @@ fun NewAgentScreen(model: AppModel, link: MacLink, route: Route.NewAgent) {
     val project = if (general) state.project(Project.GENERAL_ID) ?: Project(Project.GENERAL_ID, Project.GENERAL_NAME)
         else state.project(projectID ?: "") ?: projects.firstOrNull()
     val installed = state.harnesses.filter { it.installed }
-    val harness = if (coordinator) state.harness("claude")?.takeIf { it.installed } else installed.firstOrNull { it.id == harnessID } ?: installed.firstOrNull()
+    // Only agents the computer can keep read-only coordinate; Claude Code is the default.
+    val harnessChoices = if (coordinator) coordinatorChoices(state.harnesses) else installed
+    val harness = harnessChoices.firstOrNull { it.id == harnessID } ?: harnessChoices.firstOrNull()
     val accounts = state.accounts.filter { it.harnessID == harness?.id }
     val existingCoordinator = if (general) null else project?.let { state.coordinator(it.id) }
     val blocked = when {
         !coordinator -> null
-        state.harness("claude")?.installed != true -> "Needs Claude Code installed on ${computer.name}."
+        harnessChoices.isEmpty() -> "Needs Claude Code, Codex, OpenCode 2 or Pi installed on ${computer.name}."
         existingCoordinator != null -> "This project already has a coordinator."
         else -> null
     }
@@ -137,7 +140,7 @@ fun NewAgentScreen(model: AppModel, link: MacLink, route: Route.NewAgent) {
         val modelID = if (h.models.isNullOrEmpty()) null else m
         val effort = if (h.effortLevels.isNullOrEmpty()) null else e
         val request = if (coordinator)
-            NewSessionRequest(p.id, "claude", accountID = account, title = "Coordinator", initialPrompt = text.ifEmpty { null },
+            NewSessionRequest(p.id, h.id, accountID = account, title = "Coordinator", initialPrompt = text.ifEmpty { null },
                 useWorktree = false, role = "coordinator", model = modelID, effort = effort)
         else
             NewSessionRequest(p.id, h.id, accountID = account, initialPrompt = text.ifEmpty { null }, tools = p.defaultTools,
@@ -155,8 +158,8 @@ fun NewAgentScreen(model: AppModel, link: MacLink, route: Route.NewAgent) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             // General has no coordinator: its agents are one-off jobs.
             if (!general) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                KindCard("Agent", "Works on a task in this project", !coordinator, Modifier.weight(1f)) { coordinator = false; accountID = null }
-                KindCard("Coordinator", "Plans the work and starts agents", coordinator, Modifier.weight(1f)) { coordinator = true; accountID = null }
+                KindCard("Agent", "Works on a task in this project", !coordinator, Modifier.weight(1f)) { coordinator = false; harnessID = null; accountID = null }
+                KindCard("Coordinator", "Plans the work and starts agents", coordinator, Modifier.weight(1f)) { coordinator = true; harnessID = null; accountID = null }
             }
 
             val summary = listOfNotNull(if (general) GENERAL_CHOICE else project?.name, harness?.displayName,
@@ -178,24 +181,20 @@ fun NewAgentScreen(model: AppModel, link: MacLink, route: Route.NewAgent) {
                 if (general) Text(GENERAL_DETAIL, color = c.text2, fontSize = 13.sp)
                 TextButton({ model.open(Route.AddProject(link.id)) }) { Text("Add a project…", color = c.accent) }
 
-                SectionLabel(if (coordinator) "Harness" else "Harness and account", modifier = Modifier.padding(top = 4.dp))
-                if (coordinator) {
-                    Text("The coordinator runs on Claude Code.", color = c.text2, fontSize = 14.sp)
-                } else {
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        installed.forEach { h ->
-                            val on = h.id == harness?.id
-                            Column(Modifier.widthIn(min = 92.dp).clip(RoundedCornerShape(14.dp))
-                                .border(if (on) 2.dp else 1.dp, if (on) c.accent else c.line, RoundedCornerShape(14.dp))
-                                .clickable { harnessID = h.id; accountID = null }.padding(10.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                HarnessMark(h.colorHex, h.displayName)
-                                Text(h.displayName, color = c.text, fontSize = 12.sp, maxLines = 1)
-                            }
+                SectionLabel("Harness and account", modifier = Modifier.padding(top = 4.dp))
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    harnessChoices.forEach { h ->
+                        val on = h.id == harness?.id
+                        Column(Modifier.widthIn(min = 92.dp).clip(RoundedCornerShape(14.dp))
+                            .border(if (on) 2.dp else 1.dp, if (on) c.accent else c.line, RoundedCornerShape(14.dp))
+                            .clickable { harnessID = h.id; accountID = null }.padding(10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            HarnessMark(h.colorHex, h.displayName)
+                            Text(h.displayName, color = c.text, fontSize = 12.sp, maxLines = 1)
                         }
                     }
-                    if (installed.isEmpty()) Text("No harness is installed on ${computer.name}.", color = c.text2, fontSize = 14.sp)
                 }
+                if (installed.isEmpty()) Text("No harness is installed on ${computer.name}.", color = c.text2, fontSize = 14.sp)
                 if (harness?.supportsAccounts == true && accounts.isNotEmpty()) {
                     accounts.forEach { a -> AccountRow(a, harness.id, a.id == account) { accountID = a.id } }
                 }

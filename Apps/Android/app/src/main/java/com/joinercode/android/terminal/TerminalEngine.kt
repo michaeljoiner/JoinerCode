@@ -56,8 +56,13 @@ class TerminalEngine(cols: Int = DEFAULT_COLS, rows: Int = DEFAULT_ROWS, private
     private var intermediates = 0
     private var utf8Need = 0
     private var utf8Code = 0
+    /** The OSC string being read (as bytes, so a UTF-8 address survives), and whether it outgrew [OSC_MAX]. */
+    private val osc = java.io.ByteArrayOutputStream()
+    private var oscTooLong = false
+    /** The OSC 8 hyperlink the text being printed belongs to, null outside one. */
+    private var link: String? = null
 
-    private enum class State { GROUND, ESC, ESC_SKIP, CSI, OSC, STRING, STRING_ESC }
+    private enum class State { GROUND, ESC, ESC_SKIP, CSI, OSC, OSC_ESC, STRING, STRING_ESC }
 
     private fun newLine(): Line = Line(nextID++, cols)
 
@@ -75,10 +80,11 @@ class TerminalEngine(cols: Int = DEFAULT_COLS, rows: Int = DEFAULT_ROWS, private
             State.ESC_SKIP -> state = State.GROUND
             State.CSI -> csiByte(b)
             State.OSC -> when (b) {
-                0x07 -> state = State.GROUND
-                0x1b -> state = State.STRING_ESC
-                else -> Unit
+                0x07 -> endOsc()
+                0x1b -> state = State.OSC_ESC
+                else -> if (osc.size() < OSC_MAX) osc.write(b) else oscTooLong = true
             }
+            State.OSC_ESC -> if (b == '\\'.code) endOsc() else { oscTooLong = true; state = State.ESC; escape(b) }
             State.STRING -> if (b == 0x1b) state = State.STRING_ESC
             State.STRING_ESC -> state = if (b == '\\'.code) State.GROUND else State.STRING
         }
@@ -121,7 +127,7 @@ class TerminalEngine(cols: Int = DEFAULT_COLS, rows: Int = DEFAULT_ROWS, private
         state = State.GROUND
         when (b.toChar()) {
             '[' -> { state = State.CSI; params.setLength(0); intermediates = 0 }
-            ']' -> state = State.OSC
+            ']' -> { state = State.OSC; osc.reset(); oscTooLong = false }
             'P', 'X', '^', '_' -> state = State.STRING
             '(', ')', '*', '+', '#', '%', ' ' -> state = State.ESC_SKIP
             '7' -> saveCursor()
@@ -132,6 +138,19 @@ class TerminalEngine(cols: Int = DEFAULT_COLS, rows: Int = DEFAULT_ROWS, private
             'c' -> reset()
             else -> Unit
         }
+    }
+
+    /** `8;params;address` opens a hyperlink, `8;;` closes it. Every other OSC (titles, colors, cwd) is dropped. */
+    private fun endOsc() {
+        state = State.GROUND
+        if (oscTooLong) { oscTooLong = false; osc.reset(); return }
+        val s = osc.toString(Charsets.UTF_8)
+        osc.reset()
+        if (!s.startsWith("8;")) return
+        val rest = s.substring(2)
+        val semi = rest.indexOf(';')
+        if (semi < 0) return
+        link = rest.substring(semi + 1).ifEmpty { null }
     }
 
     private fun csiByte(b: Int) {
@@ -154,8 +173,8 @@ class TerminalEngine(cols: Int = DEFAULT_COLS, rows: Int = DEFAULT_ROWS, private
         pendingWrap = false
         if (x + w > cols) { if (autowrap) { x = 0; lineFeed() } else x = cols - w }
         val line = screen[y]
-        line.set(x, code, fg, bg, flags)
-        if (w == 2 && x + 1 < cols) line.set(x + 1, WIDE_TAIL, fg, bg, flags)
+        line.set(x, code, fg, bg, flags, link)
+        if (w == 2 && x + 1 < cols) line.set(x + 1, WIDE_TAIL, fg, bg, flags, link)
         lastChar = code
         x += w
         if (x >= cols) { x = cols - 1; pendingWrap = true }
@@ -398,7 +417,7 @@ class TerminalEngine(cols: Int = DEFAULT_COLS, rows: Int = DEFAULT_ROWS, private
         x = 0; y = 0; pendingWrap = false; autowrap = true
         applicationCursor = false; bracketedPaste = false
         top = 0; bottom = rows - 1
-        fg = DEFAULT; bg = DEFAULT; flags = 0
+        fg = DEFAULT; bg = DEFAULT; flags = 0; link = null
         saved = Cursor(0, 0, DEFAULT, DEFAULT, 0)
     }
 
@@ -427,6 +446,7 @@ class TerminalEngine(cols: Int = DEFAULT_COLS, rows: Int = DEFAULT_ROWS, private
         const val DEFAULT_COLS = 260
         const val DEFAULT_ROWS = 60
         const val SCROLLBACK = 1500
+        private const val OSC_MAX = 4096
 
         /** fg and bg: DEFAULT, a palette index 0 to 255, or [RGB_FLAG] with the 24-bit color. */
         const val DEFAULT = -1
@@ -458,7 +478,14 @@ class TerminalEngine(cols: Int = DEFAULT_COLS, rows: Int = DEFAULT_ROWS, private
 data class TerminalSpan(val start: Int, val end: Int, val fg: Int, val bg: Int, val flags: Int)
 
 /** One line ready to draw. `id` stays with the line as the buffer scrolls. */
-data class TerminalRow(val id: Long, val text: String, val spans: List<TerminalSpan>, val isRule: Boolean, val isBlank: Boolean)
+data class TerminalRow(
+    val id: Long, val text: String, val spans: List<TerminalSpan>, val isRule: Boolean, val isBlank: Boolean,
+    /** OSC 8 hyperlinks in the row, as offsets into [text]. */
+    val links: List<TerminalLink> = emptyList(),
+)
+
+/** A run of text the agent marked as a hyperlink (OSC 8). */
+data class TerminalLink(val start: Int, val end: Int, val address: String)
 
 /** The modes that change what keys send. */
 data class TerminalModes(val applicationCursor: Boolean = false, val bracketedPaste: Boolean = false)
@@ -471,17 +498,18 @@ internal class Line(val id: Long, cols: Int) {
     private var fg = IntArray(cols) { TerminalEngine.DEFAULT }
     private var bg = IntArray(cols) { TerminalEngine.DEFAULT }
     private var flags = IntArray(cols)
+    private var links = arrayOfNulls<String>(cols)
     private var cached: TerminalRow? = null
 
-    fun set(i: Int, c: Int, f: Int, b: Int, fl: Int) {
+    fun set(i: Int, c: Int, f: Int, b: Int, fl: Int, link: String? = null) {
         if (i !in chars.indices) return
-        chars[i] = c; fg[i] = f; bg[i] = b; flags[i] = fl
+        chars[i] = c; fg[i] = f; bg[i] = b; flags[i] = fl; links[i] = link
         cached = null
     }
 
     fun clear(from: Int, to: Int, b: Int) {
         for (i in from.coerceAtLeast(0) until to.coerceAtMost(chars.size)) {
-            chars[i] = ' '.code; fg[i] = TerminalEngine.DEFAULT; bg[i] = b; flags[i] = 0
+            chars[i] = ' '.code; fg[i] = TerminalEngine.DEFAULT; bg[i] = b; flags[i] = 0; links[i] = null
         }
         cached = null
     }
@@ -501,13 +529,13 @@ internal class Line(val id: Long, cols: Int) {
     }
 
     private fun copy(from: Int, to: Int) {
-        chars[to] = chars[from]; fg[to] = fg[from]; bg[to] = bg[from]; flags[to] = flags[from]
+        chars[to] = chars[from]; fg[to] = fg[from]; bg[to] = bg[from]; flags[to] = flags[from]; links[to] = links[from]
     }
 
     fun resize(cols: Int) {
         val n = chars.size
         if (cols == n) return
-        chars = chars.copyOf(cols); fg = fg.copyOf(cols); bg = bg.copyOf(cols); flags = flags.copyOf(cols)
+        chars = chars.copyOf(cols); fg = fg.copyOf(cols); bg = bg.copyOf(cols); flags = flags.copyOf(cols); links = links.copyOf(cols)
         for (i in n until cols) { chars[i] = ' '.code; fg[i] = TerminalEngine.DEFAULT; bg[i] = TerminalEngine.DEFAULT }
         cached = null
     }
@@ -546,9 +574,16 @@ internal class Line(val id: Long, cols: Int) {
         val spans = ArrayList<TerminalSpan>()
         var runStart = 0
         var runFg = fg[0]; var runBg = bg[0]; var runFlags = flags[0]
+        val found = ArrayList<TerminalLink>()
+        var linkStart = 0
+        var linkNow: String? = null
         for (i in 0 until end) {
             val c = chars[i]
             if (c == TerminalEngine.WIDE_TAIL) continue
+            if (links[i] != linkNow) {
+                linkNow?.let { if (text.length > linkStart) found.add(TerminalLink(linkStart, text.length, it)) }
+                linkNow = links[i]; linkStart = text.length
+            }
             if (fg[i] != runFg || bg[i] != runBg || flags[i] != runFlags) {
                 if (text.length > runStart) spans.add(TerminalSpan(runStart, text.length, runFg, runBg, runFlags))
                 runStart = text.length; runFg = fg[i]; runBg = bg[i]; runFlags = flags[i]
@@ -556,8 +591,9 @@ internal class Line(val id: Long, cols: Int) {
             if (flags[i] and TerminalEngine.INVISIBLE != 0) text.append(' ') else text.appendCodePoint(c)
         }
         if (text.length > runStart) spans.add(TerminalSpan(runStart, text.length, runFg, runBg, runFlags))
+        linkNow?.let { if (text.length > linkStart) found.add(TerminalLink(linkStart, text.length, it)) }
         val plainRuns = spans.filter { it.fg != TerminalEngine.DEFAULT || it.bg != TerminalEngine.DEFAULT || it.flags != 0 }
-        return TerminalRow(id, text.toString(), plainRuns, isRule = visible >= 8 && boxes == visible, isBlank = false)
+        return TerminalRow(id, text.toString(), plainRuns, isRule = visible >= 8 && boxes == visible, isBlank = false, links = found)
     }
 
     private companion object {

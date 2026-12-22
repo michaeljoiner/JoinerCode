@@ -133,6 +133,34 @@ enum PermissionSuggestions {
         }
     }
 
+    /// The rule for a button: "Bash(npm test:*) in this project". Nil when it can't be said exactly.
+    static func describeShort(_ entry: [String: Any]) -> String? {
+        guard entry["behavior"] as? String ?? "allow" == "allow" else { return nil }
+        let place = switch entry["destination"] as? String {
+        case "session": "for this session"
+        case "localSettings", "projectSettings": "in this project"
+        case "userSettings": "in every project"
+        default: ""
+        }
+        let what: String
+        switch entry["type"] as? String {
+        case "addRules":
+            let raw = entry["rules"] as? [[String: Any]] ?? []
+            let rules = raw.compactMap { r in (r["toolName"] as? String).map { t in (r["ruleContent"] as? String).map { "\(t)(\($0))" } ?? t } }
+            guard !rules.isEmpty, rules.count == raw.count else { return nil }
+            what = rules.joined(separator: ", ")
+        case "setMode":
+            guard let mode = entry["mode"] as? String else { return nil }
+            what = mode == "acceptEdits" ? "all file edits" : "\(mode) mode"
+        case "addDirectories":
+            let dirs = entry["directories"] as? [String] ?? []
+            guard !dirs.isEmpty else { return nil }
+            what = "files in " + dirs.joined(separator: ", ")
+        default: return nil
+        }
+        return place.isEmpty ? what : what + " " + place
+    }
+
     private static func destination(_ d: String?) -> String {
         switch d {
         case "session": " for this session"
@@ -180,13 +208,20 @@ enum PermissionCard {
         default:
             if let d = describe(input) { lines.append(d) }
         }
+        request.summary = text("description").map(oneLine).flatMap { $0.isEmpty ? nil : $0 }
+        request.reason = (payload["transcript_path"] as? String).flatMap(PermissionReason.read(transcript:))
+        let destroys = request.command.map(RiskClassifier.destroys) ?? false
+        if destroys { request.destructive = true }
         let suggestions = payload["permission_suggestions"] as? [Any] ?? []
-        var options = [AttentionOption(id: allowID, label: "Allow", keystrokes: "", isPrimary: true, role: .allow)]
+        // Only when every part of it can be named: a rule in words must not say less than it grants.
+        let named = suggestions.compactMap { ($0 as? [String: Any]).flatMap(PermissionSuggestions.describeShort) }
+        if !suggestions.isEmpty, named.count == suggestions.count { request.alwaysRule = named.joined(separator: "; ") }
+        var options = [AttentionOption(id: allowID, label: "Allow", keystrokes: "", isPrimary: !destroys, role: .allow)]
         if !suggestions.isEmpty {
             options.append(AttentionOption(id: alwaysID, label: "Always allow", keystrokes: "", role: .allowAlways))
             if let what = PermissionSuggestions.summary(suggestions) { lines.append("Always allow: \(what)") }
         }
-        options.append(AttentionOption(id: denyID, label: "Deny", keystrokes: "", role: .deny))
+        options.append(AttentionOption(id: denyID, label: "Deny", keystrokes: "", isPrimary: destroys, role: .deny))
         if let who = asker(request) { lines.append(who) }
 
         let title = ReadableToolName.kind(tool) == .planProposal ? "Approve the plan?" : "Allow \(tool)?"
@@ -245,6 +280,12 @@ enum PermissionCard {
     static func asker(_ request: AttentionRequest) -> String? {
         guard request.agentID != nil else { return nil }
         return "Asked by \(request.agentType.map { "the \($0) subagent" } ?? "a subagent")."
+    }
+
+    /// Running text of at most 160 characters.
+    static func oneLine(_ s: String) -> String {
+        let t = s.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return t.count > 160 ? String(t.prefix(159)) + "…" : t
     }
 
     static func capped(_ s: String) -> String? {

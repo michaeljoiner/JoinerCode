@@ -17,6 +17,11 @@ enum SimModeText {
         return mode.capitalized + (lease.memoryBytes.map { " · " + gb($0) } ?? "")
     }
 
+    /// "mini · Slim": where a simulator on another Mac runs.
+    static func place(_ lease: DeviceLease) -> String? {
+        lease.remoteHost.map { host in ([host] + (lease.simMode.map { [$0.capitalized] } ?? [])).joined(separator: " · ") }
+    }
+
     static func kept(_ lease: DeviceLease) -> String {
         guard lease.simMode == "slim" else { return "All services on." }
         let k = lease.keptCategories ?? []
