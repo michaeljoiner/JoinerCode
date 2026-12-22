@@ -144,7 +144,9 @@ public struct TerminalView: NSViewRepresentable {
                 if !LinkOpener.open(url, base: linkDirectory) { TerminalSound.beep() }
                 return
             }
-            chrome.follow(at: at, reported: url, word: nil, inApp: false)
+            // Ghostty calls this from inside its click with the screen locked, and `follow` reads the screen: done
+            // here, the main thread waits for itself forever. Next turn of the main actor, the click is over.
+            Task { @MainActor in chrome.follow(at: at, reported: url, word: nil, inApp: false) }
         }
 
         public func terminalDidUpdateHoverLink(_ url: String?) {

@@ -350,4 +350,48 @@ extension LiveGhosttySurfaceTests {
         window.contentView = nil
         window.close()
     }
+
+    /// A program that leaves the mouse alone (a shell, an inline agent): Ghostty finds the link itself and asks for it
+    /// to be opened from inside its own click, with the screen locked. Reading the screen there froze the app for good.
+    @Test func commandClickOnALinkGhosttyFindsDoesNotFreeze() async throws {
+        _ = NSApplication.shared
+        let seen = Clicks()
+        let launch = LinkOpener.perform
+        LinkOpener.perform = { seen.opened.append($0); return true }
+        defer { LinkOpener.perform = launch }
+        let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 800, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let program = "stty raw -echo; printf '\\033[2J\\033[Hsee https://example.com/docs now\\r\\nready'; exec cat >/dev/null"
+        let root = TerminalView(sessionID: "plain-links", attachCommand: ["/bin/sh", "-c", program])
+            .links(resolve: { tap in
+                seen.taps.append(tap)
+                return .target(LinkTarget(kind: .web, url: "https://example.com/docs"))
+            }, openInApp: { seen.inApp.append($0) })
+        let host = NSHostingView(rootView: root)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        func find(_ v: NSView) -> LinkClickView? { (v as? LinkClickView) ?? v.subviews.lazy.compactMap(find).first }
+        #expect(await wait(.seconds(10)) { find(host)?.chrome?.surface?.viewportText(scale: window.backingScaleFactor)?.rows.contains { $0.contains("ready") } == true })
+        let view = try #require(find(host)), surface = try #require(view.chrome?.surface)
+        #expect(!surface.isMouseCaptured)
+        let grid = try #require(surface.viewportText(scale: window.backingScaleFactor))
+        func event(_ type: NSEvent.EventType) throws -> NSEvent {
+            let x = grid.origin.x + 10.5 * grid.cellSize.width, y = grid.origin.y + 0.5 * grid.cellSize.height
+            return try #require(NSEvent.mouseEvent(with: type, location: view.convert(NSPoint(x: x, y: view.bounds.height - y), to: nil), modifierFlags: .command,
+                                                   timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        view.mouseMoved(with: try event(.mouseMoved))
+        #expect(await wait(.seconds(3)) { view.hoverLink != nil }, "Ghostty didn't find the link")
+        view.mouseDown(with: try event(.leftMouseDown))
+        view.mouseUp(with: try event(.leftMouseUp))
+        #expect(await wait(.seconds(3)) { !seen.opened.isEmpty })
+        #expect(seen.opened.map(\.url.absoluteString) == ["https://example.com/docs"])
+        #expect(seen.taps.count == 1 && seen.taps.first?.row == 0)
+
+        let before = SurfaceRetirement.freed
+        SurfaceRetirement.retire(view)
+        _ = await wait(.seconds(8)) { SurfaceRetirement.freed > before }
+        window.contentView = nil
+        window.close()
+    }
 }
