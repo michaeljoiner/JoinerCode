@@ -64,8 +64,9 @@ struct NewAgentView: View {
             ?? Project(id: Project.generalID, name: Project.generalName, kind: .other, rootPath: "")
         let project = projectID == Project.generalID ? general : (store.project(projectID ?? "") ?? projects.first)
         let isGeneral = project?.isGeneral == true
-        let claude = harnesses.first { $0.id == "claude" }
-        let harness = coordinator ? claude : (harnesses.first { $0.id == harnessID } ?? harnesses.first)
+        // Only agents the computer can keep read-only coordinate; Claude Code is the default.
+        let choices = coordinator ? CoordinatorHarness.choices(harnesses) : harnesses
+        let harness = choices.first { $0.id == harnessID } ?? choices.first
         let accounts = store.accounts.filter { $0.harnessID == harness?.id }
         let existing = coordinator ? project.flatMap { store.coordinator(in: $0.id) } : nil
         return List {
@@ -128,20 +129,13 @@ struct NewAgentView: View {
             } header: { SectionLabel("Project") }
 
             Section {
-                if coordinator {
-                    HStack(spacing: 12) {
-                        HarnessLogo(harnessID: "claude", glyph: claude?.glyph ?? "terminal", size: 28)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(claude?.displayName ?? "Claude Code").foregroundStyle(JC.text)
-                            Text(claude == nil ? "Needs Claude Code installed on the computer."
-                                               : "The coordinator runs on Claude Code only.")
-                                .font(.footnote).foregroundStyle(claude == nil ? QI.errorText : QI.textMuted)
-                        }
-                    }
-                    .hairlineRow()
+                if coordinator, choices.isEmpty {
+                    Text("Needs Claude Code, Codex, OpenCode 2 or Pi installed on the computer.")
+                        .font(.footnote).foregroundStyle(QI.errorText)
+                        .hairlineRow()
                 } else {
                     HStack(spacing: 8) {
-                        ForEach(harnesses) { h in
+                        ForEach(choices) { h in
                             Button { harnessID = h.id; accountID = nil } label: {
                                 VStack(spacing: 6) {
                                     HarnessLogo(harnessID: h.id, glyph: h.glyph, size: 28)
@@ -272,8 +266,8 @@ struct NewAgentView: View {
             }
         }
         .hairlineList()
-        // An account picked for another harness can't carry over to the coordinator's Claude Code.
-        .onChange(of: coordinator) { accountID = nil }
+        // Each kind starts on its own default agent, and an account picked for another one can't carry over.
+        .onChange(of: coordinator) { harnessID = nil; accountID = nil }
         .navigationTitle(coordinator ? "New coordinator" : "New agent")
         // With several computers, say which one the agent starts on (the page it was opened from).
         .navigationSubtitle(model.computers.count > 1 ? (computer?.name ?? "") : "")
@@ -315,7 +309,7 @@ struct NewAgentView: View {
         let chosenModel = harness.models?.isEmpty == false ? picked.model : nil
         let chosenEffort = harness.effortLevels?.isEmpty == false ? picked.effort : nil
         let request = coordinator
-            ? NewSessionRequest.phoneCoordinator(project: project.id, account: account, prompt: text,
+            ? NewSessionRequest.phoneCoordinator(project: project.id, harness: harness.id, account: account, prompt: text,
                                                  model: chosenModel, effort: chosenEffort)
             : NewSessionRequest(projectID: project.id, harnessID: harness.id, accountID: account,
                                 initialPrompt: text.isEmpty ? nil : text, tools: project.defaultTools,
@@ -333,11 +327,11 @@ struct NewAgentView: View {
 }
 
 extension NewSessionRequest {
-    /// What the Mac's launcher sends for a coordinator: Claude Code, titled "Coordinator", no worktree,
+    /// What the Mac's launcher sends for a coordinator: titled "Coordinator", no worktree,
     /// no tools, role `.coordinator`. Nil model or effort lets the daemon use the coordinator defaults.
-    static func phoneCoordinator(project: ProjectID, account: AccountID?, prompt: String,
+    static func phoneCoordinator(project: ProjectID, harness: HarnessID, account: AccountID?, prompt: String,
                                  model: String?, effort: String?) -> NewSessionRequest {
-        NewSessionRequest(projectID: project, harnessID: "claude", accountID: account, title: "Coordinator",
+        NewSessionRequest(projectID: project, harnessID: harness, accountID: account, title: "Coordinator",
                           initialPrompt: prompt.isEmpty ? nil : prompt, tools: [], useWorktree: false,
                           role: .coordinator, model: model, effort: effort)
     }

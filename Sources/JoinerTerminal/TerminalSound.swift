@@ -4,8 +4,8 @@ import AppKit
 public enum TerminalSound {
     @MainActor public static var muted = false
 
-    /// `TerminalSound.beep()`, unless JoinerCode is muted.
+    /// The system beep, unless JoinerCode is muted.
     @MainActor public static func beep() {
-        if !muted { TerminalSound.beep() }
+        if !muted { NSSound.beep() }
     }
 }

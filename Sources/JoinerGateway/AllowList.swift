@@ -24,6 +24,11 @@ enum AllowList {
         case .listChanges, .readableTurns, .subagentTurns, .readableImage, .listFolders, .readFile, .listAgentFiles,
              .listPages, .readPage:
             return .forward
+        case .resolveLink, .listLinks, .listLinkedFolder:
+            return .forward
+        case .readLinked(_, let request):
+            // Files are reads. Fetching from a server on the computer can do more than read, whatever the method.
+            return readOnly && !request.address.lowercased().hasPrefix("file:") ? .refuse("this device is read-only") : .forward
         case .removePage:
             // The saved copy only; the file it came from stays.
             return readOnly ? .refuse("this device is read-only") : .forward
@@ -79,7 +84,7 @@ enum AllowList {
     static func isRead(_ command: Command) -> Bool {
         switch command {
         case .hello, .listChanges, .readableTurns, .subagentTurns, .readableImage, .listFolders, .readFile, .listAgentFiles,
-             .listPages, .readPage,
+             .listPages, .readPage, .resolveLink, .listLinks, .listLinkedFolder, .readLinked,
              .buildHosts, .remoteJobs, .remoteJobLog, .watchRemoteJob,
              .listCheckpoints, .checkpointDiff, .telemetryReport, .listTournaments, .backgroundTaskOutput: true
         default: false
@@ -96,7 +101,7 @@ enum AllowList {
     /// True for events the phone must never see.
     static func hidden(_ event: ServerEvent) -> Bool {
         switch event {
-        case .toolRequest, .toolResult, .devices, .pairingRequest, .pairingResolved, .remoteNetwork, .localNetwork, .welcome, .output, .reply, .remoteJobOutput:
+        case .toolRequest, .toolResult, .devices, .pairingRequest, .pairingResolved, .remoteNetwork, .localNetwork, .welcome, .output, .reply, .remoteJobOutput, .remoteSims:
             return true
         default:
             return false
@@ -112,12 +117,32 @@ enum AllowList {
         case .snapshot(var s):
             s.accounts = s.accounts.map { var a = $0; a.configDir = nil; return a }
             s.buildHosts = s.buildHosts.map(withoutKeyPaths)
+            slim(&s)
             return .snapshot(s)
+        case .taskUpserted(let t):
+            return .taskUpserted(slim(t))
         case .buildHosts(let hosts):
             return .buildHosts(hosts: withoutKeyPaths(hosts))
         default:
             return event
         }
+    }
+
+    /// Leaves out of a phone's snapshot what no phone screen shows: closed proposals, finished tasks no
+    /// agent points at, and the long task texts. On a busy Mac those were most of its 4 MB, sent on
+    /// every fresh connection, with the thread the owner tapped waiting behind them.
+    private static func slim(_ s: inout FullState) {
+        let used = Set(s.sessions.compactMap(\.taskID))
+        s.tasks = s.tasks?.filter { $0.status != .done || used.contains($0.id) }.map(slim)
+        s.proposals = s.proposals?.filter { $0.state == .open }
+    }
+
+    /// A task as phones show it: title, status, the worker's note and the checks.
+    private static func slim(_ t: BoardTask) -> BoardTask {
+        var t = t
+        t.body = ""
+        t.handoff = nil
+        return t
     }
 
     /// Build computers without the path of this computer's SSH key.

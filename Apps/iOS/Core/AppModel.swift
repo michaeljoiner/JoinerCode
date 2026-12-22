@@ -8,7 +8,7 @@ import JoinerRemoteKit
 
 /// The phone's three tabs, in order: Inbox, Agents, Settings. The computer's page lives under
 /// Settings > Computers. The raw value is what `lastTab` stores.
-enum AppTab: String, Hashable { case inbox, agents, settings }
+enum AppTab: String, Hashable { case inbox, agents, showcase, settings }
 
 struct SheetItem: Identifiable, Hashable { let id: String }
 
@@ -240,12 +240,13 @@ final class AppModel {
         if demo { applyDemoLaunchOptions() }
     }
 
-    /// Demo only, for screenshots: `-demoTab inbox|agents|settings` (`mac` opens Settings), `-demoComputer pc|add` and `-demoOpen <sessionID>`.
+    /// Demo only, for screenshots: `-demoTab inbox|agents|showcase|settings` (`mac` opens Settings), `-demoComputer pc|add` and `-demoOpen <sessionID>`.
     private func applyDemoLaunchOptions() {
         let d = UserDefaults.standard
         switch d.string(forKey: "demoTab") {
         case "inbox": selectedTab = .inbox
         case "agents": selectedTab = .agents
+        case "showcase": selectedTab = .showcase
         case "mac", "settings": selectedTab = .settings
         default: break
         }
@@ -257,6 +258,40 @@ final class AppModel {
         }
         if let id = d.string(forKey: "demoOpen") { openAgent(id, on: current?.id) }
         demoSubagent = d.string(forKey: "demoSubagent")
+    }
+
+    // MARK: Showcase
+
+    /// When each computer's Showcase was last on screen, for the tab's badge.
+    private(set) var showcaseSeen: [String: Date] = [:]
+
+    var hasNewShowcase: Bool {
+        computers.contains { ShowcaseLogic.hasNew(latest: $0.store.latestPageAt, seen: showcaseSeen[$0.id]) }
+    }
+
+    /// The Showcase is on screen: everything saved so far is seen.
+    func markShowcaseSeen() {
+        for c in computers {
+            guard let date = ShowcaseLogic.seenDate(latest: c.store.latestPageAt, seen: showcaseSeen[c.id]), date != showcaseSeen[c.id] else { continue }
+            setShowcaseSeen(c.id, date)
+        }
+    }
+
+    /// The first time a computer's state is known here, what it already keeps isn't news.
+    func startShowcaseSeen() {
+        for c in computers where showcaseSeen[c.id] == nil {
+            if let stored = ShowcaseSeen.date(c.id) { showcaseSeen[c.id] = stored }
+            else if c.link.hasLiveSnapshot {
+                // No save time: nothing saved yet, or a computer too old to say, whose pages aren't news either.
+                let none = c.store.daemonFeatures.contains(DaemonFeature.showcase) ? Date(timeIntervalSince1970: 1) : .now
+                setShowcaseSeen(c.id, c.store.latestPageAt ?? none)
+            }
+        }
+    }
+
+    private func setShowcaseSeen(_ id: String, _ date: Date) {
+        showcaseSeen[id] = date
+        ShowcaseSeen.set(id, to: date)
     }
 
     // MARK: Computers

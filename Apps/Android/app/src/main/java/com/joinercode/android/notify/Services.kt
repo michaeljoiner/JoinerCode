@@ -42,13 +42,16 @@ class ConnectionService : Service() {
             combine(stores) { all ->
                 val running = all.sumOf { st -> st.sessions.count { it.isRunning && (it.sessionState == SessionState.WORKING || it.sessionState == SessionState.STARTING) } }
                 val needs = all.flatMap { it.needsYou }
-                Triple(running, needs.size, needs.firstOrNull()?.first?.title)
-            }.distinctUntilChanged().collect { (running, needing, top) ->
-                getSystemService(NotificationManager::class.java).notify(Notifier.ID_LINK, model.notifier.linkNotification(names, running, needing, top))
+                val oldest = needs.minByOrNull { it.first.createdAt }
+                Summary(running, needs.size, oldest?.second?.displayTitle, oldest?.first?.createdAt)
+            }.distinctUntilChanged().collect { (running, needing, oldest, since) ->
+                getSystemService(NotificationManager::class.java).notify(Notifier.ID_LINK, model.notifier.linkNotification(names, running, needing, oldest, since))
             }
         }
         return START_STICKY
     }
+
+    private data class Summary(val running: Int, val needing: Int, val oldest: String?, val since: java.time.Instant?)
 
     private var summary: Job? = null
 
@@ -113,7 +116,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 putExtra(EXTRA_VERSION, a.version)
                 putExtra(EXTRA_OPTION, optionID)
                 putExtra(EXTRA_VERB, verb)
-                putExtra(EXTRA_SUMMARY, a.title)
+                putExtra(EXTRA_SUMMARY, com.joinercode.android.approvals.RequestSummary.of(a).rowTitle)
             }
             return PendingIntent.getBroadcast(context, (computerID + a.id + verb + optionID).hashCode(), i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         }

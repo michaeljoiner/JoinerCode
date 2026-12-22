@@ -69,13 +69,13 @@ extension JoinerToolRouter {
             let holder = await admission.lease(forDevice: d.id)?.holderSessionID
             if holder == me { mine.append(d) } else if holder == nil { free.append(d) }   // else another agent's
         }
-        if mine.count == 1 { return mine[0].id }
+        if mine.count == 1 { try await checkTakeover(mine[0].id); return mine[0].id }
         if mine.count > 1 { throw several(mine) }
         if ownOnly {
             throw ToolError("No booted \(what) is yours. Boot one with \(boot) (it is then yours) or pass \(arg)."
                             + (free.isEmpty ? "" : " Booted and free: " + free.map(\.label).joined(separator: ", ") + "."))
         }
-        if free.count == 1 { return free[0].id }
+        if free.count == 1 { try await checkTakeover(free[0].id); return free[0].id }
         if free.count > 1 { throw several(free) }
         throw ToolError("Every booted \(what) is held by another agent. Boot your own with \(boot), or pass \(arg) "
                         + "with force true if the user asked you to use one of theirs.")
@@ -83,6 +83,7 @@ extension JoinerToolRouter {
 
     /// Refuses a device another agent holds, unless the call passes force true. The Mac app may act on any.
     func checkHolder(_ ref: String, _ a: ToolArgs) async throws {
+        try await checkTakeover(ref)
         if ApkSim.isApkSim(ref) {
             guard let me = ToolCaller.session, let owner = await apkSims.owner(ref), owner != me,
                   (try? a.bool("force", default: false)) != true else { return }
@@ -151,6 +152,7 @@ extension JoinerToolRouter {
             var done: [String] = []
             for d in targets {
                 try Task.checkCancellation()
+                try await checkTakeover(d.udid)
                 try await sim.shutdown(d.udid)
                 await state.noteShutdown(sim: d.udid)
                 done.append(d.name)
@@ -177,8 +179,10 @@ extension JoinerToolRouter {
         let bundle = try a.string("bundleId")
         let udid = try await resolveUDID(a)
         let note = await ensureSimNeeds(udid, root: simProjectRoot(a, ToolCaller.session))
-        let r = try await plainSim.launch(udid, bundleID: bundle, args: try a.stringArray("args"),
+        let launchArgs = try a.stringArray("args")
+        let r = try await plainSim.launch(udid, bundleID: bundle, args: launchArgs,
                                           terminateRunning: try a.bool("terminateRunning", default: false))
+        await record(.launch(bundle, arguments: !launchArgs.isEmpty), device: udid)
         return .text("Launched \(bundle)" + (r.pid.map { " (pid \($0))" } ?? "") + " on \(udid)." + (note.map { "\n" + $0 } ?? ""))
     }
 
@@ -187,6 +191,7 @@ extension JoinerToolRouter {
         let udid = try await resolveUDID(a)
         do {
             try await plainSim.terminate(udid, bundleID: bundle)
+            await record(.stop(bundle), device: udid)
             return .text("Terminated \(bundle).")
         } catch AppDevError.commandFailed(_, _, let err) where err.contains("found nothing to terminate") || err.contains("not running") {
             return .text("\(bundle) is not running.")
@@ -196,12 +201,14 @@ extension JoinerToolRouter {
     func simOpenURL(_ a: ToolArgs) async throws -> ToolOutput {
         let url = try a.string("url")
         let udid = try await resolveUDID(a)
+        let before = try await beforeAction(a, .ios, udid)
         try await plainSim.openURL(udid, url: url)
+        await record(.open(url), device: udid)
         // iOS 27 asks "Open in “App”?" before a custom scheme opens its app. Accept it so the link lands.
         if !Self.isWebURL(url), await acceptOpenPrompt(udid) {
-            return .text("Opened \(url) (accepted the system \"Open in\" prompt).")
+            return await afterAction("Opened \(url) (accepted the system \"Open in\" prompt).", .ios, udid, before)
         }
-        return .text("Opened \(url).")
+        return await afterAction("Opened \(url).", .ios, udid, before)
     }
 
     static func isWebURL(_ url: String) -> Bool {
@@ -277,11 +284,19 @@ extension JoinerToolRouter {
     }
 
     func simType(_ a: ToolArgs) async throws -> ToolOutput {
+        // The Mac app's typing on a simulator on another Mac: one key that isn't text, as a HID usage.
+        if ToolCaller.session == nil, let key = try a.optInt("keycode") {
+            try await simUI.key(try await resolveUDID(a), keycode: key)
+            return .text("Pressed a key.")
+        }
         let text = try a.string("text")
         let udid = try await resolveUDID(a)
+        let enter = try a.bool("pressReturn", default: false)
+        let before = try await beforeAction(a, .ios, udid)
         try await simUI.type(udid, text: text)
-        if try a.bool("pressReturn", default: false) { try await simUI.key(udid, keycode: 40) }
-        return .text("Typed \(text.count) characters.")
+        if enter { try await simUI.key(udid, keycode: 40) }
+        await record(.type(text, field: nil, pressReturn: enter), device: udid, screen: before.screen)
+        return await afterAction("Typed \(text.count) characters.", .ios, udid, before)
     }
 
     func simScreenSize(_ udid: String) async throws -> (w: Double, h: Double) {
@@ -295,10 +310,12 @@ extension JoinerToolRouter {
     func simSwipe(_ a: ToolArgs) async throws -> ToolOutput {
         let udid = try await resolveUDID(a)
         let dur = try a.optDouble("durationSeconds") ?? 0.3
+        let before = try await beforeAction(a, .ios, udid)
         if let fx = try a.optDouble("fromX"), let fy = try a.optDouble("fromY"),
            let tx = try a.optDouble("toX"), let ty = try a.optDouble("toY") {
             try await simUI.swipe(udid, fromX: fx, fromY: fy, toX: tx, toY: ty, duration: dur)
-            return .text("Swiped.")
+            await record(.drag(fromX: fx, fromY: fy, toX: tx, toY: ty), device: udid)
+            return await afterAction("Swiped.", .ios, udid, before)
         }
         guard let dir = try a.optString("direction") else {
             throw ToolError("sim_swipe needs direction, or all of fromX, fromY, toX, toY.")
@@ -314,7 +331,8 @@ extension JoinerToolRouter {
         default: throw ToolError("Argument 'direction' must be up, down, left or right.")
         }
         try await simUI.swipe(udid, fromX: cx - dx, fromY: cy - dy, toX: cx + dx, toY: cy + dy, duration: dur)
-        return .text("Swiped \(dir).")
+        await record(.swipe(direction: dir), device: udid)
+        return await afterAction("Swiped \(dir).", .ios, udid, before)
     }
 
     func simDescribeUI(_ a: ToolArgs) async throws -> ToolOutput {
@@ -355,6 +373,7 @@ extension JoinerToolRouter {
         }
         try await plainSim.setOrientation(udid, target)
         await admission.setDeviceOrientation(id: udid, target)
+        await record(.other("rotation"), device: udid)
         return .text("Turned to \(target.rawValue).")
     }
 

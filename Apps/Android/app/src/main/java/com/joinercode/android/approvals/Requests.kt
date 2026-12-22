@@ -8,7 +8,23 @@ import com.joinercode.android.protocol.ReadableToolName
 import com.joinercode.android.protocol.ToolKind
 
 /** What a request card says about a permission or a question, worked out once from the attention. */
-data class RequestSummary(val verb: String, val title: String?, val body: Body?) {
+data class RequestSummary(val verb: String, val title: String?, val body: Body?, val summary: String? = null,
+                          val reason: String? = null, val asker: String? = null) {
+    /**
+     * The card's title: the agent's own description, else what it wants to do. The agent wrote the description,
+     * so the command or file always shows under it.
+     */
+    val headline: String get() = summary ?: when (body) {
+        is Body.Command -> "$verb a command"
+        is Body.File -> "$verb ${com.joinercode.android.protocol.HostPath.name(body.path)}"
+        is Body.Domain -> "$verb ${body.host}"
+        else -> title?.takeIf { it.isNotEmpty() } ?: verb
+    }
+
+    /** The same on one line, with the start of the command when the agent didn't describe it. */
+    val rowTitle: String get() =
+        if (summary == null && body is Body.Command) "$verb ${body.text.lineSequence().first()}" else headline
+
     sealed interface Body {
         /** A shell command, shown as typed. */
         data class Command(val text: String) : Body
@@ -27,7 +43,8 @@ data class RequestSummary(val verb: String, val title: String?, val body: Body?)
             val who = r?.agentType?.let { "Subagent ($it)" } ?: if (r?.agentID != null) "A subagent" else null
             if (!a.isPermission) {
                 val asker = r?.mcpServer ?: who
-                return RequestSummary(asker?.let { "$it asks" } ?: "Asks", a.title, detail?.let { Body.Text(it) })
+                return RequestSummary(asker?.let { "$it asks" } ?: "Asks", a.title, detail?.let { Body.Text(it) },
+                    reason = r?.reason?.takeIf { it.isNotBlank() }, asker = asker)
             }
             val kind = ReadableToolName.kind(r?.tool)
             val host = r?.domain ?: r?.url
@@ -45,7 +62,8 @@ data class RequestSummary(val verb: String, val title: String?, val body: Body?)
                 body is Body.Domain -> "wants to reach"
                 else -> "wants to run"
             }
-            return RequestSummary(who?.let { "$it $action" } ?: action.replaceFirstChar { it.uppercase() }, a.title, body)
+            return RequestSummary(who?.let { "$it $action" } ?: action.replaceFirstChar { it.uppercase() }, a.title, body,
+                summary = r?.summary?.takeIf { it.isNotBlank() }, reason = r?.reason?.takeIf { it.isNotBlank() }, asker = who)
         }
     }
 }

@@ -52,6 +52,9 @@ sealed interface ServerEvent {
     data class Welcome(val daemonVersion: String, val wireVersion: Int, val features: List<String>?) : ServerEvent
     /** A tournament run started or changed. */
     data class TournamentUpdated(val run: TournamentRunSummary) : ServerEvent
+    /** A page was saved to the Showcase, or saved again. Its content comes with `readPage`. */
+    data class PageUpserted(val page: SavedPage) : ServerEvent
+    data class PageRemoved(val id: String) : ServerEvent
     data class Unknown(val name: String) : ServerEvent
 
     companion object {
@@ -89,6 +92,8 @@ sealed interface ServerEvent {
                         (b["features"] as? JsonArray)?.mapNotNull { runCatching { it.jsonPrimitive.content }.getOrNull() },
                     )
                     "tournamentUpdated" -> TournamentUpdated(json.decodeFromJsonElement(b.getValue("_0")))
+                    "pageUpserted" -> PageUpserted(json.decodeFromJsonElement(b.getValue("_0")))
+                    "pageRemoved" -> PageRemoved(b.str("id")!!)
                     "turnsChanged" -> TurnsChanged(b.str("sessionID")!!)
                     "subagents" -> Subagents(b.str("sessionID")!!, json.decodeFromJsonElement(b["_1"] ?: JsonArray(emptyList())))
                     "subagentTurnsChanged" -> SubagentTurnsChanged(b.str("sessionID")!!, b.str("subagentID")!!)
@@ -157,9 +162,28 @@ sealed interface Command {
     }
     /** Pages agents saved for the owner, newest first; the reply is a list of [SavedPage]. Needs [DaemonFeature.PAGES]. */
     data object ListPages : Command { override fun toJson() = case("listPages") {} }
-    /** The saved copy; the reply is a [FilePreview]. */
-    data class ReadPage(val id: String) : Command { override fun toJson() = case("readPage") { put("id", id) } }
+    /** The saved copy, or an earlier [version] (needs [DaemonFeature.SHOWCASE]); the reply is a [FilePreview]. */
+    data class ReadPage(val id: String, val version: Int? = null) : Command {
+        override fun toJson() = case("readPage") { put("id", id); version?.let { put("version", it) } }
+    }
     data class RemovePage(val id: String) : Command { override fun toJson() = case("removePage") { put("id", id) } }
+    // Links (DaemonFeature.LINKS): what an agent's terminal and replies point at.
+    /** Reply payload: a [LinkTarget], or JSON `null` when nothing is linked there. */
+    data class ResolveLink(val sessionID: String, val tap: LinkTap) : Command {
+        override fun toJson() = case("resolveLink") { put("sessionID", sessionID); put("tap", JoinerWire.json.encodeToJsonElement(tap)) }
+    }
+    /** Reply payload: a list of [AgentLink], newest first. */
+    data class ListLinks(val sessionID: String) : Command {
+        override fun toJson() = case("listLinks") { put("sessionID", sessionID) }
+    }
+    /** Reply payload: a [LinkedFolder]. */
+    data class ListLinkedFolder(val sessionID: String, val path: String) : Command {
+        override fun toJson() = case("listLinkedFolder") { put("path", path); put("sessionID", sessionID) }
+    }
+    /** Reply payload: [LinkedData]. Refused for watch-only phones when the address is http. */
+    data class ReadLinked(val sessionID: String, val request: LinkedRequest) : Command {
+        override fun toJson() = case("readLinked") { put("request", JoinerWire.json.encodeToJsonElement(request)); put("sessionID", sessionID) }
+    }
     /** Sends a file to the Mac's attachments folder; the reply is [AttachmentUpload] (the saved path). Not for watch-only phones. */
     data class UploadAttachment(val name: String, val base64: String) : Command {
         override fun toJson() = case("uploadAttachment") { put("name", name); put("base64", base64) }
@@ -300,7 +324,8 @@ data class RemoteResume(val runID: String, val seq: Long)
 
 /** RemoteMessage.swift: the JSON frames inside the encrypted channel. */
 sealed interface RemoteMessage {
-    data class Hello(val appVersion: String, val resume: RemoteResume?, val wireVersion: Int = JoinerWire.VERSION) : RemoteMessage
+    /** [accepts]: frame encodings this phone can read besides the plain ones ([DEFLATE]). */
+    data class Hello(val appVersion: String, val resume: RemoteResume?, val wireVersion: Int = JoinerWire.VERSION, val accepts: List<String>? = null) : RemoteMessage
     /** [features]: the daemon's `DaemonFeature` strings as the gateway saw them; null when it hasn't (yet). */
     data class Welcome(val runID: String, val resumed: Boolean, val readOnly: Boolean, val wireVersion: Int, val features: List<String>? = null) : RemoteMessage
     /** `seq` 0: an unsequenced reply, not replayed after a reconnect. `event` null: a case this build can't read. */
@@ -322,6 +347,8 @@ sealed interface RemoteMessage {
     companion object {
         /** The reason the Mac gives, in place of a welcome, to a device key it doesn't know. */
         const val NOT_PAIRED = "not paired"
+        /** Deflated frames (`RemoteFrame.unpacked`). */
+        const val DEFLATE = "deflate"
 
         fun encode(m: RemoteMessage): JsonObject = when (m) {
             is Hello -> buildJsonObject {
@@ -330,6 +357,7 @@ sealed interface RemoteMessage {
                         put("wireVersion", m.wireVersion)
                         put("appVersion", m.appVersion)
                         m.resume?.let { r -> put("resume", buildJsonObject { put("runID", r.runID); put("seq", r.seq) }) }
+                        m.accepts?.let { a -> put("accepts", kotlinx.serialization.json.JsonArray(a.map { kotlinx.serialization.json.JsonPrimitive(it) })) }
                     })
                 })
             }

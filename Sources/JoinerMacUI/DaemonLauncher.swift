@@ -6,10 +6,13 @@ import JoinerCore
 /// Starts the bundled `joinerd` when nothing answers on the daemon socket. The daemon is spawned in its
 /// own session (setsid), so quitting or crashing the app never stops it or its agents.
 enum DaemonLauncher {
-    /// `Contents/Helpers/joinerd` in the app bundle; falls back to a SwiftPM build during development.
+    /// joinerd in its helper app (`Contents/Helpers/JoinerCode Agents.app`), then the `Contents/Helpers/joinerd` of
+    /// older builds; falls back to a SwiftPM build during development. The real path inside the helper
+    /// app, not the link beside it, so launchd and macOS's privacy checks see the bundle.
     static func daemonPath() -> String? {
         let fm = FileManager.default
         let candidates = [
+            Bundle.main.bundleURL.appending(path: "Contents/Helpers/JoinerCode Agents.app/Contents/MacOS/joinerd").path,
             Bundle.main.bundleURL.appending(path: "Contents/Helpers/joinerd").path,
             Bundle.main.executableURL?.deletingLastPathComponent().appending(path: "joinerd").path ?? "",
             fm.currentDirectoryPath + "/.build/debug/joinerd",

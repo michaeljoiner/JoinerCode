@@ -93,7 +93,9 @@ final class AppActivity {
     private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var observers: [NSObjectProtocol] = []
 
-    private init() {
+    /// `followsApp` false: always in front, for tests, where the process has no window to be seen in.
+    init(followsApp: Bool = true) {
+        guard followsApp else { active = true; visible = true; return }
         let nc = NotificationCenter.default
         observers.append(nc.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.set(true) }
@@ -286,7 +288,50 @@ public final class LiveDevicePreviewSource: DevicePreviewSource {
         return feeds.subscribe(device.id)
     }
 
+    /// Whether anyone can see the app; tests put their own here.
+    var activity = AppActivity.shared
+
+    /// Opens the daemon's view of a simulator on another Mac; tests put their own here.
+    var remoteFrames: @MainActor (String) -> AsyncStream<Frame> = { RemoteSimView.frames($0) }
+
+    /// A simulator on another Mac: the daemon sends its frames as the screen changes. Connected only while
+    /// someone can see it, and again after a pause when the connection drops.
+    private func startRemoteLoop(id: String, emit: @escaping @MainActor (NSImage) -> Void) -> Task<Void, Never> {
+        Task { [weak self] in
+            var failures = 0
+            while !Task.isCancelled {
+                await self?.activity.waitUntilActive()
+                if Task.isCancelled { break }
+                let got = await self?.watchRemote(id: id, emit: emit) ?? false
+                if Task.isCancelled { break }
+                // Hidden rather than dropped: wait for the app to come back.
+                if self?.activity.isActive == false { failures = 0; continue }
+                failures = got ? 1 : failures + 1
+                await self?.sleep(id: id, for: CapturePacing.failureInterval(failures: failures))
+            }
+        }
+    }
+
+    /// Shows frames until the connection ends or the app is hidden. True when at least one arrived.
+    private func watchRemote(id: String, emit: @escaping @MainActor (NSImage) -> Void) async -> Bool {
+        let frames = remoteFrames(id), activity = activity
+        let work = Task { [weak self] in
+            var got = false
+            for await f in frames {
+                guard let self, !Task.isCancelled else { break }
+                got = true
+                self.nativePixels[id] = f.native
+                if self.noteSignature(id: id, f.signature) { emit(f.image) }
+            }
+            return got
+        }
+        let watch = activity.observe { active in if !active { work.cancel() } }
+        defer { activity.removeObserver(watch) }
+        return await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+    }
+
     private func startLoop(id: String, emit: @escaping @MainActor (NSImage) -> Void) -> Task<Void, Never> {
+        if DeviceLease.remoteHost(id: id) != nil { return startRemoteLoop(id: id, emit: emit) }
         let platform = platforms[id] ?? .ios
         return Task { [weak self] in
             var unchanged = 0, failures = 0

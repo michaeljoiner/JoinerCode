@@ -48,7 +48,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import kotlinx.coroutines.delay
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -75,10 +81,10 @@ enum class RequestPlace { INBOX, CONVERSATION, SHEET }
  * A card, the same everywhere it shows: the Inbox, the agent's screen and the sheet a notification opens
  * (5.4, compact card). Context line, title, the body, numbered options, then one filled button, one quiet
  * one and "...". It goes away by itself when answered anywhere, because the computer resolves it and the
- * store drops it. In the Inbox, tapping the card opens the agent.
+ * store drops it. In the Inbox it sits under its row, which carries the headline.
  */
 @Composable
-fun RequestCard(model: AppModel, link: MacLink, attention: Attention, place: RequestPlace, onAnswered: () -> Unit = {}) {
+fun RequestCard(model: AppModel, link: MacLink, attention: Attention, place: RequestPlace, sink: AnswerSink? = null, onAnswered: () -> Unit = {}) {
     val state by link.store.state.collectAsState()
     val c = JC.c
     val q = JC.qi
@@ -94,9 +100,8 @@ fun RequestCard(model: AppModel, link: MacLink, attention: Attention, place: Req
     var mod = Modifier.fillMaxWidth()
     if (place == RequestPlace.CONVERSATION) mod = mod.clip(shape).background(q.panel).border(1.dp, q.separator, shape)
         .padding(horizontal = QI.Metric.cardPaddingHorizontal, vertical = QI.Metric.cardPaddingVertical)
-    if (place == RequestPlace.INBOX && openAgent != null) mod = mod.clickable(onClick = openAgent)
     Column(mod, verticalArrangement = Arrangement.spacedBy(QI.Metric.space2)) {
-        if (place != RequestPlace.CONVERSATION && session != null) {
+        if (place == RequestPlace.SHEET && session != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(listOfNotNull(state.project(session.projectID)?.name, session.displayTitle).filter { it.isNotBlank() }.joinToString(" · "),
                     Modifier.weight(1f), color = c.text2, style = QI.Typo.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -104,16 +109,17 @@ fun RequestCard(model: AppModel, link: MacLink, attention: Attention, place: Req
             }
         }
         if (kind == CardKind.Kind.FAILURE) {
-            FailureCardBody(model, link, attention, compact, onAnswered)
+            FailureCardBody(model, link, attention, compact, showsTitle = place != RequestPlace.INBOX, sink, onAnswered)
             return@Column
         }
-        if (kind == CardKind.Kind.PERMISSION || kind == CardKind.Kind.PLAN) Text(summary.verb, color = c.text2, style = QI.Typo.secondary)
-        RequestBody(summary, compact, titleLines = if (place == RequestPlace.INBOX && !more) 2 else Int.MAX_VALUE)
+        if (summary.summary != null) summary.asker?.let { Text("From $it", color = c.text2, style = QI.Typo.secondary) }
+        RequestBody(summary, compact, showsHeadline = place != RequestPlace.INBOX)
         attention.planMarkdown?.takeIf { it.isNotBlank() }?.let { if (!compact || place == RequestPlace.CONVERSATION) PlanCard(it) }
+        attention.pageID?.takeIf { it.isNotBlank() }?.let { PageButton(model, link, it, attention.pageTitle) }
         val folds = place == RequestPlace.INBOX && !more &&
             (summary.body != null || !attention.planMarkdown.isNullOrBlank() || attention.options.size > INBOX_OPTIONS)
         if (folds) TextButton({ more = true }, contentPadding = PaddingValues(0.dp)) { Text("More", color = c.accent, style = QI.Typo.secondary) }
-        AttentionControls(model, link, attention, onAnswered, openAgent = openAgent,
+        AttentionControls(model, link, attention, onAnswered, sink, openAgent = openAgent,
             maxOptions = if (place == RequestPlace.INBOX && !more) INBOX_OPTIONS else Int.MAX_VALUE,
             copyable = when (val b = summary.body) {
                 is RequestSummary.Body.Command -> b.text
@@ -122,12 +128,23 @@ fun RequestCard(model: AppModel, link: MacLink, attention: Attention, place: Req
     }
 }
 
+/** "View <page>" on a card that comes with a Showcase page. The card stays under the page, ready to answer. */
+@Composable
+private fun PageButton(model: AppModel, link: MacLink, pageID: String, title: String?) {
+    var open by remember(pageID) { mutableStateOf(false) }
+    NeutralButton(PagesText.viewButton(title), Modifier.fillMaxWidth()) { open = true }
+    if (open) ShowcasePageLink(model, link, pageID) { open = false }
+}
+
+/** Up to three option labels this short sit side by side. */
+private const val SHORT_CHOICE = 10
+
 /** Option rows shown on an Inbox card before "More". */
 private const val INBOX_OPTIONS = 4
 
 /** A failed chat session: what broke, Retry, Open in Terminal when the driver allows it, and Copy details and Dismiss. */
 @Composable
-private fun FailureCardBody(model: AppModel, link: MacLink, attention: Attention, compact: Boolean, onAnswered: () -> Unit) {
+private fun FailureCardBody(model: AppModel, link: MacLink, attention: Attention, compact: Boolean, showsTitle: Boolean, sink: AnswerSink?, onAnswered: () -> Unit) {
     val c = JC.c
     val q = JC.qi
     val context = LocalContext.current
@@ -137,14 +154,20 @@ private fun FailureCardBody(model: AppModel, link: MacLink, attention: Attention
     fun option(id: String) = attention.options.firstOrNull { it.id == id }
     fun submit(id: String) {
         busy = true
-        scope.launch { val ok = model.answer(link, attention, option(id) ?: AttentionOption(id), null); busy = false; if (ok) onAnswered() }
+        sink?.begin?.invoke(when (id) { ChatFailure.RETRY_OPTION -> "Retried"; ChatFailure.DISMISS_OPTION -> "Dismissed"; else -> "Opened in Terminal" })
+        // The Inbox drops the card before the reply comes, so its outcome is waited for outside it.
+        (if (sink != null) model.scope else scope).launch {
+            val ok = model.answer(link, attention, option(id) ?: AttentionOption(id), null); busy = false
+            sink?.end?.invoke(ok)
+            if (ok) onAnswered()
+        }
     }
-    Text(CardKind.failureTitle(failure, attention.title), color = q.errorText, style = QI.Typo.rowStrong, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    if (showsTitle) Text(CardKind.failureTitle(failure, attention.title), color = q.errorText, style = QI.Typo.rowStrong, maxLines = 2, overflow = TextOverflow.Ellipsis)
     if (failure.kind == ChatFailure.AUTH) Text("Log in on the computer, then retry.", color = c.text2, style = QI.Typo.secondary)
     val details = listOfNotNull(attention.detail, failure.detail).filter { it.isNotBlank() }.distinct().joinToString("\n")
     if (details.isNotEmpty()) CodeBox(details, maxLines = if (compact) 4 else 30)
     Row(horizontalArrangement = Arrangement.spacedBy(QI.Metric.space2), verticalAlignment = Alignment.CenterVertically) {
-        PrimaryButton("Retry", Modifier.weight(1f), tint = q.attention, ink = q.onAttention, enabled = !busy) { submit(ChatFailure.RETRY_OPTION) }
+        AnswerButton("Retry", Modifier.weight(1f), enabled = !busy) { submit(ChatFailure.RETRY_OPTION) }
         if (option(ChatFailure.TERMINAL_OPTION) != null) {
             NeutralButton("Open in Terminal", Modifier.weight(1f), enabled = !busy) { submit(ChatFailure.TERMINAL_OPTION) }
         }
@@ -174,9 +197,10 @@ private fun copyText(context: Context, text: String) {
 
 /** The body of a request: the command, the file and a short diff, the site, or plain text. */
 @Composable
-fun RequestBody(summary: RequestSummary, compact: Boolean, titleLines: Int = Int.MAX_VALUE) {
+fun RequestBody(summary: RequestSummary, compact: Boolean, showsHeadline: Boolean = true) {
     val c = JC.c
-    summary.title?.takeIf { it.isNotEmpty() }?.let { Text(it, color = c.text, style = QI.Typo.rowStrong, maxLines = titleLines, overflow = TextOverflow.Ellipsis) }
+    if (showsHeadline) Text(summary.headline, color = c.text, style = QI.Typo.rowStrong)
+    summary.reason?.let { Text(it, color = c.text2, style = QI.Typo.secondary, maxLines = if (compact) 3 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis) }
     when (val b = summary.body) {
         is RequestSummary.Body.Command -> CodeBox(b.text, maxLines = if (compact) 6 else Int.MAX_VALUE)
         is RequestSummary.Body.File -> {
@@ -196,12 +220,13 @@ fun RequestBody(summary: RequestSummary, compact: Boolean, titleLines: Int = Int
 fun abbreviatePath(p: String): String = com.joinercode.android.protocol.HostPath.abbreviate(p)
 
 /**
- * A card's buttons. Permission: Allow (filled), Deny, and Always allow in "...". Plan: Approve and Keep
- * planning. Question: numbered option rows, "Answer 1" (the recommended option, else the first), Reply for a
- * typed answer when the agent takes one. Exactly one filled button, in the attention color.
+ * A card's buttons. Permission: Allow and Deny, then "Always allow" with the exact rule when the computer named
+ * one; for something that can't be undone Deny is the main button and Allow is outlined in red. Plan: Approve and
+ * Keep planning. Question: its options are the buttons, side by side when they are short, and Reply for a typed
+ * answer when the agent takes one.
  */
 @Composable
-fun AttentionControls(model: AppModel, link: MacLink, attention: Attention, onAnswered: () -> Unit = {},
+fun AttentionControls(model: AppModel, link: MacLink, attention: Attention, onAnswered: () -> Unit = {}, sink: AnswerSink? = null,
                       openAgent: (() -> Unit)? = null, maxOptions: Int = Int.MAX_VALUE, copyable: String? = null) {
     val c = JC.c
     val q = JC.qi
@@ -211,11 +236,14 @@ fun AttentionControls(model: AppModel, link: MacLink, attention: Attention, onAn
     var replying by remember(attention.id) { mutableStateOf(false) }
     val text = remember { TextFieldState() }
     val gate = remember { DraftGate() }
-    fun submit(option: AttentionOption?, typed: String? = null) {
+    fun submit(option: AttentionOption?, outcome: String) {
         busy = true
-        scope.launch {
-            val ok = model.answer(link, attention, option, typed)
+        sink?.begin?.invoke(outcome)
+        // The Inbox drops the card before the reply comes, so its outcome is waited for outside it.
+        (if (sink != null) model.scope else scope).launch {
+            val ok = model.answer(link, attention, option, null)
             busy = false
+            sink?.end?.invoke(ok)
             if (ok) onAnswered()
         }
     }
@@ -231,33 +259,52 @@ fun AttentionControls(model: AppModel, link: MacLink, attention: Attention, onAn
             CardKind.Kind.PERMISSION, CardKind.Kind.PLAN -> {
                 val plan = kind == CardKind.Kind.PLAN
                 val buttons = remember(attention) { PermissionButtons(attention) }
-                buttons.always?.let { o -> overflow.add(o.label.ifEmpty { "Always allow" } to { submit(o) }) }
-                buttons.others.forEach { o -> overflow.add(o.label.ifEmpty { o.id } to { submit(o) }) }
+                val destructive = attention.request?.destructive == true
+                val rule = attention.request?.alwaysRule?.takeIf { it.isNotBlank() }
+                fun always(o: AttentionOption) = submit(o, rule?.let { "Always allowed: $it" } ?: "Always allowed")
+                buttons.always?.let { o ->
+                    if (destructive && rule != null) overflow.add("Always allow $rule" to { always(o) })
+                    // From a computer that sends no request the label is the harness's own words, rule included.
+                    else if (attention.request == null) overflow.add(o.label.ifEmpty { "Always allow" } to { always(o) })
+                }
+                buttons.others.forEach { o -> overflow.add(o.label.ifEmpty { o.id } to { submit(o, o.label.ifEmpty { "Answered" }) }) }
                 openAgent?.let { overflow.add("Open agent" to it) }
                 copyable?.let { t -> overflow.add("Copy command" to { copyText(context, t) }) }
                 Row(horizontalArrangement = Arrangement.spacedBy(QI.Metric.space2), verticalAlignment = Alignment.CenterVertically) {
-                    buttons.allow?.let { PrimaryButton(it.label.ifEmpty { if (plan) "Approve" else "Allow" }, Modifier.weight(1f), tint = q.attention, ink = q.onAttention, enabled = !busy) { submit(it) } }
-                    buttons.deny?.let { NeutralButton(it.label.ifEmpty { if (plan) "Keep planning" else "Deny" }, Modifier.weight(1f), enabled = !busy) { submit(it) } }
+                    fun allowLabel(o: AttentionOption) = if (plan && (o.label.isEmpty() || o.label == "Allow")) "Approve" else o.label.ifEmpty { "Allow" }
+                    fun denyLabel(o: AttentionOption) = if (plan && (o.label.isEmpty() || o.label == "Deny")) "Keep planning" else o.label.ifEmpty { "Deny" }
+                    val allow = { submit(buttons.allow, if (plan) "Approved" else "Allowed") }
+                    val deny = { submit(buttons.deny, if (plan) "Kept planning" else "Denied") }
+                    if (destructive) {
+                        buttons.deny?.let { AnswerButton(denyLabel(it), Modifier.weight(1f), enabled = !busy, onClick = deny) }
+                        buttons.allow?.let { DangerOutlineButton(allowLabel(it), Modifier.weight(1f), enabled = !busy, onClick = allow) }
+                    } else {
+                        buttons.allow?.let { AnswerButton(allowLabel(it), Modifier.weight(1f), enabled = !busy, onClick = allow) }
+                        buttons.deny?.let { NeutralButton(denyLabel(it), Modifier.weight(1f), enabled = !busy, onClick = deny) }
+                    }
                     CardOverflow(overflow)
                 }
-                if (!attention.isLowRisk) Text("Your fingerprint or screen lock is asked for before Allow.", color = c.text2, style = QI.Typo.secondary)
+                if (!destructive && rule != null) buttons.always?.let { o ->
+                    TextButton({ always(o) }, enabled = !busy, contentPadding = PaddingValues(0.dp)) {
+                        Text("Always allow $rule", Modifier.fillMaxWidth(), color = c.text2, style = QI.Typo.secondary)
+                    }
+                }
+                if (!attention.isLowRisk) Text("You'll confirm with your fingerprint or screen lock.", color = c.text2, style = QI.Typo.secondary)
             }
             CardKind.Kind.QUESTION, CardKind.Kind.OTHER, CardKind.Kind.IDLE, CardKind.Kind.FAILURE -> {
                 val list = remember(attention) { QuestionChoices(attention) }
                 if (list.multiSelect) Text("Pick any, then ${list.submit?.label ?: "Submit"}.", color = c.text2, style = QI.Typo.secondary)
-                list.rows.take(maxOptions).forEachIndexed { i, row ->
-                    val label = when {
-                        list.multiSelect -> (if (row.ticked) "☑  " else "☐  ") + row.label
-                        list.rows.size > 1 -> "${i + 1}   ${row.label}"
-                        else -> row.label
+                if (!list.multiSelect && list.rows.size in 2..3 && list.rows.all { it.label.length <= SHORT_CHOICE }) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(QI.Metric.space2)) {
+                        list.rows.forEach { row -> NeutralButton(row.label, Modifier.weight(1f), enabled = !busy) { submit(row.option, row.label) } }
                     }
-                    GhostButton(label, enabled = !busy) { submit(row.option) }
+                } else list.rows.take(maxOptions).forEach { row ->
+                    val label = if (list.multiSelect) (if (row.ticked) "☑  " else "☐  ") + row.label else row.label
+                    GhostButton(label, enabled = !busy) { submit(row.option, row.label) }
                 }
-                // The recommended option is the one the harness marks primary, else the first.
-                val recommended = list.rows.indexOfFirst { it.option.isPrimary }.takeIf { it >= 0 } ?: 0
                 val primary: Pair<String, () -> Unit>? = when {
-                    list.multiSelect -> list.submit?.let { o -> o.label.ifEmpty { "Submit" } to { submit(o) } }
-                    kind == CardKind.Kind.QUESTION && list.rows.isNotEmpty() -> "Answer ${recommended + 1}" to { submit(list.rows[recommended].option) }
+                    list.multiSelect -> list.submit?.let { o -> o.label.ifEmpty { "Submit" } to { submit(o, "Answered") } }
+                    kind == CardKind.Kind.QUESTION -> null
                     kind == CardKind.Kind.IDLE -> openAgent?.let { "Reply" to it }
                     else -> openAgent?.let { "Open agent" to it }
                 }
@@ -268,7 +315,7 @@ fun AttentionControls(model: AppModel, link: MacLink, attention: Attention, onAn
                 })
                 if (primary != null || canReply || overflow.isNotEmpty()) {
                     Row(horizontalArrangement = Arrangement.spacedBy(QI.Metric.space2), verticalAlignment = Alignment.CenterVertically) {
-                        primary?.let { (label, action) -> PrimaryButton(label, Modifier.weight(1f), tint = q.attention, ink = q.onAttention, enabled = !busy, onClick = action) }
+                        primary?.let { (label, action) -> AnswerButton(label, Modifier.weight(1f), enabled = !busy, onClick = action) }
                         if (canReply) NeutralButton(if (replying) "Hide reply" else "Reply", Modifier.weight(1f), enabled = !busy) { replying = !replying }
                         if (primary == null && !canReply) Spacer(Modifier.weight(1f))
                         CardOverflow(overflow)
@@ -283,9 +330,11 @@ fun AttentionControls(model: AppModel, link: MacLink, attention: Attention, onAn
                 if (taken != null) {
                     text.clearText()
                     busy = true
-                    scope.launch {
+                    sink?.begin?.invoke("Replied")
+                    (if (sink != null) model.scope else scope).launch {
                         val ok = model.answer(link, attention, null, taken.text)
                         busy = false
+                        sink?.end?.invoke(ok)
                         if (ok) onAnswered()
                         else if (gate.canRestore(taken, text.text.toString())) text.setTextAndPlaceCursorAtEnd(taken.text)
                     }
@@ -357,24 +406,34 @@ fun ProposalSheet(model: AppModel, link: MacLink, proposalID: String, onDismiss:
 
 /** Agents to start, work to ship, an instruction edit or a notice. Nothing in it happens until approved. */
 @Composable
-fun ProposalCard(model: AppModel, link: MacLink, proposal: Proposal, compact: Boolean, onResolved: () -> Unit = {}) {
+fun ProposalCard(model: AppModel, link: MacLink, proposal: Proposal, compact: Boolean, inQueue: Boolean = false,
+                 sink: AnswerSink? = null, onResolved: () -> Unit = {}) {
     val state by link.store.state.collectAsState()
     val c = JC.c
-    val q = JC.qi
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     val asker = proposal.sessionID?.let { state.session(it) }
     fun submit(approve: Boolean) {
         busy = true
-        scope.launch { val ok = model.resolve(link, proposal, approve); busy = false; if (ok) onResolved() }
+        sink?.begin?.invoke(when {
+            !approve -> "Dismissed"
+            proposal.kind == "ship" -> "Approved to ship"
+            proposal.kind == "instructionEdit" -> "Applied"
+            else -> when (proposal.spawn.size) { 0 -> "Approved"; 1 -> "Started"; else -> "Started ${proposal.spawn.size} agents" }
+        })
+        (if (sink != null) model.scope else scope).launch {
+            val ok = model.resolve(link, proposal, approve); busy = false
+            sink?.end?.invoke(ok)
+            if (ok) onResolved()
+        }
     }
     Column(verticalArrangement = Arrangement.spacedBy(QI.Metric.space2)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        if (!inQueue) Row(verticalAlignment = Alignment.CenterVertically) {
             Text(listOfNotNull(state.project(proposal.projectID)?.name, asker?.displayTitle ?: "Proposal").joinToString(" · "),
                 Modifier.weight(1f), color = c.text2, style = QI.Typo.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(relative(proposal.createdAt), color = c.text2, style = QI.Typo.secondary)
         }
-        Text(proposal.title, color = c.text, style = QI.Typo.rowStrong, maxLines = if (compact) 2 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
+        if (!inQueue) Text(proposal.title, color = c.text, style = QI.Typo.rowStrong, maxLines = if (compact) 2 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
         proposal.spawn.take(if (compact) 4 else Int.MAX_VALUE).forEach { s ->
             Text(listOfNotNull(s.title, state.harness(s.harnessID)?.displayName ?: s.harnessID, s.model).joinToString(" · "),
                 color = c.text2, style = QI.Typo.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -397,7 +456,7 @@ fun ProposalCard(model: AppModel, link: MacLink, proposal: Proposal, compact: Bo
                     "instructionEdit" -> "Apply"
                     else -> "Approve"
                 }
-                PrimaryButton(label, Modifier.weight(1f), tint = q.attention, ink = q.onAttention, enabled = !busy) { submit(true) }
+                AnswerButton(label, Modifier.weight(1f), enabled = !busy) { submit(true) }
             }
             NeutralButton("Dismiss", Modifier.weight(1f), enabled = !busy) { submit(false) }
             CardOverflow(buildList {
@@ -410,46 +469,119 @@ fun ProposalCard(model: AppModel, link: MacLink, proposal: Proposal, compact: Bo
 }
 
 /**
- * Needs you: everything that waits on you, from every computer, in the shared order (questions and
- * permissions, proposals, failures, idle prompts; oldest first in each). Grouped under each computer's name
- * when there are two or more.
+ * Needs you: everything that waits on you, from every computer, as a queue. First the agents that are stopped
+ * until an answer, then what can wait, each in the shared order. One item is open; the rest are one line each.
+ * An answered one shrinks to a grey line and the next opens.
  */
 @Composable
 fun InboxScreen(model: AppModel) {
     val links by model.links.collectAsState()
     val c = JC.c
-    val total = inboxTotal(links)
-    var working = 0
-    for (l in links) key(l.id) {
-        val state by l.store.state.collectAsState()
-        working += InboxContent.working(state)
-    }
+    val states = links.map { l -> key(l.id) { l to l.store.state.collectAsState().value } }
+    val total = states.sumOf { InboxContent.count(it.second) }
+    val working = states.sumOf { InboxContent.working(it.second) }
+    val entries = InboxEntry.listed(states.flatMap { (l, state) -> InboxContent.items(state).map { InboxEntry(l.id, it) } })
+    val ids = entries.map { it.id }
+    var queue by remember { mutableStateOf(InboxQueue()) }
+    var settled by remember { mutableStateOf(0) }
+    LaunchedEffect(ids) { queue = queue.listChanged(ids) }
+    // The next item opened by itself: its buttons wait a moment, so a second tap can't answer it unread.
+    LaunchedEffect(queue.advanced) { delay(600); settled = queue.advanced }
     // A bottom inset so the tab bar never covers the last card.
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = QI.Metric.space5)) {
         ScreenTitle("Needs you", InboxContent.subtitle(total, working))
+        for (stopped in listOf(true, false)) {
+            val rows = queue.rows(entries, stopped)
+            if (rows.isEmpty()) continue
+            SectionLabel(if (stopped) "Stopped until you answer" else "When you have a minute",
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 4.dp))
+            rows.forEach { row ->
+                key(row.entryID) {
+                    when (row) {
+                        is InboxRow.Answered -> InboxAnswerLine(row.answer)
+                        is InboxRow.Waiting -> {
+                            val e = row.entry
+                            val (link, state) = states.first { it.first.id == e.computerID }
+                            val open = queue.openID(entries) == e.id
+                            val title = inboxTitle(e, open)
+                            Column(Modifier.padding(horizontal = 20.dp)) {
+                                InboxRowHeader(e, title, inboxWho(e, state, link.computer.value.name.takeIf { links.size > 1 }), open) {
+                                    queue = queue.toggle(e.id, entries)
+                                }
+                                if (open) {
+                                    val sink = AnswerSink(begin = { queue = queue.begin(e, title, it, entries) }, end = { ok ->
+                                        queue = queue.end(e.id, ok)
+                                        if (ok) model.scope.launch { delay(1_000); queue = queue.dropIfOpen(e.id) }
+                                    })
+                                    Box(Modifier.padding(start = 20.dp, bottom = QI.Metric.space3)) {
+                                        when (val item = e.item) {
+                                            is NeedsYouOrder.Item.Card -> RequestCard(model, link, item.attention, RequestPlace.INBOX, sink)
+                                            is NeedsYouOrder.Item.Pending -> ProposalCard(model, link, item.proposal, compact = true, inQueue = true, sink = sink)
+                                        }
+                                        if (settled != queue.advanced) Box(Modifier.matchParentSize().clickable(
+                                            interactionSource = null, indication = null) {})
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider(color = c.line, thickness = QI.Metric.hairline, modifier = Modifier.padding(start = 40.dp))
+            }
+        }
         if (total == 0) {
             Text("Nothing needs you.", Modifier.fillMaxWidth().padding(top = 80.dp), color = c.text2, style = QI.Typo.row, textAlign = TextAlign.Center)
         }
-        for (l in links) key(l.id) { InboxSection(model, l, grouped = links.size > 1) }
     }
 }
 
+private fun inboxTitle(e: InboxEntry, open: Boolean): String = when (val item = e.item) {
+    is NeedsYouOrder.Item.Card -> item.attention.failure?.let { CardKind.failureTitle(it, item.attention.title) }
+        ?: RequestSummary.of(item.attention).let { if (open) it.headline else it.rowTitle }
+    is NeedsYouOrder.Item.Pending -> item.proposal.title
+}
+
+/** "Sync fix · 4m", with the computer first when there are several. */
+private fun inboxWho(e: InboxEntry, state: com.joinercode.android.store.StoreState, computer: String?): String {
+    val sid = when (val item = e.item) { is NeedsYouOrder.Item.Card -> item.attention.sessionID; is NeedsYouOrder.Item.Pending -> item.proposal.sessionID }
+    return listOfNotNull(computer, sid?.let { state.session(it)?.displayTitle }, compactAge(e.item.createdAt)).filter { it.isNotBlank() }.joinToString(" · ")
+}
+
+/** The line every item has: dot, title, "agent · age". Tap to open or fold it. */
 @Composable
-private fun InboxSection(model: AppModel, link: MacLink, grouped: Boolean) {
-    val state by link.store.state.collectAsState()
+private fun InboxRowHeader(e: InboxEntry, title: String, who: String, open: Boolean, toggle: () -> Unit) {
     val c = JC.c
-    val items = InboxContent.items(state)
-    if (items.isEmpty()) return
-    if (grouped) ComputerLabel(link, Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 2.dp))
-    items.forEach { item ->
-        key(item.id) {
-            Column(Modifier.padding(horizontal = 20.dp, vertical = QI.Metric.cardPaddingVertical)) {
-                when (item) {
-                    is NeedsYouOrder.Item.Card -> RequestCard(model, link, item.attention, RequestPlace.INBOX)
-                    is NeedsYouOrder.Item.Pending -> ProposalCard(model, link, item.proposal, compact = true)
-                }
+    val state = when (e.dot) { InboxEntry.Dot.STOPPED -> "Stopped"; InboxEntry.Dot.DANGER -> "Stopped, needs care"; InboxEntry.Dot.QUIET -> "Can wait" }
+    Row(Modifier.fillMaxWidth().clickable(onClickLabel = if (open) "Fold" else "Open", onClick = toggle).heightIn(min = 48.dp).padding(vertical = 10.dp),
+        verticalAlignment = Alignment.Top) {
+        // Beside the title's first line.
+        Box(Modifier.padding(top = 7.dp).semantics { contentDescription = state }) {
+            when (e.dot) {
+                InboxEntry.Dot.STOPPED -> Dot(JC.qi.attention)
+                InboxEntry.Dot.DANGER -> Dot(JC.qi.error)
+                InboxEntry.Dot.QUIET -> Box(Modifier.size(8.dp).border(1.5.dp, c.text2, CircleShape))
             }
-            HorizontalDivider(color = c.line, thickness = QI.Metric.hairline, modifier = Modifier.padding(start = 20.dp))
         }
+        Spacer(Modifier.width(QI.Metric.space3))
+        // Who asks goes under it: beside it, a phone has no room left for the request itself.
+        Column(Modifier.weight(1f)) {
+            Text(title, Modifier.fillMaxWidth(), color = c.text, style = if (open) QI.Typo.rowStrong else QI.Typo.row,
+                maxLines = if (open) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
+            Text(who, color = c.text2, style = QI.Typo.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Spacer(Modifier.width(QI.Metric.space2))
+    }
+}
+
+/** An answered item: one grey line with the outcome. */
+@Composable
+private fun InboxAnswerLine(a: InboxAnswer) {
+    val c = JC.c
+    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Filled.Check, null, Modifier.size(12.dp), tint = c.text2)
+        Spacer(Modifier.width(QI.Metric.space2))
+        Text(a.title, Modifier.weight(1f), color = c.text2, style = QI.Typo.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.width(QI.Metric.space2))
+        Text(a.outcome, Modifier.widthIn(max = 170.dp), color = c.text2, style = QI.Typo.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

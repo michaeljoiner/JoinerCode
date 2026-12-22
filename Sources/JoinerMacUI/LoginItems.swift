@@ -1,12 +1,14 @@
 import Foundation
 import ServiceManagement
+import CoreServices
 
 /// Start at login. Two parts:
 /// - `joinerd` as a per-user launchd agent (~/Library/LaunchAgents), so the daemon and its embedded
 ///   Tailscale node come up at login without the window, and launchd restarts it if it crashes.
 /// - The app itself as a login item (`SMAppService.mainApp`).
-/// On by default. A plain plist is used for the daemon instead of `SMAppService.agent` because the app
-/// is ad hoc signed: every rebuild changes its signature, which would invalidate a signature-keyed item.
+/// On by default. A plain plist is used for the daemon instead of `SMAppService.agent`: the plist points
+/// at the build the app runs from (build/ or a copy elsewhere), and a running daemon is never stopped
+/// to swap it. `ProgramArguments` names joinerd inside its helper app (`DaemonLauncher.daemonPath`).
 enum LoginItems {
     static let defaultsKey = "startAtLogin"
     static let label = "com.joinercode.joinerd"
@@ -25,6 +27,7 @@ enum LoginItems {
     /// Never touches a running daemon: a new agent only takes over at the next login or restart.
     static func apply(enabled: Bool = isEnabled) {
         guard Bundle.main.bundlePath.hasSuffix(".app") else { return }   // not from SwiftPM test runs
+        registerHelperApp()
         UserDefaults.standard.set(enabled, forKey: defaultsKey)
         if enabled {
             installAgent()
@@ -33,6 +36,15 @@ enum LoginItems {
             removeAgent()
             if SMAppService.mainApp.status == .enabled { try? SMAppService.mainApp.unregister() }
         }
+    }
+
+    /// Tells Launch Services where joinerd's helper app is now. Privacy & Security looks its name and icon
+    /// up there; a build made under another name and then moved (JoinerCode-next.app swapped in) left
+    /// the row as a bare "joinerd" with a blank icon. Cheap, and safe to repeat.
+    static func registerHelperApp() {
+        let helper = Bundle.main.bundleURL.appending(path: "Contents/Helpers/JoinerCode Agents.app")
+        guard FileManager.default.fileExists(atPath: helper.path) else { return }
+        LSRegisterURL(helper as CFURL, true)
     }
 
     /// True when launchd knows the daemon agent.
@@ -45,7 +57,70 @@ enum LoginItems {
         guard isEnabled, Bundle.main.bundlePath.hasSuffix(".app") else { return false }
         installAgent()
         guard agentLoaded else { return false }
+        // Nothing answers, so nothing is stopped: a job still naming another path (an older layout, a
+        // moved app) is reloaded from the plist, which also starts it (RunAtLoad).
+        if loadedProgramIsStale { return reload() }
         return launchctl(["kickstart", "\(domain)/\(label)"]) == 0
+    }
+
+    /// Restart service (Settings, banners): restarts the daemon through launchd. When the loaded job
+    /// still names another program than the plist (the app moved, or an older build ran joinerd from
+    /// another path), it is reloaded instead, so the daemon always runs from this app's helper and macOS
+    /// keeps one permission row for it.
+    static func restartDaemon() {
+        guard isEnabled, Bundle.main.bundlePath.hasSuffix(".app") else {
+            launchctl(["kickstart", "-k", "\(domain)/\(label)"])
+            return
+        }
+        installAgent()
+        if loadedProgramIsStale { reload() } else { launchctl(["kickstart", "-k", "\(domain)/\(label)"]) }
+    }
+
+    /// The program launchd runs for the job now (`launchctl print`), nil when it isn't loaded.
+    static var loadedProgram: String? {
+        guard let out = launchctlOutput(["print", "\(domain)/\(label)"]) else { return nil }
+        return programLine(in: out)
+    }
+
+    /// `program = /path` from `launchctl print` output.
+    static func programLine(in printOut: String) -> String? {
+        for line in printOut.split(separator: "\n") {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("program = ") { return String(t.dropFirst("program = ".count)) }
+        }
+        return nil
+    }
+
+    private static var loadedProgramIsStale: Bool {
+        guard let want = DaemonLauncher.daemonPath(), let have = loadedProgram else { return false }
+        return have != want
+    }
+
+    /// bootout returns before launchd has let go of the job; a bootstrap then fails with an I/O error
+    /// and the daemon stays down. So wait for the job to go (the daemon stops its agents first, a few
+    /// seconds), then load it, trying again briefly. Only on an explicit restart or with no daemon up.
+    @discardableResult
+    private static func reload() -> Bool {
+        launchctl(["bootout", "\(domain)/\(label)"])
+        for _ in 0..<60 where agentLoaded { usleep(250_000) }
+        for attempt in 0..<8 {
+            if launchctl(["bootstrap", domain, plistURL.path]) == 0 || agentLoaded { return true }
+            usleep(attempt < 3 ? 500_000 : 1_000_000)
+        }
+        return false
+    }
+
+    private static func launchctlOutput(_ args: [String]) -> String? {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        p.arguments = args
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return nil }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return p.terminationStatus == 0 ? String(decoding: data, as: UTF8.self) : nil
     }
 
     static func agentPlist(daemonPath: String, logPath: String) -> [String: Any] {

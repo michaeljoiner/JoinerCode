@@ -255,6 +255,45 @@ struct AuditGatewayLinkTests {
         second.close()
     }
 
+    /// A phone back from sleep delivers the dials it gave up on first; they mustn't shut out the live one.
+    @Test func abandonedDialsDontBlockTheNextOne() async throws {
+        let rig = try await Rig { $0.preAuthTimeout = .seconds(60) }
+        defer { Task { await rig.shutdown() } }
+        let keys = InMemoryDeviceKeyStore()
+        let paired = try await rig.pair(keys: keys)
+        var stale: [NetConnection] = []
+        for _ in 0..<6 { stale.append(try await NetConnection.connect(host: "127.0.0.1", port: await rig.gateway.listeningPort)) }
+        try await Task.sleep(for: .milliseconds(200))
+        let (ch, _) = try await raw(rig, paired, keys)
+        ch.close()
+        for s in stale { s.cancel() }
+    }
+
+    /// Only a phone that asked gets deflated frames, and they hold the same snapshot.
+    @Test func snapshotIsPackedOnlyForPhonesThatAsk() async throws {
+        let rig = try await Rig()
+        defer { Task { await rig.shutdown() } }
+        for i in 0..<40 {
+            _ = try await rig.mac.request(.upsertProject(Project(name: "Project \(i)", kind: .other, rootPath: "/tmp/p\(i)")))
+        }
+        let keys = InMemoryDeviceKeyStore()
+        let paired = try await rig.pair(keys: keys)
+        for accepts in [nil, [RemoteHello.deflate]] {
+            let conn = try await NetConnection.connect(host: "127.0.0.1", port: await rig.gateway.listeningPort)
+            let ch = try await SecureChannel.connect(conn, mode: .normal, staticKey: try keys.loadOrCreateDeviceKey(), macPublicKey: paired.macPublicKey)
+            defer { ch.close() }
+            try await ch.send(.message(.hello(RemoteHello(appVersion: "1.4.0", accepts: accepts))))
+            var found = false
+            while !found {
+                let data = try await ch.receive()
+                guard case .message(.event(_, .snapshot(let s))) = try RemoteFrame.decode(try RemoteFrame.unpacked(data)) else { continue }
+                #expect(data.first == (accepts == nil ? RemoteFrame.jsonType : RemoteFrame.packedType))
+                #expect(s.projects.count == 41)
+                found = true
+            }
+        }
+    }
+
     @Test func undecodableCommandIsAnsweredAndTheLinkSurvives() async throws {
         let rig = try await Rig()
         defer { Task { await rig.shutdown() } }

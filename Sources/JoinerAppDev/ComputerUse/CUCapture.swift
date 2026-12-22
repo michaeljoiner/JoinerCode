@@ -1,3 +1,4 @@
+import JoinerProtocol
 import ApplicationServices
 import CoreGraphics
 import Foundation
@@ -68,28 +69,60 @@ enum CUCapture {
     }
 }
 
-/// The grants joinerd needs, read without prompting.
+/// The grants joinerd needs. Plain reads never prompt; the `request` calls ask macOS, which adds a row
+/// for joinerd to the matching Privacy & Security list and shows its own prompt.
+///
+/// joinerd runs in its own helper app (`Contents/Helpers/JoinerCode Agents.app`, shown as "JoinerCode Agents"), so
+/// each list has one row for it that keeps working across rebuilds. Older builds ran joinerd as a bare
+/// binary: macOS filed Accessibility under its path, and Screen Recording under JoinerCode, each tied to
+/// one exact build. Such rows stay "on" in System Settings but no longer count (Settings > Agent
+/// capabilities > Repair clears them).
 public enum CUPermissions {
-    public static var accessibility: Bool { AXIsProcessTrusted() }
+    public static let rowName = "JoinerCode Agents"
 
-    /// Like `accessibility`, but the first miss of this joinerd run asks macOS, which adds this exact
-    /// joinerd to Privacy & Security > Accessibility and shows its own prompt. Without asking, joinerd
-    /// never appears there by itself, and a row added by hand for an older build doesn't count for this one.
+    public static var accessibility: Bool { AXIsProcessTrusted() }
+    public static var screenRecording: Bool { CGPreflightScreenCaptureAccess() }
+    /// Posting input events. macOS derives it from Accessibility; false with Accessibility on means the
+    /// grant hasn't reached this process yet.
+    public static var postEvents: Bool { CGPreflightPostEventAccess() }
+
+    /// Like `accessibility`, but the first miss of this joinerd run asks macOS, so a row for the joinerd
+    /// that is running now shows up in the list. Later misses only report, so agents can't make macOS
+    /// prompt over and over.
     public static var accessibilityAsking: Bool {
         if AXIsProcessTrusted() { return true }
         guard asked.withLock({ first in defer { first = true }; return !first }) else { return false }
-        return AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+        return requestAccessibility()
     }
     private static let asked = Mutex(false)
-    public static var screenRecording: Bool { CGPreflightScreenCaptureAccess() }
 
-    static let howTo = "joinerd has asked macOS, so a joinerd row is now in System Settings > Privacy & Security > Accessibility. Ask the owner to turn that row on (and remove any older joinerd rows, which belong to earlier builds). It applies right away, no restart needed. Screen Recording may need joinerd restarted. JoinerCode Settings > Harnesses > Agent capabilities > Computer use (JoinerCode) opens both lists."
+    /// Asks macOS for Accessibility now (Settings' button and Repair: the owner asked, so every time).
+    @discardableResult
+    public static func requestAccessibility() -> Bool {
+        AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+    }
+
+    /// Asks macOS for Screen Recording now. A grant given in System Settings applies once joinerd
+    /// restarts; until then this and `screenRecording` stay false.
+    @discardableResult
+    public static func requestScreenRecording() -> Bool { CGRequestScreenCaptureAccess() }
+
+    /// The one-line state Settings shows (`cu_status`).
+    /// With Full Disk Access it also names old path rows left by earlier builds (`CULeftoverGrants`).
+    public static var summary: String {
+        let base = "\(DaemonAccess.Panes.controlShort) \(accessibility ? "on" : "off"), \(DaemonAccess.Panes.screenShort) \(screenRecording ? "on" : "off")"
+        return CULeftoverGrants.note(CULeftoverGrants.find()).map { base + ". " + $0 } ?? base
+    }
+
+    static var howTo: String {
+        "In System Settings > Privacy & Security, turn on \(rowName) under \(DaemonAccess.Panes.control) (to act) and under \(DaemonAccess.Panes.screen) (for screenshots). A row that looks on but doesn't work belongs to an older build: JoinerCode Settings > Harnesses > Agent capabilities > Computer use > Repair clears those and asks macOS again. \(DaemonAccess.Panes.controlShort) applies right away; \(DaemonAccess.Panes.screenShort) after the background service restarts."
+    }
 
     public static var missingAccessibility: String {
-        "Computer use needs Accessibility permission for joinerd, and it is off. " + howTo
+        "Computer use needs \(DaemonAccess.Panes.control) permission for \(rowName) (joinerd), and it is off. Ask the owner to fix it; don't retry until they say it's done. " + howTo
     }
 
     public static var missingScreenRecording: String {
-        "Screenshots need Screen Recording permission for joinerd, and it is off. cu_snapshot still works without it. " + howTo
+        "Screenshots need \(DaemonAccess.Panes.screen) permission for \(rowName) (joinerd), and it is off. cu_snapshot still works without it. " + howTo
     }
 }

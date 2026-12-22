@@ -80,10 +80,15 @@ enum DemoData {
                                      AttentionOption(id: "deny", label: "Deny", keystrokes: "3")],
                            createdAt: t.addingTimeInterval(-90), version: 1)
         a1.risk = .high
-        let a2 = Attention(id: "att-q", sessionID: s2.id, kind: .question, title: "Which table should store the retry count?",
+        a1.request = AttentionRequest(tool: "Bash", command: a1.detail)
+        a1.request?.summary = "Build Tenet for the iPhone 17 Pro simulator"
+        a1.request?.reason = "To check that the new settings screen compiles."
+        var a2 = Attention(id: "att-q", sessionID: s2.id, kind: .question, title: "Which table should store the retry count?",
                            detail: "jobs already has an attempts column. events is append-only.",
                            options: [AttentionOption(id: "q1", label: "jobs", keystrokes: "1"), AttentionOption(id: "q2", label: "events", keystrokes: "2")],
                            acceptsText: true, createdAt: t.addingTimeInterval(-300), version: 1)
+        a2.pageID = "demo-page-2"
+        a2.pageTitle = "Paywall options, side by side"
 
         let system = systemSnapshot(at: t, phase: 0)
         return FullState(projects: [pAtlas, pLedger, pJoiner, pFit], accounts: accounts, sessions: [s1, s2, s3, s4, s5, s6, s7],
@@ -298,10 +303,20 @@ extension DemoData {
 extension DemoData {
     static func pages(now: Date = .now) -> [SavedPage] {
         [SavedPage(id: "demo-page-1", title: "Launch readiness report", path: "/Users/o/Code/app/report.html", kind: .html, size: 18_432,
-                   createdAt: now.addingTimeInterval(-900), updatedAt: now.addingTimeInterval(-900), projectName: "Trail Notes", agentTitle: "Release"),
+                   createdAt: now.addingTimeInterval(-7_200), updatedAt: now.addingTimeInterval(-900), projectName: "Trail Notes", agentTitle: "Release",
+                   type: "report", summary: "Two checks are left before 1.2 ships.", version: 2,
+                   versions: [.init(number: 2, at: now.addingTimeInterval(-900), size: 18_432),
+                              .init(number: 1, at: now.addingTimeInterval(-7_200), size: 15_870)]),
          SavedPage(id: "demo-page-2", title: "Paywall options, side by side", path: "/Users/o/Code/app/paywall.html", kind: .html, size: 48_120,
-                   createdAt: now.addingTimeInterval(-90_000), updatedAt: now.addingTimeInterval(-90_000), projectName: "Trail Notes", agentTitle: "Design")]
+                   createdAt: now.addingTimeInterval(-90_000), updatedAt: now.addingTimeInterval(-90_000), projectName: "Trail Notes", agentTitle: "Design",
+                   type: "preview", summary: "Three paywall layouts to pick from.", version: 1),
+         SavedPage(id: "demo-page-3", title: "Offline sync plan", path: "/Users/o/Code/app/sync-plan.md", kind: .html, size: 9_204,
+                   createdAt: now.addingTimeInterval(-200_000), updatedAt: now.addingTimeInterval(-200_000), projectName: "Trail Notes", agentTitle: "Sync",
+                   type: "plan", summary: "Queue edits on the phone and merge them when it reconnects.", version: 1)]
     }
+
+    /// The first save of the launch report, for the version menu.
+    static let pageHTMLv1 = pageHTML.replacingOccurrences(of: "Two checks are left", with: "Four checks are left")
 
     static let pageHTML = """
     <!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Launch readiness report</title>

@@ -14,6 +14,8 @@ public struct UINode: Sendable, Equatable, Codable {
     public var frame: UIFrame?
     public var enabled: Bool?
     public var children: [UINode]
+    /// A password field (AXSecureTextField, as a type, role or subrole).
+    public var secure: Bool?
 
     public var flattened: [UINode] { [self] + children.flatMap(\.flattened) }
 }
@@ -84,9 +86,11 @@ public struct SimulatorUI: Sendable {
             frame = UIFrame(x: n("x"), y: n("y"), width: n("width"), height: n("height"))
         }
         let kids = (d["children"] as? [[String: Any]] ?? []).map(node)
+        let kinds = ["type", "role", "subrole", "AXRole", "AXSubrole", "role_description"].compactMap { d[$0] as? String }
+        let secure = kinds.contains { $0.localizedCaseInsensitiveContains("secure") }
         return UINode(type: str("type", "role", "AXRole"), label: str("AXLabel", "label"),
                       identifier: str("AXUniqueId", "identifier"), value: str("AXValue", "value"),
-                      frame: frame, enabled: d["enabled"] as? Bool, children: kids)
+                      frame: frame, enabled: d["enabled"] as? Bool, children: kids, secure: secure ? true : nil)
     }
 
     private func fmt(_ v: Double) -> String { v == v.rounded() ? String(Int(v)) : String(v) }

@@ -17,7 +17,7 @@ public actor SecureChannel {
     /// Bytes of a message per record sent. Receivers take any record up to `maxRecord`; smaller ones
     /// let a slow link show progress (`lastRecordAt`) every few kilobytes instead of every 64 KB.
     static let maxChunk = 16 * 1024
-    static let maxMessage = 16 * 1024 * 1024
+    public static let maxMessage = 16 * 1024 * 1024
 
     private let connection: any ByteStream
     private var sendState: NoiseCipherState

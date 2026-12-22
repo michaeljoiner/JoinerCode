@@ -25,6 +25,9 @@ public struct StoreScreen: Sendable, Equatable {
     public var deepLink: String?
     public var launchArguments: [String]
     public var settle: Double
+    public init(name: String, flow: String? = nil, deepLink: String? = nil, launchArguments: [String] = [], settle: Double = 1.5) {
+        self.name = name; self.flow = flow; self.deepLink = deepLink; self.launchArguments = launchArguments; self.settle = settle
+    }
 }
 
 public struct StoreShot: Sendable, Equatable {

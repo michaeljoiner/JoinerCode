@@ -10,6 +10,8 @@ public struct UIElement: Sendable, Equatable {
     public var frame: UIFrame
     public var enabled: Bool
     public var interactive: Bool
+    /// A password field, as the platform reports it.
+    public var secure = false
 
     public var center: (x: Double, y: Double) { frame.center }
     /// An element with no area cannot be seen or tapped.
@@ -38,6 +40,8 @@ public struct UISnapshot: Sendable, Equatable {
     /// Every element that passed the filter, in document order. Refs are `e1...eN` over this list.
     public var elements: [UIElement]
     public var interactiveOnly: Bool
+    /// The first ref number not used yet (`carryingRefs`); 0 for a snapshot numbered from e1.
+    var nextRef = 0
 
     public static let empty = UISnapshot(platform: .ios, device: "", version: "empty", elements: [], interactiveOnly: false)
 
@@ -127,7 +131,7 @@ public enum UITreeBuilder {
                 let interactive = iosInteractive.contains(lower)
                 raw.append(UIElement(ref: "", role: role, label: n.label ?? "", identifier: n.identifier ?? "", value: n.value ?? "",
                                      frame: n.frame ?? UIFrame(x: 0, y: 0, width: 0, height: 0), enabled: n.enabled ?? true,
-                                     interactive: interactive))
+                                     interactive: interactive, secure: n.secure ?? false))
             }
         }
         return finish(raw, platform: .ios, device: device, interactiveOnly: interactiveOnly)
@@ -142,7 +146,7 @@ public enum UITreeBuilder {
                 let label = !n.text.isEmpty ? n.text : n.contentDescription
                 raw.append(UIElement(ref: "", role: role, label: label, identifier: n.resourceID, value: "",
                                      frame: n.bounds ?? UIFrame(x: 0, y: 0, width: 0, height: 0), enabled: n.enabled,
-                                     interactive: interactive))
+                                     interactive: interactive, secure: n.password ?? false))
             }
         }
         return finish(raw, platform: .android, device: device, interactiveOnly: interactiveOnly)

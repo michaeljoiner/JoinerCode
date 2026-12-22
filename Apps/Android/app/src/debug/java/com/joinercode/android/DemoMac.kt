@@ -37,6 +37,7 @@ import com.joinercode.android.remote.PairedMac
 import com.joinercode.android.remote.X25519
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -78,14 +79,22 @@ private class DemoComputer(private val pc: Boolean) {
             listOf(AttentionOption("yes", "Yes", "1", true, "allow"), AttentionOption("no", "No", "\u001b", role = "deny")),
             createdAt = ago(25), version = 1, risk = "medium"),
     ) else listOf(
-        Attention("at1", "s2", "permission", "Bash", "xcodebuild -scheme Mow -destination 'platform=iOS Simulator,name=iPhone 17' test",
+        Attention("at1", "s2", "permission", "Bash", "xcodebuild -scheme Trail -destination 'platform=iOS Simulator,name=iPhone 17' test",
             listOf(AttentionOption("yes", "Yes", "1", true, "allow"), AttentionOption("always", "Yes, don't ask again", "2", role = "allowAlways"),
-                AttentionOption("no", "No", "\u001b", role = "deny")), createdAt = ago(40), version = 2, risk = "high"),
+                AttentionOption("no", "No", "\u001b", role = "deny")), createdAt = ago(40), version = 2, risk = "high",
+            request = com.joinercode.android.protocol.AttentionRequest(tool = "Bash",
+                command = "xcodebuild -scheme Trail -destination 'platform=iOS Simulator,name=iPhone 17' test",
+                summary = "Run the Trail tests on the iPhone 17 simulator", reason = "To check that the retry works after a sync conflict.",
+                alwaysRule = "Bash(xcodebuild:*) in this project")),
         // A chat session that lost its login: the failure card on the Inbox and on the agent.
         Attention("at2", "s5", "error", "Claude Code is signed out", "Not logged in. Please run /login.",
             listOf(AttentionOption(ChatFailure.RETRY_OPTION, "Retry"), AttentionOption(ChatFailure.TERMINAL_OPTION, "Open in Terminal"),
                 AttentionOption(ChatFailure.DISMISS_OPTION, "Dismiss")),
             createdAt = ago(120), failure = ChatFailure(ChatFailure.AUTH, accountID = "acc1")),
+        // A question that comes with a Showcase page to look at first.
+        Attention("at3", "s1", "question", "Ship the plan as written?", null,
+            listOf(AttentionOption("yes", "Yes, ship it", "1", true), AttentionOption("no", "Not yet", "2")),
+            acceptsText = true, createdAt = ago(200), pageID = "pg3", pageTitle = "Launch plan"),
     )
     // Build computers and jobs: on the Mac a Windows PC running a cargo build and an idle MacBook; on the PC a
     // Mac for Apple builds. The running job prints a line a second while someone watches it.
@@ -156,7 +165,9 @@ private class DemoComputer(private val pc: Boolean) {
         val split = hs.split()
         val link = Link(input, socket.getOutputStream(), split.send, split.receive)
         link.read()
-        link.write(Json.parseToJsonElement("""{"welcome":{"_0":{"wireVersion":1,"runID":"demo","resumed":false,"readOnly":false}}}""").jsonObject)
+        // The Mac lists what it does so the phone uses links; the PC lists nothing, like an older computer, to show the fallbacks.
+        val features = if (pc) "" else ""","features":["chatDriversV2","permissionModes","backgroundTasks","chatFirst","tournamentsV2","pages","links","showcase"]"""
+        link.write(Json.parseToJsonElement("""{"welcome":{"_0":{"wireVersion":1,"runID":"demo","resumed":false,"readOnly":false$features}}}""").jsonObject)
         link.event(wrap("snapshot", json.encodeToJsonElement(FullState.serializer(), state())))
         while (true) {
             val m = link.read()
@@ -178,8 +189,12 @@ private class DemoComputer(private val pc: Boolean) {
                 }
                 "readableImage" -> reply("""{"mediaType":"image/png","data":"${picture()}"}""")
                 "readFile" -> reply("""{"path":"notes/plan.md","kind":"markdown","mediaType":"text/markdown","text":"# Plan\n\n- Fix the timer\n- Ship 1.2"}""")
-                "listPages" -> reply("""[{"id":"pg1","title":"Launch readiness report","path":"/Users/o/app/report.html","kind":"html","size":18432,"createdAt":"2026-12-16T15:00:00Z","updatedAt":"2026-12-16T15:00:00Z","projectName":"Trail Notes","agentTitle":"Release"},{"id":"pg2","title":"Paywall options, side by side","path":"/Users/o/app/paywall.html","kind":"html","size":48120,"createdAt":"2026-12-15T15:00:00Z","updatedAt":"2026-12-15T15:00:00Z","projectName":"Trail Notes","agentTitle":"Design"}]""")
-                "readPage" -> reply("""{"path":"report.html","kind":"html","mediaType":"text/html","text":"<html><head><meta name='viewport' content='width=device-width, initial-scale=1'><style>body{font:17px sans-serif;margin:20px}</style></head><body><h1>Launch readiness</h1><p>Two checks are left before 1.2 ships.</p></body></html>"}""")
+                "listPages" -> reply(demoPages())
+                "readPage" -> reply(demoPage(body["id"]!!.jsonPrimitive.content, body["version"]?.jsonPrimitive?.content?.toIntOrNull()))
+                "resolveLink" -> reply(resolveLink(body))
+                "listLinks" -> reply("""[{"target":{"kind":"file","path":"/Users/o/app/showcase/index.html","title":"Review all 3 screenshots","preview":"html"},"at":"2026-12-16T15:00:00Z"},{"target":{"kind":"local","url":"http://localhost:3000/","title":"Dev server"},"at":"2026-12-16T14:00:00Z"},{"target":{"kind":"folder","path":"/Users/o/app/showcase"},"at":"2026-12-16T13:00:00Z"},{"target":{"kind":"web","url":"https://developer.android.com/guide","title":"Android guide"},"at":"2026-12-15T13:00:00Z"}]""")
+                "listLinkedFolder" -> reply("""{"path":"${body["path"]!!.jsonPrimitive.content}","entries":[{"name":"shots","path":"/Users/o/app/showcase/shots","isFolder":true,"size":0,"modified":"2026-12-16T15:00:00Z"},{"name":"index.html","path":"/Users/o/app/showcase/index.html","isFolder":false,"size":420,"modified":"2026-12-16T15:00:00Z","kind":"html"},{"name":"shot1.png","path":"/Users/o/app/showcase/shot1.png","isFolder":false,"size":9000,"modified":"2026-12-16T15:00:00Z","kind":"image"}]}""")
+                "readLinked" -> reply(readLinked(body["request"]!!.jsonObject))
                 "message" -> {
                     val text = body["text"]!!.jsonPrimitive.content
                     reply("""{"delivery":"sent"}""")
@@ -242,6 +257,43 @@ private class DemoComputer(private val pc: Boolean) {
         }
     }
 
+    // Links: a showcase page with a picture, a dev server page and a folder.
+    private val showcase = """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Showcase</title><style>body{font:17px sans-serif;margin:20px}img{max-width:100%}</style></head><body><h1>Showcase</h1><img src="shot1.png"><p><a href="shot1.png">Open the picture alone</a> or <a href="https://developer.android.com">read the docs</a>.</p></body></html>"""
+    private val devPage = """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Dev server</title></head><body style="font:17px sans-serif;margin:20px"><h1>Hello from localhost</h1><p id="t">Loading</p><script src="/app.js"></script></body></html>"""
+
+    private fun resolveLink(body: JsonObject): String {
+        val tap = body["tap"]!!.jsonObject
+        val address = tap["address"]?.jsonPrimitive?.content
+        val row = tap["rows"]?.let { (it as? kotlinx.serialization.json.JsonArray)?.getOrNull(tap["row"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0)?.jsonPrimitive?.content }
+        val html = """{"kind":"file","path":"/Users/o/app/showcase/index.html","title":"Showcase","preview":"html"}"""
+        return when {
+            address != null && address.contains("localhost") -> """{"kind":"local","url":"$address"}"""
+            address != null && address.endsWith(".html") -> html
+            address != null && address.endsWith("/") -> """{"kind":"folder","path":"/Users/o/app/showcase"}"""
+            address != null && address.endsWith(".png") -> """{"kind":"file","path":"/Users/o/app/showcase/shot1.png","preview":"image"}"""
+            address != null && address.endsWith(".md") -> """{"kind":"missing","path":"/Users/o/app/$address"}"""
+            address != null -> "null"
+            row != null && row.contains("screenshots") -> html
+            else -> "null"
+        }
+    }
+
+    private fun readLinked(request: JsonObject): String {
+        val address = request["address"]!!.jsonPrimitive.content
+        val offset = request["offset"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0
+        val length = request["length"]?.jsonPrimitive?.content?.toIntOrNull() ?: Int.MAX_VALUE
+        val (type, bytes) = when {
+            address.endsWith("/index.html") -> "text/html; charset=utf-8" to showcase.toByteArray()
+            address.endsWith(".png") -> "image/png" to Base64.getDecoder().decode(picture())
+            address == "http://localhost:3000/" -> "text/html; charset=utf-8" to devPage.toByteArray()
+            address == "http://localhost:3000/app.js" -> "text/javascript" to "document.getElementById('t').textContent = 'Loaded app.js from the computer.'".toByteArray()
+            else -> return """{"status":404,"mediaType":"text/plain","data":"","offset":0,"total":0}"""
+        }
+        val from = offset.coerceIn(0, bytes.size)
+        val to = minOf(bytes.size.toLong(), from.toLong() + length).toInt()
+        return """{"status":200,"mediaType":"$type","data":"${Base64.getEncoder().encodeToString(bytes.copyOfRange(from, to))}","offset":$from,"total":${bytes.size}}"""
+    }
+
     private val RUNNING get() = if (pc) "pj1" else "mj1"
 
     private fun nextLine(): String {
@@ -252,7 +304,7 @@ private class DemoComputer(private val pc: Boolean) {
 
     private fun logFor(id: String): String = when (id) {
         RUNNING -> runningLog.toString()
-        "mj2", "pj2" -> "== xcodebuild test -scheme Mow ==\nTest Suite 'All tests' started.\nTest Case '-[MowTests.TimerTests testCap]' failed (0.412 seconds).\n** TEST FAILED **\n"
+        "mj2", "pj2" -> "== xcodebuild test -scheme Trail ==\nTest Suite 'All tests' started.\nTest Case '-[TrailTests.TimerTests testCap]' failed (0.412 seconds).\n** TEST FAILED **\n"
         else -> "== ${jobs.firstOrNull { it.id == id }?.command ?: id} ==\nFinished.\n"
     }
 
@@ -285,7 +337,7 @@ private class DemoComputer(private val pc: Boolean) {
     ) else listOf(
         RemoteJob("mj1", "studio", "p1", "s1", "Coordinator", "cargo build", "cargo build --release", "/Users/o/JoinerCode",
             "running", ago(140), ago(131), syncFiles = 412, syncBytes = 8_388_608),
-        RemoteJob("mj2", "mini", "p2", "s2", "timer tests", "xcodebuild test", "xcodebuild test -scheme Mow", "/Users/o/mow",
+        RemoteJob("mj2", "mini", "p2", "s2", "timer tests", "xcodebuild test", "xcodebuild test -scheme Trail", "/Users/o/trail",
             "failed", ago(1800), ago(1790), ago(1650), 65, error = "1 test failed", tail = "** TEST FAILED **"),
         RemoteJob("mj3", "studio", "p1", null, null, "cargo test", "cargo test -p jc-protocol", "/Users/o/JoinerCode",
             "succeeded", ago(7200), ago(7195), ago(7100), 0, tail = "test result: ok. 211 passed"),
@@ -306,6 +358,8 @@ private class DemoComputer(private val pc: Boolean) {
             "  ⎿  Read 214 lines",
             "$esc[32m⏺$esc[0m Bash(swift test --filter Supervision)",
             "  ⎿  Executed 12 tests, with 0 failures (0 unexpected) in 4.812 seconds",
+            "  $esc]8;;file:///Users/o/app/showcase/index.html$esc\\$esc[4mOpen the showcase$esc[24m$esc]8;;$esc\\  and  $esc[4mReview all 3 screenshots$esc[24m",
+            "  Dev server: http://localhost:3000/",
             "$esc[32m⏺$esc[0m The timer test waited on a wall clock deadline. It now uses the injected clock, so CI load no longer matters.",
             "",
             "$esc[38;5;246m$rule$esc[0m",
@@ -327,6 +381,27 @@ private class DemoComputer(private val pc: Boolean) {
         val out = ByteArrayOutputStream()
         bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
         return Base64.getEncoder().encodeToString(out.toByteArray())
+    }
+
+    private fun iso(s: Long) = ago(s).toString().substringBefore('.').let { if (it.endsWith("Z")) it else it + "Z" }
+
+    /** The Showcase: a report, a preview, and a plan saved twice. The PC lists none, like a computer from before types. */
+    private fun demoPages() = """[
+        {"id":"pg3","title":"Launch plan","path":"launch-plan.md","kind":"html","size":5200,"createdAt":"${iso(5000)}","updatedAt":"${iso(300)}","projectName":"JoinerCode","agentTitle":"Coordinator","type":"plan","summary":"Three steps to ship 1.2","version":2,"versions":[{"number":2,"at":"${iso(300)}","size":5200},{"number":1,"at":"${iso(5000)}","size":4100}],"sessionID":"s1"},
+        {"id":"pg1","title":"Launch readiness report","path":"/Users/o/app/report.html","kind":"html","size":18432,"createdAt":"${iso(90000)}","updatedAt":"${iso(90000)}","projectName":"Trail Notes","agentTitle":"Release","type":"report","summary":"Two checks are left before 1.2 ships"},
+        {"id":"pg2","title":"Paywall options, side by side","path":"/Users/o/app/paywall.html","kind":"html","size":48120,"createdAt":"${iso(180000)}","updatedAt":"${iso(180000)}","projectName":"Trail Notes","agentTitle":"Design","type":"preview","summary":"Three layouts you can tap through"}
+    ]""".replace(Regex("\\s*\\n\\s*"), "")
+
+    private fun pageHtml(body: String) = """<html><head><meta name='viewport' content='width=device-width, initial-scale=1'><style>body{font:17px sans-serif;margin:20px}</style></head><body>$body</body></html>"""
+
+    private fun demoPage(id: String, version: Int?): String {
+        val body = when {
+            id == "pg3" && version == 1 -> "<h1>Launch plan</h1><ol><li>Fix the timer</li><li>Ship 1.2</li></ol>"
+            id == "pg3" -> "<h1>Launch plan</h1><ol><li>Fix the timer</li><li>Run the store checks</li><li>Ship 1.2</li></ol><p><a href='https://example.com/release'>Release notes</a></p>"
+            id == "pg2" -> "<h1>Paywall options</h1><p>Monthly, yearly or lifetime, shown three ways.</p>"
+            else -> "<h1>Launch readiness</h1><p>Two checks are left before 1.2 ships.</p>"
+        }
+        return """{"path":"$id.html","kind":"html","mediaType":"text/html","text":${JsonPrimitive(pageHtml(body))}}"""
     }
 
     private fun state() = if (pc) pcState() else macState()
@@ -351,7 +426,7 @@ private class DemoComputer(private val pc: Boolean) {
 
     private fun macState() = FullState(
         projects = listOf(Project("p1", "JoinerCode", "mac", "/Users/o/JoinerCode", sortIndex = 0, createdAt = ago(9000)),
-            Project("p2", "Mow", "ios", "/Users/o/mow", sortIndex = 1, createdAt = ago(8000))),
+            Project("p2", "Trail", "ios", "/Users/o/trail", sortIndex = 1, createdAt = ago(8000))),
         sessions = listOf(
             Session("s1", "p1", "claude", title = "Coordinator", state = "working", role = "coordinator", startedAt = ago(5000), updatedAt = ago(20),
                 activity = "Reading Gateway.swift", metrics = SessionMetrics(model = "claude-opus-5-5", contextPercent = 38.0)),
@@ -366,6 +441,7 @@ private class DemoComputer(private val pc: Boolean) {
         host = HostInfo("mac", "macOS 27.0", "Mac mini", "arm64"),
         buildHosts = buildHosts(),
         remoteJobs = jobs,
+        latestPageAt = ago(300),
     )
 
     private fun demoTurns(): List<ReadableTurn> = listOf(

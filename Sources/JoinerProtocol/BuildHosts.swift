@@ -204,6 +204,10 @@ public struct BuildHostHealth: Codable, Sendable, Hashable {
         self.home = home; self.warnings = warnings
     }
 
+    /// Below this a build computer gets its old build products cleaned up.
+    public static let roomyDiskBytes: UInt64 = 20 * 1_073_741_824
+    public var wantsDiskCleanup: Bool { reachable && (freeDiskBytes.map { $0 < Self.roomyDiskBytes } ?? false) }
+
     /// Reached and nothing rules it out: on AC, not hot, memory and disk have room.
     public var healthy: Bool { reachable && blockers.isEmpty }
     /// Healthy and running no job.

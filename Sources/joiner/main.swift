@@ -247,7 +247,12 @@ func readStdin() -> (data: Data, truncated: Bool) {
 /// install that hook, so the daemon treats prompts it reads off the screen as the fallback.
 func sendHook(event: String, session: String, payload: Data, ack: Bool = false, truncated: Bool = false,
               noWait: Bool = false, held: Bool = false) -> Int32? {
-    guard !session.isEmpty, let fd = try? UnixSocket.connect(path: socketPath()) else { return nil }
+    guard !session.isEmpty else { return nil }
+    let path = socketPath()
+    // While the daemon restarts, the hook waits for the next one: a lost Stop would leave the session "working".
+    // The status line comes again by itself, so it doesn't wait.
+    let connect = { try? UnixSocket.connect(path: path) }
+    guard let fd = event == "StatusLine" ? connect() : RestartGap.connect(socket: path, connect) else { return nil }
     var timeout = timeval(tv_sec: 1, tv_usec: 0)
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
     let extra = (ack ? ",\"ack\":1" : "") + (truncated ? ",\"truncated\":1" : "") + (noWait ? ",\"nowait\":1" : "")
@@ -368,6 +373,17 @@ func isHookAck(_ obj: [String: Any]) -> Bool {
     obj["ack"] != nil && obj["decision"] == nil && obj["additionalContext"] == nil
 }
 
+/// After a wait ended with no answer: true when that was the daemon leaving for a restart, so the same hook
+/// can be put to the next one. False when it answered with nothing, timed out or is simply gone.
+func daemonRestarted(_ fd: Int32) -> Bool {
+    var b: UInt8 = 0
+    let n = recv(fd, &b, 1, MSG_PEEK | MSG_DONTWAIT)
+    guard n == 0 || (n < 0 && errno == ECONNRESET) else { return false }
+    // After a crash the keeper makes the marker, a moment later.
+    if RestartGap.remaining(socket: socketPath()) == nil { usleep(100_000) }
+    return RestartGap.remaining(socket: socketPath()) != nil
+}
+
 /// Waits for one answer line from the daemon, skipping acknowledgements. Nil on timeout or EOF.
 func readHookAnswer(fd: Int32, timeout: TimeInterval) -> [String: Any]? {
     var reader = HookReader(fd: fd)
@@ -419,7 +435,7 @@ func runHook(_ rest: [String]) -> Never {
         emitError(coordinatorNoDaemonReason + "\n")
         exit(2)
     }
-    guard let fd = sendHook(event: event, session: session, payload: payload, ack: gated, truncated: truncated) else { noDecision() }
+    guard var fd = sendHook(event: event, session: session, payload: payload, ack: gated, truncated: truncated) else { noDecision() }
     if event == "PostToolUse" || event == "UserPromptSubmit" {
         // Quick round trip: the daemon may answer with messages queued for this agent.
         if let answer = readHookAnswer(fd: fd, timeout: 1), let text = answer["additionalContext"] as? String, !text.isEmpty {
@@ -434,7 +450,19 @@ func runHook(_ rest: [String]) -> Never {
     guard var answer = reader.next(until: Date().addingTimeInterval(hookAckTimeout)) else { noDecision() }
     let acked = isHookAck(answer)
     // Answer before Claude's 600 s hook limit, whose expiry would let the call through.
-    if acked { answer = reader.answer(until: Date().addingTimeInterval(595)) ?? [:] }
+    if acked {
+        let deadline = Date().addingTimeInterval(595)
+        var decision = reader.answer(until: deadline)
+        // The daemon restarted while it held this call: ask the next one, which queues it again.
+        while decision == nil, deadline.timeIntervalSinceNow > 30, daemonRestarted(fd) {
+            close(fd)
+            guard let again = sendHook(event: event, session: session, payload: payload, ack: true, truncated: truncated) else { break }
+            fd = again
+            reader = HookReader(fd: fd)
+            decision = reader.answer(until: deadline)
+        }
+        answer = decision ?? [:]
+    }
     switch answer["decision"] as? String {
     case "deny":
         let reason = answer["reason"] as? String ?? "Blocked by JoinerCode"
@@ -454,9 +482,21 @@ func runHook(_ rest: [String]) -> Never {
 /// the dialog stays up the whole time (the first answer wins). Prints Claude's decision JSON for an
 /// answer and nothing for anything else. A payload over the cap can't become a card, so it isn't sent.
 func runHeldHook(event: String, session: String, payload: Data, truncated: Bool) -> Never {
-    guard !truncated, let fd = sendHook(event: event, session: session, payload: payload, ack: true, held: true) else { exit(0) }
-    var reader = HookReader(fd: fd)
-    if let out = HeldHook.output(event: event, next: { reader.next(until: Date().addingTimeInterval($0)) }) { emit(out) }
+    let deadline = Date().addingTimeInterval(HeldHook.answerTimeout)
+    while !truncated, deadline.timeIntervalSinceNow > 0,
+          let fd = sendHook(event: event, session: session, payload: payload, ack: true, held: true) {
+        var reader = HookReader(fd: fd)
+        var answered = false
+        let out = HeldHook.output(event: event, answerTimeout: deadline.timeIntervalSinceNow) { wait in
+            let line = reader.next(until: Date().addingTimeInterval(wait))
+            if let line, !isHookAck(line) { answered = true }
+            return line
+        }
+        if let out { emit(out); break }
+        // A daemon restart isn't an answer: the prompt is still open, so the next daemon gets a card for it.
+        guard !answered, daemonRestarted(fd) else { break }
+        close(fd)
+    }
     exit(0)
 }
 
@@ -611,6 +651,25 @@ func runSend(_ rest: [String]) -> Never {
     }
     if !got { fail("joiner: no reply from joinerd") }
     if let error { fail("joiner: \(error)") }
+    exit(0)
+}
+
+// MARK: stop-all
+
+/// `joiner stop-all`: stops joinerd and every agent. A plain daemon stop (SIGTERM, an update, launchd) leaves the
+/// agents running for the next daemon; SIGINT is the one that ends them.
+func runStopAll() -> Never {
+    let path = socketPath()
+    guard let fd = try? UnixSocket.connect(path: path) else { fail("joiner: joinerd isn't running at \(path)") }
+    var pid: pid_t = 0
+    var size = socklen_t(MemoryLayout<pid_t>.size)
+    guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &size) == 0, pid > 0, kill(pid, SIGINT) == 0 else {
+        fail("joiner: couldn't tell joinerd to stop")
+    }
+    // The connection ends when the daemon has stopped.
+    var p = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+    guard poll(&p, 1, 10_000) > 0 else { fail("joiner: joinerd (pid \(pid)) is still stopping") }
+    print("Stopped joinerd and its agents.")
     exit(0)
 }
 
@@ -817,6 +876,17 @@ func runRemote(_ rest: [String]) async -> Never {
         print("\(h.name) is \(on ? "on" : "off").")
         exit(0)
 
+    case .move(let call, let opens):
+        let r = await backend.call(name: "agent_move", argumentsJSON: JSONValue.object(call).jsonString)
+        guard r.ok else { fail("joiner remote: \(text(r))") }
+        guard opens, let argv = r.structured?["argv"]?.arrayValue?.compactMap(\.stringValue), let exe = argv.first else {
+            print(text(r))
+            exit(0)
+        }
+        var words = argv.map { strdup($0) } + [nil]
+        execv(exe, &words)
+        fail("joiner remote: can't run \(exe): \(String(cString: strerror(errno)))")
+
     case .run(var call):
         call["cwd"] = .string(FileManager.default.currentDirectoryPath)
         guard let outPath = makeStreamFile(".out"), let errPath = makeStreamFile(".err"),
@@ -915,6 +985,15 @@ case "__ctty":
     let argv = Array(args.dropFirst()).map { strdup($0) } + [nil]
     execv(args[1], argv)
     exit(127)
+case "__keeper":
+    // Internal: holds the agents' terminals so they outlive joinerd (TerminalKeeper.swift). joinerd starts it with
+    // its connection on fd 3.
+    guard args.count >= 2, fcntl(3, F_GETFD) >= 0 else { exit(127) }
+    signal(SIGPIPE, SIG_IGN)
+    let limit = ProcessInfo.processInfo.environment["JOINER_KEEPER_ORPHAN_LIMIT"].flatMap(TimeInterval.init)
+    TerminalKeeper(daemonSocket: args[1], connection: 3, orphanLimit: limit ?? TerminalKeeper.orphanLimit).run()
+    exit(0)
+case "stop-all": runStopAll()
 case "mcp":
     let rest = Array(args.dropFirst())
     var profile: ToolProfile?
@@ -945,6 +1024,7 @@ default:
       ls
       new --project <id> --harness <id> [--title T] [--prompt P] [--chat | --terminal]
       send <session> <text> [--no-enter]
+      stop-all
       sim boot|mode <udid> [--mode slim|stock|auto] [--keep cat,cat] | sim shutdown <udid>
       sim fold <udid> closed|half-open|open|toggle [--angle N] | sim fold <udid> --status
       remote run [--host NAME] [--pull PATH]... [--timeout SEC] -- <command...>

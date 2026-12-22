@@ -3,6 +3,7 @@ import Darwin
 import Synchronization
 import CryptoKit
 import JoinerProtocol
+import JoinerCore
 
 // Claude Code can send a hook as an HTTP POST (`"type": "http"`) instead of running a command. For the
 // hook that fires after every tool call that saves a process spawn (about 6 ms of fork and exec each).
@@ -10,7 +11,7 @@ import JoinerProtocol
 //
 //   POST /hook/<session id>/<event>      header X-Joiner-Token: <secret>      body: the hook's JSON
 //
-// The secret is random per daemon run and only written into the settings file of a session the daemon
+// The secret is random, kept with the port for the next daemon (mode 600), and only written into the settings file of a session the daemon
 // launches (mode 600 in the session's folder), so another local user's process can't feed it hooks.
 // Only loopback connects (the socket is bound to it). A request is read within a few seconds, with a body
 // of at most 2 MB, or the connection is dropped. Nothing here ticks: an accept source and one deadline
@@ -100,7 +101,8 @@ final class HTTPHookListener: @unchecked Sendable {
 
     /// `handle` runs on `queue` with a parsed request and answers by calling its completion with the
     /// response JSON (nil for `{}`).
-    init?(queue: DispatchQueue, handle: @escaping @Sendable (HTTPHookRequest.Parsed, @escaping @Sendable (String?) -> Void) -> Void) {
+    /// `saved`: a file (mode 600) with the last endpoint, so agents that outlive a daemon still reach the next one.
+    init?(queue: DispatchQueue, saved: URL? = nil, handle: @escaping @Sendable (HTTPHookRequest.Parsed, @escaping @Sendable (String?) -> Void) -> Void) {
         let s = socket(AF_INET, SOCK_STREAM, 0)
         guard s >= 0 else { return nil }
         var yes: Int32 = 1
@@ -108,11 +110,16 @@ final class HTTPHookListener: @unchecked Sendable {
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = 0
+        let last = saved.flatMap { try? Data(contentsOf: $0) }.flatMap { try? JSONDecoder().decode(Saved.self, from: $0) }
+        addr.sin_port = (last?.port ?? 0).bigEndian
         addr.sin_addr = in_addr(s_addr: UInt32(0x7f000001).bigEndian)
-        let bound = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(s, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        func tryBind() -> Int32 {
+            withUnsafePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(s, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+            }
         }
+        var bound = tryBind()
+        if bound != 0, last != nil { addr.sin_port = 0; bound = tryBind() }   // someone took the port meanwhile
         guard bound == 0, listen(s, 16) == 0 else { close(s); return nil }
         var out = sockaddr_in()
         var len = socklen_t(MemoryLayout<sockaddr_in>.size)
@@ -124,7 +131,12 @@ final class HTTPHookListener: @unchecked Sendable {
         let port = UInt16(bigEndian: out.sin_port)
         var secret = [UInt8](repeating: 0, count: 32)
         guard SecRandomCopyBytes(kSecRandomDefault, secret.count, &secret) == errSecSuccess else { close(s); return nil }
-        self.endpoint = HTTPHookEndpoint(baseURL: "http://127.0.0.1:\(port)", token: secret.map { String(format: "%02x", $0) }.joined())
+        let token = last?.token ?? secret.map { String(format: "%02x", $0) }.joined()
+        self.endpoint = HTTPHookEndpoint(baseURL: "http://127.0.0.1:\(port)", token: token)
+        if let saved, let d = try? JSONEncoder().encode(Saved(port: port, token: token)) {
+            let fd = open(saved.path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0o600)
+            if fd >= 0 { UnixSocket.writeAll(fd, d); close(fd) }
+        }
         self.fd = s
         self.queue = queue
         self.handle = handle
@@ -133,6 +145,8 @@ final class HTTPHookListener: @unchecked Sendable {
         source.setCancelHandler { close(s) }
         source.resume()
     }
+
+    private struct Saved: Codable { var port: UInt16; var token: String }
 
     func stop() {
         source.cancel()
@@ -257,7 +271,7 @@ extension Daemon {
         guard ProcessInfo.processInfo.environment["JOINER_HTTP_HOOKS"] == "1" else { return nil }
         return chat.httpHooks.withLock { slot -> HTTPHookEndpoint? in
             if let l = slot { return l.endpoint }
-            let listener = HTTPHookListener(queue: queue) { [weak self] req, done in
+            let listener = HTTPHookListener(queue: queue, saved: config.stateURL.deletingLastPathComponent().appending(path: "http-hooks.json")) { [weak self] req, done in
                 guard let self else { done(nil); return }
                 self.handleHTTPHook(req, done)
             }

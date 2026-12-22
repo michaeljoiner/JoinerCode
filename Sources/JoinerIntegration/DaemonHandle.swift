@@ -18,6 +18,9 @@ public final class DaemonHandle: Sendable {
         SubagentLoad.install { [weak daemon] in daemon?.runningSubagents() ?? [] }
         SessionMessages.install { [weak daemon] id, text in daemon?.deliverSystemMessage(text, to: id) }
         SessionMessages.installCoordinatorCopy { [weak daemon] id, text in daemon?.deliverToCoordinator(about: id, text) }
+        ProofPages.install { [weak daemon] id, title, summary, pictures in
+            await daemon?.savePictures(title: title, summary: summary, pictures: pictures, for: id)
+        }
         // Computer use asks the owner on the agent's card and shows who controls which app.
         let host = ComputerUseWiring.host(daemon: { [weak self] in self?.box.withLock { $0 } },
                                           label: { [weak self] id in self?.sessionLabel(id) })

@@ -97,6 +97,11 @@ enum WireFixtures {
         a.planMarkdown = "## Plan\n1. Add the wire types\n2. Wire the store"
         return a
     }
+    static var showcasePage: SavedPage {
+        SavedPage(id: "pg3", title: "Launch plan", path: "launch-plan.md", kind: .html, size: 5_200, createdAt: t0, updatedAt: t0, projectID: "p1",
+                  projectName: "app", agentTitle: "Reader", type: "plan", summary: "Three steps to ship", version: 2,
+                  versions: [.init(number: 2, at: t0, size: 5_200), .init(number: 1, at: t0, size: 4_100)], sessionID: "s1")
+    }
     static var tournamentRun: TournamentRunSummary {
         TournamentRunSummary(
             prompt: "Fix the flaky parser test",
@@ -216,6 +221,7 @@ enum WireFixtures {
                                  options: [AttentionOption(id: "o0", label: "☐ Red", keystrokes: ""),
                                            AttentionOption(id: "done", label: "Done", keystrokes: "")],
                                  acceptsText: true, createdAt: t0, version: 2)
+        question.pageID = "pg3"; question.pageTitle = "Launch plan"
         question.risk = .low
         question.request = AttentionRequest(tool: "AskUserQuestion", promptID: "pr-1", multiSelect: true)
 
@@ -450,7 +456,13 @@ enum WireFixtures {
             ("backgroundTaskOutput", .backgroundTaskOutput(sessionID: "s1", taskID: "b42", maxBytes: 65536)),
             ("listPages", .listPages),
             ("readPage", .readPage(id: "pg1")),
+            ("readPage.version", .readPage(id: "pg1", version: 2)),
             ("removePage", .removePage(id: "pg1")),
+            ("resolveLink", .resolveLink(sessionID: "s1", tap: LinkTap(rows: ["See the gallery", "below"], row: 0, offset: 8))),
+            ("resolveLinkAddress", .resolveLink(sessionID: "s1", tap: LinkTap(address: "out/index.html"))),
+            ("listLinks", .listLinks(sessionID: "s1")),
+            ("listLinkedFolder", .listLinkedFolder(sessionID: "s1", path: "/Users/o/Code/app/out")),
+            ("readLinked", .readLinked(sessionID: "s1", request: LinkedRequest(address: "file:///Users/o/Code/app/out/a.png", offset: 0, length: 1_048_576, maxPixels: 2400))),
         ]
         return cmds.enumerated().map { i, c in ("command." + c.0, CommandEnvelope(requestID: "c\(i + 1)", command: c.1)) }
     }
@@ -458,7 +470,20 @@ enum WireFixtures {
     static var eventLines: [(String, ServerEvent)] {
         var routed = project
         routed.buildRouting = routing
+        // A request in the agent's words, with its rule, for something that can't be undone.
+        var destructive = Attention(id: "at9", sessionID: "s1", kind: .permission, title: "Allow Bash?", detail: "rm -rf build",
+                                    options: [AttentionOption(id: "allow", label: "Allow", keystrokes: "", role: .allow),
+                                              AttentionOption(id: "always", label: "Always allow", keystrokes: "", role: .allowAlways),
+                                              AttentionOption(id: "deny", label: "Deny", keystrokes: "", isPrimary: true, role: .deny)],
+                                    acceptsText: true, createdAt: t0, version: 1)
+        destructive.risk = .high
+        destructive.request = AttentionRequest(tool: "Bash", command: "rm -rf build")
+        destructive.request?.summary = "Delete the old build folder"
+        destructive.request?.reason = "The cached products are from the wrong SDK."
+        destructive.request?.alwaysRule = "Bash(rm -rf build) in this project"
+        destructive.request?.destructive = true
         let ev: [(String, ServerEvent)] = [
+            ("attentionRaisedDestructive", .attentionRaised(destructive)),
             ("welcome", .welcome(wireVersion: 1, daemonVersion: "1.4.0", features: [DaemonFeature.visibility])),
             ("welcomeOld", .welcome(wireVersion: 1, daemonVersion: "1.0.0")),
             ("welcomeV2", .welcome(wireVersion: 1, daemonVersion: "1.5.0",
@@ -469,6 +494,8 @@ enum WireFixtures {
             ("sessionUpsertedChatV2", .sessionUpserted(chatSession)),
             ("attentionRaisedPlan", .attentionRaised(planAttention)),
             ("tournamentUpdated", .tournamentUpdated(tournamentRun)),
+            ("pageUpserted", .pageUpserted(showcasePage)),
+            ("pageRemoved", .pageRemoved(id: "pg1")),
             ("snapshotHost", .snapshot(FullState(projects: [routed], host: host, buildHosts: [hostState], remoteJobs: [job, queuedJob]))),
             ("projectUpserted", .projectUpserted(routed)),
             ("projectRemoved", .projectRemoved(id: "p1")),
@@ -497,6 +524,8 @@ enum WireFixtures {
             ("remoteJobUpsertedQueued", .remoteJobUpserted(job: queuedJob)),
             ("remoteJobOutput", .remoteJobOutput(jobID: "job1", data: Data("   Compiling jc-protocol v0.1.0\n".utf8).base64EncodedString())),
             ("sessionUpsertedBackgroundTasks", .sessionUpserted(backgroundSession)),
+            ("remoteSims", .remoteSims([DeviceLease(id: "mini/11111111-2222-3333-4444-555555555555", platform: .ios, name: "iPhone 17",
+                                                    holderSessionID: "s1", since: t0, simMode: "slim")])),
         ]
         return ev.map { ("event." + $0.0, $0.1) }
     }
@@ -524,16 +553,23 @@ enum WireFixtures {
         var windowsPC = legacyMac
         windowsPC.platform = HostInfo.windows
         return [
+            json("model.LinkTarget", [LinkTarget(kind: .file, path: "/Users/o/Code/app/out/index.html", line: 3, column: 1, title: "See the gallery", preview: .html),
+                                      LinkTarget(kind: .local, url: "http://localhost:3000/")]),
+            json("model.AgentLink", [AgentLink(target: LinkTarget(kind: .web, url: "https://example.com/a", title: "Docs"), at: t0)]),
+            json("model.LinkedFolder", LinkedFolder(path: "/Users/o/Code/app/out", entries: [
+                LinkedFolder.Entry(name: "img", path: "/Users/o/Code/app/out/img", isFolder: true, size: 0, modified: t0),
+                LinkedFolder.Entry(name: "index.html", path: "/Users/o/Code/app/out/index.html", isFolder: false, size: 6178, modified: t0, kind: .html)], truncated: true)),
+            json("model.LinkedData", LinkedData(status: 200, mediaType: "text/html; charset=utf-8", data: "PHA+", offset: 0, total: 3, location: "http://localhost:3000/home")),
             json("model.SavedPage", [SavedPage(id: "pg1", title: "Launch report", path: "/Users/o/Code/app/report.html", kind: .html, size: 48_210,
                                                createdAt: t0, updatedAt: t0, projectID: "p1", projectName: "app", agentTitle: "Reader"),
                                      SavedPage(id: "pg2", title: "notes.md", path: "/tmp/notes.md", kind: .markdown, size: 900,
-                                               createdAt: t0, updatedAt: t0)]),
+                                               createdAt: t0, updatedAt: t0), showcasePage]),
             json("model.HostInfo", host),
             json("model.HostInfo.windows", HostInfo(os: HostInfo.windows, osVersion: "10.0.26100", name: "STUDIO-PC", arch: "x86_64")),
             json("model.ClientHello", ClientHello(client: .android, clientVersion: "1.4.0", live: false)),
             json("model.FullState", FullState(projects: [routed], accounts: [account], sessions: [s1], attention: [att], harnesses: [harness],
                                               system: system, policy: .recommended, tasks: [task], claims: [claim], proposals: [proposal],
-                                              subagents: ["s1": [sub]], deliveries: [], host: host, buildHosts: [hostState], remoteJobs: [job])),
+                                              subagents: ["s1": [sub]], deliveries: [], host: host, buildHosts: [hostState], remoteJobs: [job], latestPageAt: t0)),
             json("model.Project", routed),
             json("model.Session", s1),
             json("model.Attention", att),

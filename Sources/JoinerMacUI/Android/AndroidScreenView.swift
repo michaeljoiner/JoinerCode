@@ -77,7 +77,7 @@ struct AndroidScreenView: NSViewRepresentable {
             layer?.masksToBounds = true
             layer?.cornerCurve = .continuous
             layer?.backgroundColor = NSColor.black.cgColor
-            content.contentsGravity = .resizeAspectFill
+            content.contentsGravity = .resizeAspect   // Never fill: that cuts an edge off.
             content.minificationFilter = .trilinear
             content.magnificationFilter = .linear
             layer?.addSublayer(content)
@@ -139,7 +139,7 @@ struct AndroidScreenView: NSViewRepresentable {
         private func videoPoint(_ event: NSEvent, clamp: Bool) -> CGPoint? {
             guard let size = stream?.videoSize else { return nil }
             let p = convert(event.locationInWindow, from: nil)
-            return AndroidPointMapper.videoPoint(p, view: bounds.size, video: size, crop: crop, fill: true, clamp: clamp)
+            return AndroidPointMapper.videoPoint(p, view: bounds.size, video: size, crop: crop, fill: false, clamp: clamp)
         }
 
         override func mouseDown(with event: NSEvent) {

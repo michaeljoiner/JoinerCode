@@ -76,6 +76,8 @@ extension JoinerToolRouter {
         var opts = XcodeBuild.Options(ref: ref, scheme: scheme, configuration: config, destination: destination ?? "",
                                       timeout: test ? 2700 : 2100)
         if !test, try a.bool("clean", default: false) { opts.extraArgs = ["clean"] }
+        opts.extraArgs += CompilationCache.localArguments(configuration: config, existing: opts.extraArgs,
+                                                          projectFolders: [Self.folder(of: ref), projectRoot(session)].compactMap { $0 })
         let verb = test ? "test" : "build"
 
         let ticket: HeavyJobTicket
@@ -96,6 +98,10 @@ extension JoinerToolRouter {
         }
         await admission.release(ticket)
         return .result(result.summary.succeeded, Self.formatBuild(result, verb: verb, maxDiagnostics: maxDiag) + (slimNote.map { "\n" + $0 } ?? ""))
+    }
+
+    private static func folder(of ref: XcodeProjectRef) -> String {
+        switch ref { case .project(let p), .workspace(let p): (p as NSString).deletingLastPathComponent }
     }
 
     static func formatBuild(_ r: BuildResult, verb: String, maxDiagnostics: Int) -> String {

@@ -6,7 +6,7 @@ import JoinerProtocol
 /// a shortcut wherever it sits. None of them sits in the header any more (5.3.3); the Board also has
 /// its own sidebar row.
 enum HeaderTool: String, CaseIterable, Identifiable, Sendable {
-    case board, devices, browser, images, instructions, history, store, sideBySide
+    case board, devices, browser, images, showcase, instructions, history, store, sideBySide
 
     var id: String { rawValue }
 
@@ -16,6 +16,7 @@ enum HeaderTool: String, CaseIterable, Identifiable, Sendable {
         case .devices: "Devices"
         case .browser: "Browser"
         case .images: "Images"
+        case .showcase: SavedPage.collection
         case .instructions: "Instructions"
         case .history: "Past conversations"
         case .store: "Store listing"
@@ -29,6 +30,7 @@ enum HeaderTool: String, CaseIterable, Identifiable, Sendable {
         case .devices: "iphone"
         case .browser: "globe"
         case .images: "photo.on.rectangle"
+        case .showcase: "sparkles.rectangle.stack"
         case .instructions: "doc.text"
         case .history: "clock.arrow.circlepath"
         case .store: "bag"
@@ -43,6 +45,7 @@ enum HeaderTool: String, CaseIterable, Identifiable, Sendable {
         case .devices: "Devices: simulators and emulators"
         case .browser: "Browser"
         case .images: "Images: pictures you attached and screenshots the agent took or opened"
+        case .showcase: "\(SavedPage.collection): plans, previews, reports and screenshots your agents saved"
         case .instructions: "Instructions: the project's CLAUDE.md and AGENTS.md"
         case .history: "Past conversations"
         case .store: "Store listing"
@@ -57,6 +60,7 @@ enum HeaderTool: String, CaseIterable, Identifiable, Sendable {
         case .devices: ("d", [.command, .shift])
         case .browser: ("b", [.command, .shift])
         case .images: ("m", [.command, .shift])
+        case .showcase: ("p", [.command, .shift])
         case .instructions: ("i", [.command, .shift])
         case .history: ("h", [.command, .shift])
         case .store: ("l", [.command, .shift])
@@ -84,6 +88,7 @@ enum HeaderTool: String, CaseIterable, Identifiable, Sendable {
         case .devices: .devices
         case .browser: .browser
         case .images: .images
+        case .showcase: .showcase
         default: nil
         }
     }

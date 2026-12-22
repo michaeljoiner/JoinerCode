@@ -225,6 +225,10 @@ import Testing
     #expect(TerminalLinkActions.menu(for: file).items.map(\.title) == ["Open in Editor", "Reveal in Finder", "", "Copy Path"])
     let web = LinkOpener.Target(url: URL(string: "https://example.com")!, line: nil, column: nil)
     #expect(TerminalLinkActions.menu(for: web).items.map(\.title) == ["Open", "", "Copy Link"])
+    #expect(TerminalLinkActions.menu(for: web, openInApp: { _ in }).items.map(\.title) == ["Open", "Open in JoinerCode", "", "Copy Link"])
+    let page = LinkOpener.Target(url: URL(fileURLWithPath: "/tmp/a.html"))
+    #expect(TerminalLinkActions.menu(for: page, openInApp: { _ in }).items.contains { $0.title == "Open in JoinerCode" })
+    #expect(!TerminalLinkActions.menu(for: file, openInApp: { _ in }).items.contains { $0.title == "Open in JoinerCode" })
 }
 
 // MARK: Keys, find bar, progress

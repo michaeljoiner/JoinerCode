@@ -10,6 +10,7 @@ extension JoinerToolRouter {
         switch button {
         case "home", "lock", "siri":
             try await simUI.button(udid, button)
+            await record(button == "siri" ? .other("Siri") : .key(button), device: udid)
             let what = ["home": "Pressed Home; the home screen is in front.", "lock": "Pressed the side button (lock or wake).",
                         "siri": "Held for Siri."][button] ?? ""
             return .text(what + " Take a fresh ui_tree before tapping.")
@@ -53,6 +54,7 @@ extension JoinerToolRouter {
         }
         _ = try await adbRun(serial, ["shell", "settings", "put", "system", "accelerometer_rotation", "0"], timeout: 15)
         _ = try await adbRun(serial, ["shell", "settings", "put", "system", "user_rotation", String(Self.androidRotation(target))], timeout: 15)
+        await record(.other("rotation"), device: serial)
         if let name = await emulatorLeaseID(serial) { await admission.setDeviceOrientation(id: name, target) }
         return .text("Turned \(serial) to \(target.rawValue) (auto-rotate off). Take a fresh ui_tree: coordinates changed.")
     }

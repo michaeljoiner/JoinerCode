@@ -16,11 +16,8 @@ struct PageCache: Sendable {
 
     private var listURL: URL { folder.appending(path: "list.json") }
 
-    /// A page saved again has a new time and size, so its old copy is never shown as the new one.
-    private static func fileName(_ p: SavedPage) -> String {
-        let id = p.id.filter { $0.isLetter || $0.isNumber || $0 == "-" }
-        return "\(id)-\(Int(p.updatedAt.timeIntervalSince1970))-\(p.size).json"
-    }
+    /// A page saved again has a new time, size and version, so its old copy is never shown as the new one.
+    private static func fileName(_ p: SavedPage) -> String { ShowcaseLogic.cacheName(p) }
 
     func list() -> [SavedPage] {
         guard let data = try? Data(contentsOf: listURL) else { return [] }

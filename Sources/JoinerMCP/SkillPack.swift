@@ -62,9 +62,23 @@ public enum SkillPack {
     with its name, or run it through `joiner_call`.
     """
 
+    /// The verify recipe, shared by the simulator and emulator skills.
+    static let verifyNote = """
+    ## Verify recipe
+    The project's `.joiner/verify.md` says how to build and launch the app, which test account to use and how \
+    to open each screen. `verify_recipe` reads it (or gives a starter when there is none).
+    - Before you say an app change is done, follow it: open every screen you changed and do its checks.
+    - Keep it true. When a step is wrong, or you find a quicker way to a screen (a deep link, a launch \
+      argument), fix it with `verify_recipe` action add or save, and commit it with your change.
+    - When reaching a screen takes many taps, add a debug-only shortcut to the app (a deep link route or \
+      a launch argument such as `-screen settings`, compiled only in debug builds) that opens it in a \
+      known state, and record it under screens. The same goes for seed data and a test login.
+    - Never put real passwords or keys in it: it is checked in.
+    """
+
     public static let basics = Skill(
         name: "joiner-basics",
-        description: "How to work inside JoinerCode: find its tools, share the Mac's RAM and CPU with other agents, take the heavy-job lock and device leases, and reach the user. Use at the start of any task that builds, runs simulators or emulators, encodes video or opens a browser.",
+        description: "Find JoinerCode's tools, share this Mac with other agents (heavy-job lock, device leases) and reach the user. Use when a task builds, runs a simulator or emulator, encodes video or opens a browser.",
         body: """
         # Working inside JoinerCode
 
@@ -111,11 +125,20 @@ public enum SkillPack {
         ## Reach the user
         - `notify_user` for a finished long job or a result they are waiting on. Never for progress.
         - `ask_user` when only the user can decide. It blocks until they answer from the Mac or phone.
-        - `page_save` with the path of an HTML or Markdown file whenever they ask for a page, report,
-          mockup or "artifact". It keeps a copy they can open on their phone at any time, so use it
-          instead of a Claude artifact. Pictures, CSS and scripts next to the file are included. Give the
-          page a title and make it fit a phone screen. Save again after every change, and name the file's
-          path in your reply.
+        - `page_save` whenever they ask for a page, plan, overview, preview, report, mockup or "artifact",
+          or for screenshots to look at. It goes in their Showcase, which opens on their Mac and phone at
+          any time, so use it instead of a Claude artifact. Pass `content` (Markdown is enough: task lists,
+          tables, `> [!warning]` callouts and `<div class="jc-grid"><div class="jc-card">` blocks all get
+          the shared look), `path` for a file you wrote, or `images` with captions. Bring your own CSS only
+          for a real design preview. Every page, yours included, has the shared colour variables
+          (`var(--bg)`, `--card`, `--line`, `--text`, `--muted`, `--accent`, `--ok`, `--warn`, `--bad`,
+          light and dark) and the `jc-grid`, `jc-card`, `jc-compare` and `jc-note` blocks: build with
+          those so pages look alike. Design for a 390 px wide phone first: no fixed widths, grids that
+          wrap, wide tables in `<div class="jc-scroll">`. A page still wider than the screen is scaled
+          down to fit, which makes its text small. Nothing loads from the web, so keep pictures, styles
+          and scripts beside the file. Save again with the same file or `id` after each change: earlier
+          versions are kept. Put the link it returns in your reply.
+        - To get a plan approved, save it, then `ask_user` with its id as `pageId`.
 
         ## When a tool fails
         Read the error text: it names the fix (a missing install, a busy device and who holds it, a bad
@@ -124,7 +147,7 @@ public enum SkillPack {
 
     public static let iosSimulator = Skill(
         name: "joiner-ios-simulator",
-        description: "Build an iOS app and test it in the iOS Simulator: pick and boot a device, install and launch, drive the UI through the accessibility tree, check screens, read logs, test deep links, dark mode, Dynamic Type and permissions. Use whenever you change iOS app code and need to see it run.",
+        description: "Build an iOS app and check it in the Simulator: boot, install, drive the UI, read logs, deep links, dark mode, permissions. Use after changing iOS app code.",
         body: """
         # Test an iOS app in the Simulator
 
@@ -170,6 +193,8 @@ public enum SkillPack {
           you need your own log lines, or `raw` true for the whole simulator log.
         - If the app crashed: `crash_list`, then `crash_read` (see the joiner-mobile-debugging skill).
 
+        \(SkillPack.verifyNote)
+
         ## Repeatable state
         `sim_golden` saves a prepared simulator (signed in, onboarding done) and boots fresh clones of it,
         so each run starts the same. `sim_erase` resets a shut-down device.
@@ -180,7 +205,7 @@ public enum SkillPack {
 
     public static let androidEmulator = Skill(
         name: "joiner-android-emulator",
-        description: "Run and test an Android app on the emulator: boot an AVD under the device lease, install an APK, launch, drive the UI through the accessibility tree, read logcat, use snapshots for fast resets. Use whenever you change Android app code and need to see it run.",
+        description: "Install an Android app and check it on an emulator: boot, launch, drive the UI, read logcat, reset with snapshots. Use after changing Android app code.",
         body: """
         # Test an Android app on the emulator
 
@@ -206,13 +231,15 @@ public enum SkillPack {
         7. `emu_snapshot` save after reaching a hard state (signed in), load to get back in a second.
         8. `emu_shutdown` when finished so the device lease frees up for other agents.
 
+        \(SkillPack.verifyNote)
+
         Project files: keep Gradle in Kotlin DSL. Put new dependency versions in `gradle/libs.versions.toml`
         when the project has one. Don't add modules, plugins or another build system unasked.
         """)
 
     public static let realPhone = Skill(
         name: "joiner-real-phone",
-        description: "Drive a real iPhone or Android phone plugged into this Mac: any installed app, App Store apps included. Read the screen as text, tap by ref, swipe, type, take screenshots. Use for testing on hardware and for studying other apps (onboarding, paywalls). Not for simulators or emulators.",
+        description: "Drive a real iPhone or Android phone plugged into this Mac, any installed app included. Use for hardware checks and for studying other apps, not for simulators.",
         body: """
         # Drive a real phone
 
@@ -241,7 +268,7 @@ public enum SkillPack {
 
     public static let browser = Skill(
         name: "joiner-browser",
-        description: "Check and debug a web app in JoinerCode's headless Chrome: start the dev server, verify a page after edits, read the page as an accessibility outline, click and fill by ref, read console errors and failed requests, emulate phones and dark mode, trace performance. Use after changing web UI code or when a page misbehaves.",
+        description: "Check a web app in JoinerCode's headless Chrome: dev server, page outline, clicks, console errors, failed requests, phone sizes. Use after changing web UI code.",
         body: """
         # Debug a web app in the browser
 
@@ -276,7 +303,7 @@ public enum SkillPack {
 
     public static let mobileDebugging = Skill(
         name: "joiner-mobile-debugging",
-        description: "Find out why an iOS or Android app crashes, hangs or runs slowly: filtered app logs, crash reports with the crashing frames, CPU and memory traces summarized, and Maestro flows to reproduce a bug. Use when an app crashes, freezes, leaks or feels slow.",
+        description: "Find out why an iOS or Android app crashes, hangs or runs slowly: filtered logs, crash reports, CPU and memory traces, Maestro flows to reproduce it.",
         body: """
         # Debug crashes and performance on iOS and Android
 
@@ -305,7 +332,7 @@ public enum SkillPack {
 
     public static let testflight = Skill(
         name: "joiner-testflight",
-        description: "Ship an iOS build to TestFlight: bump the build number, archive and upload with xcodebuild under the heavy-job lock, wait for App Store Connect processing, add the build to a beta group and tell the user. Use when asked to release, upload or send a build to testers.",
+        description: "Ship an iOS build to TestFlight: bump the build number, archive, upload, wait for processing, add testers. Use when asked to release or upload a build.",
         body: """
         # Ship an iOS build to TestFlight
 
@@ -335,7 +362,7 @@ public enum SkillPack {
 
     public static let storeListing = Skill(
         name: "joiner-store-listing",
-        description: "Prepare an App Store listing: required screenshot sizes, automatic capture across devices, locales and dark mode with a clean status bar, framed marketing images with captions, App Preview videos, listing text linted against Apple's limits and a live product-page preview. Use when working on screenshots, metadata or App Store Optimization.",
+        description: "Prepare an App Store listing: screenshots across devices and locales, framed images, App Preview videos, listing text checked against Apple's limits.",
         body: """
         # Prepare the App Store listing
 
@@ -370,7 +397,7 @@ public enum SkillPack {
 
     public static let teamwork = Skill(
         name: "joiner-teamwork",
-        description: "Work alongside other agents in the same project: see who is doing what, claim board tasks and files, message peers, finish tasks with a summary and propose new work. Use at the start of a task in a shared project and whenever an edit is denied because a peer holds the file.",
+        description: "Work beside other agents in one project: see who does what, claim tasks and files, message peers. Use in a shared project or when an edit is denied because a peer holds the file.",
         body: """
         # Work with the other agents
 

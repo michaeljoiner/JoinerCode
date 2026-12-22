@@ -129,12 +129,15 @@ private struct SidePanelColumn: View {
     private var content: some View {
         switch panel {
         case .devices: DevicesPanel(project: project)
-        case .browser: BrowserPanel()
+        case .browser:
+            if let url = model.linkedPages[project.id] { LinkedPagePane(url: url) { model.linkedPages[project.id] = nil } }
+            else { BrowserPanel() }
         case .board: BoardPanel(project: project)
         case .context:
             if let s = current { ContextInspector(session: s) }
             else { Text("No session").frame(maxWidth: .infinity, maxHeight: .infinity) }
         case .images: ImagesPanel(session: current)
+        case .showcase: ShowcasePanel(project: project)
         }
     }
 
@@ -148,6 +151,7 @@ private struct SidePanelColumn: View {
         case .context: (320, 380)
         // Two thumbnail columns at the default width, one when narrowest.
         case .images: (260, 340)
+        case .showcase: (320, 480)
         default: (380, 500)
         }
     }

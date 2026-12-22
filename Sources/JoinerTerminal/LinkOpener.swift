@@ -1,4 +1,5 @@
 import AppKit
+import JoinerProtocol
 
 /// Opens what a ⌘-click in a terminal hands over: a web link, or a file path the agent printed,
 /// often relative to its own folder and often with `:line` or `:line:col` on the end.
@@ -7,6 +8,10 @@ public enum LinkOpener {
         public var url: URL
         public var line: Int?
         public var column: Int?
+
+        public init(url: URL, line: Int? = nil, column: Int? = nil) {
+            self.url = url; self.line = line; self.column = column
+        }
     }
 
     /// Schemes opened as they are. Anything else with a colon is treated as a path (`foo.swift:12`
@@ -77,41 +82,10 @@ public enum LinkOpener {
         return Target(url: URL(fileURLWithPath: found), line: line, column: column)
     }
 
-    /// Folders never searched for a bare file name.
-    static let skippedFolders: Set<String> = [".git", "node_modules", ".build", "build", "DerivedData", "Pods",
-                                              ".gradle", "dist", ".next", "vendor", "venv", ".venv"]
-
-    /// The single file called `name` within a few levels of `base`; nil when there are none or several.
-    static func findUnique(named name: String, under base: String, maxDepth: Int = 6, maxEntries: Int = 50_000) -> String? {
-        let root = URL(fileURLWithPath: base)
-        guard let e = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isDirectoryKey],
-                                                     options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return nil }
-        var match: String?
-        var seen = 0
-        for case let url as URL in e {
-            seen += 1
-            if seen > maxEntries { break }
-            if e.level > maxDepth { e.skipDescendants(); continue }
-            if skippedFolders.contains(url.lastPathComponent) { e.skipDescendants(); continue }
-            guard url.lastPathComponent == name else { continue }
-            if match != nil { return nil }
-            match = url.path
-        }
-        return match
-    }
+    static func findUnique(named name: String, under base: String) -> String? { LinkPaths.findUnique(named: name, under: base) }
 
     /// `a.swift:12:5` → ("a.swift", 12, 5); `a.swift#L12` → ("a.swift", 12, nil).
-    public static func splitPosition(_ s: String) -> (String, Int?, Int?) {
-        if let r = s.range(of: #"#L(\d+)(?:-L?\d+)?$"#, options: .regularExpression) {
-            let n = Int(s[r].dropFirst(2).prefix { $0.isNumber })
-            return (String(s[..<r.lowerBound]), n, nil)
-        }
-        if let r = s.range(of: #":(\d+)(?::(\d+))?:?$"#, options: .regularExpression) {
-            let nums = s[r].split(separator: ":").compactMap { Int($0) }
-            return (String(s[..<r.lowerBound]), nums.first, nums.count > 1 ? nums[1] : nil)
-        }
-        return (s, nil, nil)
-    }
+    public static func splitPosition(_ s: String) -> (String, Int?, Int?) { LinkPaths.splitPosition(s) }
 
     /// Opens `raw`. False when it couldn't be resolved.
     @MainActor @discardableResult
@@ -134,6 +108,12 @@ public enum LinkOpener {
         if shouldReveal(t.url, isDirectory: isDir.boolValue,
                         isExecutable: FileManager.default.isExecutableFile(atPath: t.url.path)) {
             NSWorkspace.shared.activateFileViewerSelecting([t.url])
+            return true
+        }
+        // A page goes to the web browser, whatever app owns .html files.
+        if !isDir.boolValue, ["html", "htm"].contains(t.url.pathExtension.lowercased()), t.line == nil,
+           let web = URL(string: "https://example.com"), let browser = NSWorkspace.shared.urlForApplication(toOpen: web) {
+            NSWorkspace.shared.open([t.url], withApplicationAt: browser, configuration: NSWorkspace.OpenConfiguration())
             return true
         }
         if !isDir.boolValue, let line = t.line, openInEditor(t.url, line: line, column: t.column) { return true }

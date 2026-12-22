@@ -84,7 +84,8 @@ enum AndroidPointMapper {
         var x = (p.x - ox) / s, y = (p.y - oy) / s
         let inside = x >= 0 && y >= 0 && x <= video.width && y <= video.height
         if !inside {
-            guard clamp else { return nil }
+            // Within a point of the picture counts as its edge: swipes from the edge start there.
+            guard clamp || (x >= -1 / s && y >= -1 / s && x <= video.width + 1 / s && y <= video.height + 1 / s) else { return nil }
             x = min(max(x, 0), video.width); y = min(max(y, 0), video.height)
         }
         // Pixel indices: the far edge is the last pixel, not one past it.

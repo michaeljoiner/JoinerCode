@@ -856,6 +856,10 @@ final class ReaderTableController: NSObject, NSTableViewDataSource, NSTableViewD
         let mute = ReaderRenderer.ink(QI.Hex.textMuted, dark: dark)
         let code = NSFont.monospacedSystemFont(ofSize: QI.Typo.Size.code * scale, weight: .regular)
         cell.maxColumn = Self.maxColumn
+        cell.openLink = { [weak self] link in
+            guard let actions = self?.actions else { return }
+            actions.model.followLink(link, in: actions.sessionID)
+        }
         switch row {
         case .owner(let t):
             cell.show(id: t.id, prefix: NSAttributedString(string: t.text, attributes: [
@@ -1047,12 +1051,12 @@ final class ReaderTextCellView: NSTableCellView, NSTextViewDelegate {
         return ceil(lm.usageBoundsForTextContainer.height) + 2 * Self.insetY
     }
 
-    /// Links open only for web and mail addresses (audit R9). Anything else is ignored.
+    /// Opens what a clicked link points at.
+    var openLink: ((String) -> Void)?
+
+    /// Web and mail addresses, and files and folders. Other apps' addresses never open (audit R9).
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
-        let url = (link as? URL) ?? (link as? String).flatMap(URL.init(string:))
-        if let url, let scheme = url.scheme?.lowercased(), ["http", "https", "mailto"].contains(scheme) {
-            NSWorkspace.shared.open(url)
-        }
+        if let address = (link as? URL)?.absoluteString ?? (link as? String) { openLink?(address) }
         return true
     }
 }

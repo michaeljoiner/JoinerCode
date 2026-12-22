@@ -58,6 +58,8 @@ final class Link: Sendable {
     let address: String?
     /// What this phone build can decode; events are rewritten for older builds.
     let compatibility: ClientCompatibility
+    /// The phone reads deflated frames (its hello said so).
+    private let packs: Bool
 
     private let outbox = Box(Outbox())
     private let readOnlyFlag: Box<Bool>
@@ -74,7 +76,8 @@ final class Link: Sendable {
     static let drainBelow = 64 * 1024
     static let maxAttachments = 4
 
-    init(deviceID: DeviceID, readOnly: Bool, channel: SecureChannel, compatibility: ClientCompatibility = .current) {
+    init(deviceID: DeviceID, readOnly: Bool, channel: SecureChannel, compatibility: ClientCompatibility = .current, packs: Bool = false) {
+        self.packs = packs
         self.deviceID = deviceID; self.channel = channel; self.compatibility = compatibility
         readOnlyFlag = Box(readOnly)
         address = channel.connectionHost
@@ -168,7 +171,7 @@ final class Link: Sendable {
     func runWriter() async {
         while let item = await next() {
             let (frame, lane) = item
-            do { try await channel.send(frame) } catch { close(); break }
+            do { try await channel.send(packs ? RemoteFrame.packed(frame) : frame) } catch { close(); break }
             let left = outbox.withLock { o -> Int in
                 o.bytes -= frame.count
                 if lane == .terminal { o.terminalBytes -= frame.count }

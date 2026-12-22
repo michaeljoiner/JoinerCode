@@ -66,6 +66,8 @@ struct SidebarRail<Menu: View>: View {
     var onUsage: () -> Void = {}
     var buildsSelected = false
     var onBuilds: () -> Void = {}
+    /// The system notice icon, when there is one (`SystemNoticeLine`).
+    var notice: AnyView?
     /// Off only for snapshots: `ImageRenderer` draws a scroll view empty.
     var scrolls = true
     @ViewBuilder var menu: (RailProject) -> Menu
@@ -96,6 +98,7 @@ struct SidebarRail<Menu: View>: View {
             } else {
                 projectIcons.frame(maxHeight: .infinity, alignment: .top)
             }
+            notice
             VStack(spacing: JC.z(2)) {
                 RailButton(help: "Add project", selected: false, action: onAddProject) {
                     Image(systemName: "folder.badge.plus").font(JC.ui(JC.Size.body)).foregroundStyle(JC.secondaryStrong)
@@ -188,7 +191,8 @@ struct SidebarRailHost: View {
                     onProject: open,
                     onAddProject: { if let p = model.addProjectFromFolder() { model.select(.project(p.id)) } },
                     onUsage: { model.select(.usage) },
-                    buildsSelected: model.selection == .builds, onBuilds: { model.select(.builds) }) { p in
+                    buildsSelected: model.selection == .builds, onBuilds: { model.select(.builds) },
+                    notice: AnyView(SystemNoticeLine(iconOnly: true))) { p in
             if let project = model.store.project(p.id) {
                 RailAgentList(project: project) { openMenu = nil }
             }

@@ -9,6 +9,9 @@ struct RunningAgentsAttributes: ActivityAttributes {
         var needsYou: Int
         /// The oldest request waiting on the owner, when there is one.
         var topTitle: String?
+        /// The agent that has waited longest, and since when.
+        var oldestAgent: String?
+        var oldestSince: Date?
         /// When the longest-running agent started working.
         var since: Date?
     }

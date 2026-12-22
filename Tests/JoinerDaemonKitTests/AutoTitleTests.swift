@@ -114,8 +114,8 @@ private final class FakeNamer: @unchecked Sendable {
         #expect(x.firstIndex(of: "-m").map { x[$0 + 1] } == "gpt-6-luna")
         #expect(x.firstIndex(of: "-o").map { x[$0 + 1] } == "/tmp/a/o.txt")
 
-        let a = AutoTitle.agyArguments(model: "gemini-3.8-flash-low", prompt: "--evil")
-        #expect(a.firstIndex(of: "--model").map { a[$0 + 1] } == "gemini-3.8-flash-low")
+        let a = AutoTitle.agyArguments(model: "gemini-4-hydrogen-low", prompt: "--evil")
+        #expect(a.firstIndex(of: "--model").map { a[$0 + 1] } == "gemini-4-hydrogen-low")
         #expect(a.suffix(2) == ["--print", " --evil"])
 
         #expect(AutoTitle.accountVariable("claude") == "CLAUDE_CONFIG_DIR")
@@ -127,7 +127,7 @@ private final class FakeNamer: @unchecked Sendable {
     @Test func modelPerProviderIsASetting() {
         #expect(LaunchDefaultsResolver.titleModel(harness: "claude", project: nil, global: nil) == "haiku")
         #expect(LaunchDefaultsResolver.titleModel(harness: "codex", project: nil, global: nil) == "gpt-6-luna")
-        #expect(LaunchDefaultsResolver.titleModel(harness: "agy", project: nil, global: nil) == "gemini-3.8-flash-low")
+        #expect(LaunchDefaultsResolver.titleModel(harness: "agy", project: nil, global: nil) == "gemini-4-hydrogen-low")
         #expect(LaunchDefaultsResolver.titleModel(harness: "pi", project: nil, global: nil) == nil)
         let global = HarnessLaunchDefaults(titleModel: "sonnet")
         #expect(LaunchDefaultsResolver.titleModel(harness: "claude", project: nil, global: global) == "sonnet")
@@ -325,5 +325,11 @@ private final class FakeNamer: @unchecked Sendable {
         let spawned = try #require(d.queue.sync { d.sessions.values.first { $0.title == "kernel" } })
         #expect(spawned.titleSource == .spawn)
         #expect(fake.count == 0)  // neither had anything to name it from yet
+    }
+
+    @Test func picksASmallGeminiFromAgysOwnList() {
+        let list = "Fetching available models...\ngemini-4-neon-low\tNeon\ngemini-4-hydrogen-high\tH\ngemini-4-hydrogen-low\tH\nclaude-opus-5-5-low\tOpus\n"
+        #expect(AutoTitle.smallestGemini(in: list) == "gemini-4-hydrogen-low")
+        #expect(AutoTitle.smallestGemini(in: "error") == nil)
     }
 }

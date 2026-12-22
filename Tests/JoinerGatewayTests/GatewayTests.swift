@@ -481,6 +481,7 @@ struct GatewayTests {
     @Test func eventsFilteredAndSanitized() {
         #expect(AllowList.hidden(.toolRequest(requestID: "r", sessionID: nil, name: "n", argumentsJSON: "{}")))
         #expect(AllowList.hidden(.devices([])))
+        #expect(AllowList.hidden(.remoteSims([])))
         #expect(AllowList.hidden(.remoteNetwork(RemoteNetworkStatus(state: .running))))
         #expect(AllowList.hidden(.pairingResolved(id: "x")))
         #expect(!AllowList.hidden(.attentionResolved(id: "a", by: .ios)))
@@ -489,6 +490,29 @@ struct GatewayTests {
             Issue.record("wrong event"); return
         }
         #expect(a.configDir == nil)
+    }
+
+    @Test func snapshotsLeaveOutWhatPhonesDontShow() {
+        func task(_ id: String, _ status: TaskStatus) -> BoardTask {
+            BoardTask(id: id, projectID: "p", number: 1, title: id, body: "long", status: status, note: "report", handoff: "long")
+        }
+        var s = Session(projectID: "p", harnessID: "claude", accountID: "a", title: "T", cwd: "/tmp")
+        s.taskID = "used"
+        var closed = Proposal(projectID: "p", sessionID: "s", kind: .notice, title: "old", body: "")
+        closed.state = .approved
+        let open = Proposal(projectID: "p", sessionID: "s", kind: .notice, title: "new", body: "")
+        let full = FullState(sessions: [s], tasks: [task("used", .done), task("old", .done), task("todo", .pending)], proposals: [closed, open])
+        guard case .snapshot(let out) = AllowList.sanitize(.snapshot(full)) else { Issue.record("wrong event"); return }
+        #expect(out.tasks?.map(\.id) == ["used", "todo"])
+        for t in out.tasks ?? [] {
+            #expect(t.body.isEmpty)
+            #expect(t.handoff == nil)
+            #expect(t.note == "report")
+        }
+        #expect(out.proposals?.map(\.title) == ["new"])
+        guard case .taskUpserted(let t) = AllowList.sanitize(.taskUpserted(task("x", .done))) else { Issue.record("wrong event"); return }
+        #expect(t.body.isEmpty)
+        #expect(t.handoff == nil)
     }
 
     @Test func jwtIsES256() throws {

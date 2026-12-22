@@ -80,11 +80,15 @@ fun JoinerTheme(content: @Composable () -> Unit) {
         surface = q.bg, onSurface = q.text, surfaceVariant = q.panel, onSurfaceVariant = q.textMuted,
         surfaceContainer = q.sidebar, surfaceContainerHigh = q.panel, surfaceContainerLow = q.sidebar,
         outline = q.separator, outlineVariant = q.separator, error = q.error, secondary = q.accent, tertiary = q.attention,
+        // Selected chips.
+        secondaryContainer = q.accent, onSecondaryContainer = q.onAccent,
     ) else lightColorScheme(
         primary = q.accent, onPrimary = q.onAccent, background = q.bg, onBackground = q.text,
         surface = q.bg, onSurface = q.text, surfaceVariant = q.panel, onSurfaceVariant = q.textMuted,
         surfaceContainer = q.sidebar, surfaceContainerHigh = q.panel, surfaceContainerLow = q.sidebar,
         outline = q.separator, outlineVariant = q.separator, error = q.error, secondary = q.accent, tertiary = q.attention,
+        // Selected chips.
+        secondaryContainer = q.accent, onSecondaryContainer = q.onAccent,
     )
     CompositionLocalProvider(LocalJC provides jc) {
         MaterialTheme(colorScheme = scheme, typography = QITypography, content = content)

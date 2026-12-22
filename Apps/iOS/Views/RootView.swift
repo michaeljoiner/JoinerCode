@@ -60,9 +60,12 @@ struct RootView: View {
             Tab("Inbox", systemImage: "tray", value: AppTab.inbox) { InboxView() }
                 .badge(model.inboxTotal)
             Tab("Agents", systemImage: "square.stack.3d.up", value: AppTab.agents) { HomeView() }
+            Tab(ShowcaseLogic.name, systemImage: "photo.on.rectangle.angled", value: AppTab.showcase) { ShowcaseView() }
+                .badge(model.hasNewShowcase ? Text("New") : nil)
             Tab("Settings", systemImage: "gearshape", value: AppTab.settings) { SettingsView() }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
+        .onChange(of: model.computers.map(\.link.hasLiveSnapshot), initial: true) { model.startShowcaseSeen() }
     }
 }
 

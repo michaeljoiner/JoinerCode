@@ -19,5 +19,9 @@ extension ToolCatalog {
               str("cwd", "Folder to run in, inside the project. Default: your working folder."),
               int("timeoutSeconds", "Stop the job after this many seconds. Default 7200, max 14400.")],
              .mutating, timeout: 7300),
+        makeTool("remote_sims", "Simulators on other Macs", .system,
+             "Lists iOS simulators on the owner's build Macs as <host>/<udid>. Pass that as udid to sim_boot, sim_install, sim_launch, sim_screenshot, ui_tree, ui_tap and the other screen tools to use one there when this Mac has no room.",
+             [str("host", "Only this build Mac."), bool("bootedOnly", "Only the ones JoinerCode is running.")],
+             .readOnlyTool, timeout: 60),
     ]
 }

@@ -1,6 +1,12 @@
 package com.joinercode.android
 
 import com.joinercode.android.protocol.Account
+import com.joinercode.android.protocol.AgentLink
+import com.joinercode.android.protocol.LinkTap
+import com.joinercode.android.protocol.LinkTarget
+import com.joinercode.android.protocol.LinkedData
+import com.joinercode.android.protocol.LinkedFolder
+import com.joinercode.android.protocol.LinkedRequest
 import com.joinercode.android.protocol.AgentFile
 import com.joinercode.android.protocol.AttachmentUpload
 import com.joinercode.android.protocol.CheckpointDiffReply
@@ -68,6 +74,7 @@ import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Base64
@@ -178,7 +185,13 @@ class WireFixturesTest {
         cmd("command.listAgentFiles", Command.ListAgentFiles("s1"))
         cmd("command.listPages", Command.ListPages)
         cmd("command.readPage", Command.ReadPage("pg1"))
+        cmd("command.readPage.version", Command.ReadPage("pg1", 2))
         cmd("command.removePage", Command.RemovePage("pg1"))
+        cmd("command.resolveLink", Command.ResolveLink("s1", LinkTap(listOf("See the gallery", "below"), 0, 8)))
+        cmd("command.resolveLinkAddress", Command.ResolveLink("s1", LinkTap(emptyList(), 0, 0, address = "out/index.html")))
+        cmd("command.listLinks", Command.ListLinks("s1"))
+        cmd("command.listLinkedFolder", Command.ListLinkedFolder("s1", "/Users/o/Code/app/out"))
+        cmd("command.readLinked", Command.ReadLinked("s1", LinkedRequest("file:///Users/o/Code/app/out/a.png", 0, 1_048_576, maxPixels = 2400)))
         cmd("command.resolveProposal", Command.ResolveProposal("pr1", true))
         cmd("command.stopSession", Command.StopSession("s1"))
         cmd("command.stopSessionAgain", Command.StopSession("s2"))
@@ -259,6 +272,16 @@ class WireFixturesTest {
             payload("event.attentionRaisedPlan", body("event.attentionRaisedPlan")["_0"], Attention.serializer(), a)
             assertEquals("live", a.responseCapability); assertTrue(a.planMarkdown!!.startsWith("## Plan"))
         }
+        ev("event.attentionRaisedDestructive") {
+            val a = (it as ServerEvent.AttentionRaised).attention
+            payload("event.attentionRaisedDestructive", body("event.attentionRaisedDestructive")["_0"], Attention.serializer(), a)
+            val r = a.request!!
+            assertEquals("Delete the old build folder", r.summary)
+            assertEquals("The cached products are from the wrong SDK.", r.reason)
+            assertEquals("Bash(rm -rf build) in this project", r.alwaysRule)
+            assertEquals(true, r.destructive)
+            assertEquals("deny", a.options.single { o -> o.isPrimary }.id); assertEquals("allow", a.allowOption?.id)
+        }
         ev("event.sessionRemoved") { assertEquals(ServerEvent.SessionRemoved("s2"), it) }
         // Task snapshots: the agent screen shows the worker's note and the verifier's result.
         ev("event.taskUpserted") {
@@ -267,8 +290,18 @@ class WireFixturesTest {
         }
         ev("event.taskRemoved") { assertEquals(ServerEvent.TaskRemoved("t1"), it) }
         for (n in listOf("event.attentionRaised", "event.hookPermission", "event.hookQuestion")) ev(n) {
-            payload(n, body(n)["_0"], Attention.serializer(), (it as ServerEvent.AttentionRaised).attention)
+            val a = (it as ServerEvent.AttentionRaised).attention
+            payload(n, body(n)["_0"], Attention.serializer(), a)
+            if (n == "event.hookQuestion") { assertEquals("pg3", a.pageID); assertEquals("Launch plan", a.pageTitle) }
+            else assertNull(a.pageID)
         }
+        ev("event.pageUpserted") {
+            val p = (it as ServerEvent.PageUpserted).page
+            payload("event.pageUpserted", body("event.pageUpserted")["_0"], com.joinercode.android.protocol.SavedPage.serializer(), p, strict = true)
+            assertEquals("plan", p.knownType); assertEquals(2, p.version); assertEquals(listOf(2, 1), p.versions?.map { v -> v.number })
+            assertEquals("s1", p.sessionID); assertEquals("Three steps to ship", p.summary)
+        }
+        ev("event.pageRemoved") { assertEquals(ServerEvent.PageRemoved("pg1"), it) }
         ev("event.attentionResolved") { assertEquals(ClientKind.MAC, (it as ServerEvent.AttentionResolved).byKind) }
         ev("event.attentionResolvedWindows") {
             val r = it as ServerEvent.AttentionResolved
@@ -320,7 +353,7 @@ class WireFixturesTest {
         fun m(name: String, check: () -> Unit) = put(name, check)
         m("model.HostInfo") { assertEquals("mac", model("model.HostInfo", HostInfo.serializer(), strict = true).os) }
         m("model.HostInfo.windows") { assertEquals("windows", model("model.HostInfo.windows", HostInfo.serializer(), strict = true).os) }
-        m("model.FullState") { model("model.FullState", FullState.serializer()) }
+        m("model.FullState") { assertNotNull(model("model.FullState", FullState.serializer()).latestPageAt) }
         m("model.BoardTask") { assertEquals("t1", model("model.BoardTask", BoardTask.serializer()).id) }
         m("model.AgentFile") {
             val files = model("model.AgentFile", ListSerializer(AgentFile.serializer()), strict = true)
@@ -342,7 +375,17 @@ class WireFixturesTest {
         m("model.SavedPage") {
             val pages = model("model.SavedPage", ListSerializer(com.joinercode.android.protocol.SavedPage.serializer()), strict = true)
             assertEquals("Launch report", pages.first().title)
+            assertEquals(3, pages.size)
+            assertEquals(null, pages[0].version); assertEquals(null, pages[0].knownType)
+            assertEquals("Plan", pages[2].typeName); assertEquals(2, pages[2].versions?.size)
         }
+        m("model.LinkTarget") {
+            val t = model("model.LinkTarget", ListSerializer(LinkTarget.serializer()), strict = true)
+            assertEquals(LinkTarget.FILE, t[0].kind); assertEquals(LinkTarget.LOCAL, t[1].kind)
+        }
+        m("model.AgentLink") { model("model.AgentLink", ListSerializer(AgentLink.serializer()), strict = true) }
+        m("model.LinkedFolder") { assertEquals(true, model("model.LinkedFolder", LinkedFolder.serializer(), strict = true).truncated) }
+        m("model.LinkedData") { assertEquals("http://localhost:3000/home", model("model.LinkedData", LinkedData.serializer(), strict = true).location) }
         m("model.FolderListing") { model("model.FolderListing", FolderListing.serializer(), strict = true) }
         m("model.AttachmentUpload") { model("model.AttachmentUpload", AttachmentUpload.serializer(), strict = true) }
         m("model.PushContent") { model("model.PushContent", PushContent.serializer(), strict = true) }
@@ -495,7 +538,7 @@ class WireFixturesTest {
 
         val unread = "Not a phone event: decodes as Unknown and is skipped (checked below)"
         listOf("system", "policy", "toolRequest", "toolResult", "claims", "claimsSome", "devices",
-            "pairingRequest", "pairingResolved", "remoteNetwork", "localNetwork", "daemonAccess").forEach { put("event.$it", unread) }
+            "pairingRequest", "pairingResolved", "remoteNetwork", "localNetwork", "daemonAccess", "remoteSims").forEach { put("event.$it", unread) }
         put("event.output", "Terminal bytes reach a phone as 0x02 frames, not as this event")
 
         val notOnPhone = "No phone screen reads it; it isn't part of any reply or event the phone handles"

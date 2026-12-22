@@ -169,7 +169,9 @@ actor PushNotifier {
             let before = attentions[a.id]
             attentions[a.id] = a
             guard a.kind == .permission || a.kind == .question else { return }
-            if before == nil || before?.version != a.version { await pushAttention(a) }
+            // One alert per request. A later version (a question's next part) only replaces the text.
+            if before == nil { await pushAttention(a, alerts: true) }
+            else if before?.version != a.version { await pushAttention(a, alerts: false) }
         case .attentionResolved(let id, _):
             guard let a = attentions.removeValue(forKey: id), a.kind == .permission || a.kind == .question else { return }
             await pushRemoval(id: a.id)
@@ -196,17 +198,41 @@ actor PushNotifier {
         return (projects[s.projectID]?.name ?? s.displayTitle, s.projectID)
     }
 
-    private func pushAttention(_ a: Attention) async {
+    /// What a request's push says: what the agent wants in its own words, why, then the exact command. The
+    /// agent wrote the first line, so the command is always there with it.
+    static func attentionBody(_ a: Attention) -> String {
+        // A permission's detail is the command; a question's detail is notes on its options.
+        guard a.kind == .permission else { return a.title }
+        let r = a.request
+        let said = [r?.summary, r?.reason].map { $0.flatMap { $0.isEmpty ? nil : clip($0, bytes: 400) } }
+        // Nothing in the agent's words: the command alone.
+        guard said.contains(where: { $0 != nil }) else { return clip(a.detail ?? a.title, bytes: 1600) }
+        let what = r?.command ?? r?.path ?? r?.url ?? a.detail
+        let lines = [said[0] ?? a.title, said[1], what.map { clip($0, bytes: 1200) }]
+        return lines.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    /// `text` cut to `bytes` of UTF-8, whole characters only: a push over 4 KB is refused by APNs.
+    static func clip(_ text: String, bytes: Int) -> String {
+        guard text.utf8.count > bytes else { return text }
+        var out = "", used = 0
+        for c in text {
+            used += c.utf8.count
+            if used > bytes - 3 { break }
+            out.append(c)
+        }
+        return out + "…"
+    }
+
+    private func pushAttention(_ a: Attention, alerts: Bool) async {
         let (name, pid) = projectName(for: a.sessionID)
         let category = a.kind == .permission ? "ATTENTION_PERMISSION" : "ATTENTION_QUESTION"
-        // A permission's detail is the command; a question's detail is notes on its options.
-        let body = a.kind == .question ? a.title : a.detail ?? a.title
         // Allow and Deny buttons answer with exactly these options; nil means no such button.
-        let content = PushContent(title: "\(name) needs you", body: body, threadID: pid, category: category,
+        let content = PushContent(title: "\(name) needs you", body: Self.attentionBody(a), threadID: pid, category: category,
                                   attentionID: a.id, attentionVersion: a.version, sessionID: a.sessionID, risk: a.risk,
                                   options: a.options.map { .init(id: $0.id, label: $0.label) }, acceptsText: a.acceptsText,
                                   allowOptionID: a.allowOption?.id, denyOptionID: a.denyOption?.id)
-        await deliver(content, level: "time-sensitive", priority: 10, collapseID: a.id, ttl: 3600)
+        await deliver(content, level: alerts ? "time-sensitive" : "passive", priority: alerts ? 10 : 5, collapseID: a.id, ttl: 3600)
     }
 
     private func pushFinished(_ s: Session, category: String) async {

@@ -70,12 +70,6 @@ public struct SocketToolBackend: ToolBackend {
     /// reachable or the connection ended (a restart); only read-only tools are sent again.
     static func attempt(path: String, lines: [Data], requestID: String, timeout: Double,
                         cancel: CancelPipe?) -> (result: ToolCallResult, retryable: Bool) {
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { return (.failure("Could not create socket: \(String(cString: strerror(errno)))"), false) }
-        defer { close(fd) }
-        var one: Int32 = 1
-        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
-
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
         let pathBytes = Array(path.utf8)
@@ -85,12 +79,25 @@ public struct SocketToolBackend: ToolBackend {
             for (i, b) in pathBytes.enumerated() { raw[i] = b }
             raw[pathBytes.count] = 0
         }
-        let connected = withUnsafePointer(to: &addr) { p in
-            p.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        // Nothing has been sent yet, so any tool may wait out a daemon restart here.
+        var problem: Int32 = 0
+        let open: () -> Int32? = {
+            let s = socket(AF_UNIX, SOCK_STREAM, 0)
+            guard s >= 0 else { problem = errno; return nil }
+            var one: Int32 = 1
+            setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+            let rc = withUnsafePointer(to: &addr) { p in
+                p.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(s, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+            }
+            if rc == 0 { return s }
+            problem = errno
+            close(s)
+            return nil
         }
-        guard connected == 0 else {
-            return (.failure("JoinerCode is not reachable at \(path) (\(String(cString: strerror(errno)))). Start the JoinerCode app or joinerd."), true)
+        guard let fd = RestartGap.connect(socket: path, open) else {
+            return (.failure("JoinerCode is not reachable at \(path) (\(String(cString: strerror(problem)))). Start the JoinerCode app or joinerd."), true)
         }
+        defer { close(fd) }
 
         for line in lines where !writeAll(fd, line) {
             return (.failure("Lost connection to JoinerCode while sending the request."), true)

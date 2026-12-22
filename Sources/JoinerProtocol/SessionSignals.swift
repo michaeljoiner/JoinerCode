@@ -27,6 +27,16 @@ public struct AttentionRequest: Codable, Sendable, Hashable {
     public var multiSelect: Bool?
     /// The MCP server asking for input (an elicitation).
     public var mcpServer: String?
+    /// The agent's own short description of the call ("Boot the iPhone 17 Pro simulator"): the card's headline.
+    /// Written by the agent, so clients always show the command or path under it.
+    public var summary: String?
+    /// What the agent said right before asking: why it wants this.
+    public var reason: String?
+    /// The exact rule "Always allow" saves ("Bash(xcrun simctl boot:*) in this project"). Nil when there is no
+    /// such option, or the harness described it in a way the daemon can't put in words.
+    public var alwaysRule: String?
+    /// The call deletes or overwrites something that can't be brought back. Clients make Deny the main button.
+    public var destructive: Bool?
 
     public static let diffLineCap = 60
     public static let diffCharacterCap = 4000

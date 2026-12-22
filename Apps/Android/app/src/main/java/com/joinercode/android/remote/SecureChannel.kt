@@ -22,7 +22,7 @@ enum class ChannelMode(val raw: Int) {
     fun prologue(): ByteArray = "JoinerCode/1".toByteArray() + byteArrayOf(raw.toByte())
 }
 
-/** Inner frames: 0x01 JSON `RemoteMessage`, 0x02 terminal bytes (not used by this app). */
+/** Inner frames: 0x01 JSON `RemoteMessage`, 0x02 terminal bytes, 0x03 either of those deflated. */
 sealed interface RemoteFrame {
     data class Message(val message: RemoteMessage) : RemoteFrame
     data class Terminal(val sessionID: String, val bytes: ByteArray) : RemoteFrame
@@ -30,6 +30,32 @@ sealed interface RemoteFrame {
     companion object {
         const val JSON: Byte = 0x01
         const val TERMINAL: Byte = 0x02
+        const val PACKED: Byte = 0x03
+
+        /** The inner frame of a deflated one (the Mac sends them when the hello asked); others unchanged. */
+        fun unpacked(data: ByteArray, limit: Int = 16 * 1024 * 1024): ByteArray {
+            if (data.isEmpty() || data[0] != PACKED) return data
+            val inflater = java.util.zip.Inflater(true)
+            try {
+                inflater.setInput(data, 1, data.size - 1)
+                val out = ByteArrayOutputStream(data.size * 4)
+                val part = ByteArray(64 * 1024)
+                while (!inflater.finished()) {
+                    val n = inflater.inflate(part)
+                    if (n == 0 && (inflater.needsInput() || inflater.needsDictionary())) throw RemoteException("malformed frame")
+                    out.write(part, 0, n)
+                    if (out.size() > limit) throw RemoteException("frame too large")
+                }
+                val frame = out.toByteArray()
+                // One level only.
+                if (frame.isEmpty() || frame[0] == PACKED) throw RemoteException("malformed frame")
+                return frame
+            } catch (e: java.util.zip.DataFormatException) {
+                throw RemoteException("malformed frame")
+            } finally {
+                inflater.end()
+            }
+        }
 
         fun encode(m: RemoteMessage): ByteArray =
             byteArrayOf(JSON) + JoinerWire.json.encodeToString(JsonObject.serializer(), RemoteMessage.encode(m)).toByteArray()

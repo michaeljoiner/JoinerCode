@@ -14,9 +14,14 @@ public enum RemoteCLI {
            joiner remote add NAME HOST [--user USER] [--key PATH] [--port N] [--root DIR]
            joiner remote rm NAME
            joiner remote enable|disable NAME
+           joiner remote move SESSION HOST [--now]
+           joiner remote moves
+           joiner remote resume|confirm|cancel MOVE
       run: one argument after -- is a shell line ('swift build && swift test');
            several are run exactly as given (swift test --filter Foo).
            Without --host it takes the fastest free computer, and moves if another frees up first.
+      move: stops a Claude agent here and copies its project, uncommitted work and conversation to
+           HOST. resume opens it there. The agent here is kept; cancel takes the copy back out.
     """
 
     public enum Action: Sendable, Equatable {
@@ -27,6 +32,8 @@ public enum RemoteCLI {
         case add(BuildHost)
         case remove(String)
         case setEnabled(String, Bool)
+        /// An `agent_move` call. `opens` runs the returned command (an interactive ssh) in this terminal.
+        case move(arguments: [String: JSONValue], opens: Bool)
     }
 
     public static func parse(_ args: [String]) -> Result<Action, CLIError> {
@@ -47,6 +54,18 @@ public enum RemoteCLI {
         case "enable", "disable":
             guard rest.count == 1 else { return .failure(CLIError("usage: joiner remote \(verb) NAME")) }
             return .success(.setEnabled(rest[0], verb == "enable"))
+        case "move":
+            let words = rest.filter { $0 != "--now" }
+            guard words.count == 2, !words.contains(where: { $0.hasPrefix("-") }) else { return .failure(CLIError("usage: joiner remote move SESSION HOST [--now]")) }
+            var o: [String: JSONValue] = ["action": .string("move"), "session": .string(words[0]), "host": .string(words[1])]
+            if words.count < rest.count { o["now"] = .bool(true) }
+            return .success(.move(arguments: o, opens: false))
+        case "moves":
+            guard rest.isEmpty else { return .failure(CLIError(usage)) }
+            return .success(.move(arguments: ["action": .string("list")], opens: false))
+        case "resume", "confirm", "cancel":
+            guard rest.count == 1, !rest[0].hasPrefix("-") else { return .failure(CLIError("usage: joiner remote \(verb) MOVE")) }
+            return .success(.move(arguments: ["action": .string(verb), "move": .string(rest[0])], opens: verb == "resume"))
         default:
             return .failure(CLIError(usage))
         }

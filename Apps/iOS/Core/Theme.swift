@@ -48,6 +48,25 @@ struct PrimaryButtonStyle: ButtonStyle {
     }
 }
 
+extension PrimaryButtonStyle {
+    /// The main answer on a card: high contrast and no color, so color stays with the status dots.
+    static var answer: PrimaryButtonStyle { PrimaryButtonStyle(tint: QI.text, foreground: QI.bg) }
+}
+
+/// The answer that can't be undone, next to a main Deny.
+struct DangerOutlineButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: QI.Metric.radiusButton, style: .continuous)
+        configuration.label
+            .font(QI.Typo.button)
+            .foregroundStyle(QI.errorText)
+            .frame(maxWidth: .infinity, minHeight: QI.Metric.buttonHeight)
+            .overlay(shape.strokeBorder(QI.error, lineWidth: 1))
+            .contentShape(shape)
+            .opacity(configuration.isPressed ? 0.7 : 1)
+    }
+}
+
 /// A quiet filled button for the choice next to a primary one (Deny next to Allow).
 struct NeutralButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {

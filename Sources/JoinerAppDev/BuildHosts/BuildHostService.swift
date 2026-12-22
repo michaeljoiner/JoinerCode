@@ -81,6 +81,44 @@ public actor BuildHostService {
 
     private func unreserve(_ name: String) { reserved[name.lowercased()] = nil }
 
+    /// When each host's old build products were last cleaned up, so a disk that stays full isn't swept again
+    /// for every job.
+    private var pruned: [String: Date] = [:]
+    static let pruneEvery: TimeInterval = 30 * 60
+
+    /// Deletes old build products on `host` while its disk is short (`RemoteScripts.prune`). The caller holds
+    /// the host's lock. Returns the bytes freed; 0 when there was nothing to do.
+    private func pruneProducts(_ host: BuildHost, os: HostOS, keep slug: String, say: @escaping @Sendable (String) -> Void) async -> UInt64 {
+        pruned[host.name] = Date()
+        let inv = HostScripts.invocation(os, .prune, [host.resolvedRemoteRoot, String(BuildHostHealth.roomyDiskBytes), slug])
+        guard let argv = try? transport.shellArgv(host, commandLine: inv.commandLine),
+              let r = try? await RemoteCommand.run(argv, input: HostScripts.input(inv, body: .none), timeout: .seconds(300)),
+              r.exitCode == 0 else { return 0 }
+        let freed = UInt64(r.stdoutText.split(whereSeparator: \.isNewline).last.map { $0.trimmingCharacters(in: .whitespaces) } ?? "") ?? 0
+        if freed > 0 { say("freed \(Self.sizeText(freed)) of old build products on \(host.name).") }
+        return freed
+    }
+
+    /// Cleans up the hosts whose only problem is a nearly full disk, then probes them again. True when one
+    /// of them can take work now.
+    private func relieveFullDisks(_ all: [(host: BuildHost, health: BuildHostHealth)]) async -> Bool {
+        var helped = false
+        for c in all {
+            let h = c.health
+            guard h.wantsDiskCleanup, h.busyWith == nil, h.blockers.count == 1, (h.freeDiskBytes ?? 0) < 5 * 1_073_741_824,
+                  pruned[c.host.name].map({ Date().timeIntervalSince($0) > Self.pruneEvery }) ?? true else { continue }
+            let os = HostOS(rawValue: h.os ?? "") ?? HostOS(c.host)
+            guard let lock = try? await acquireLock(c.host, os: os, root: c.host.resolvedRemoteRoot, label: "cleaning up", say: { _ in }) else { continue }
+            let freed = await pruneProducts(c.host, os: os, keep: "", say: { _ in })
+            lock.closeInput()
+            _ = await waitBriefly(lock, seconds: 10)
+            lock.cancel(grace: .seconds(5))
+            guard freed > 0 else { continue }
+            if await health(of: c.host, maxAge: 0).healthy { helped = true }
+        }
+        return helped
+    }
+
     /// `h` as routing should see it: busy while a hold on it lasts.
     private func withHold(_ h: BuildHostHealth, now: Date = Date()) -> BuildHostHealth {
         guard h.busyWith == nil, let until = reserved[h.name.lowercased()] else { return h }
@@ -375,6 +413,10 @@ public actor BuildHostService {
             health[host.name]?.busyWith = nil
         }
 
+        if h.wantsDiskCleanup, pruned[host.name].map({ Date().timeIntervalSince($0) > Self.pruneEvery }) ?? true {
+            _ = await pruneProducts(host, os: os, keep: slug, say: say)
+        }
+
         // Sync.
         phase(.syncing)
         let sync = try await syncProject(host, os: os, root: root, slug: slug, projectRoot: req.projectRoot, say: say)
@@ -384,7 +426,8 @@ public actor BuildHostService {
         // Run.
         phase(.running)
         say("running on \(host.name): \(commandText.prefix(200))")
-        let inv = HostScripts.invocation(os, .run, [root, slug, req.subfolder, mode] + words)
+        let inv = HostScripts.invocation(os, .run,
+                                         [root, slug, req.subfolder, CompilationCache.remoteMode(mode, os: os, command: commandText, projectRoot: req.projectRoot)] + words)
         let runArgv = try transport.shellArgv(host, commandLine: inv.commandLine)
         let runStart = Date()
         let marker = ExitMarker()
@@ -440,7 +483,11 @@ public actor BuildHostService {
         guard list.contains(where: \.enabled) else {
             throw BuildHostError(list.isEmpty ? "No build computer is set up (Settings > Build Macs, or joiner remote add)." : "Every build computer is turned off in Settings > Build Macs.")
         }
-        let all = await healthOfAll(maxAge: 30, enabledOnly: true)
+        var all = await healthOfAll(maxAge: 30, enabledOnly: true)
+        if BuildHostRouting.choose(all, command: command) == nil,
+           await relieveFullDisks(all.filter({ BuildHostRouting.cannotRunReason(command ?? "", host: $0.host, health: $0.health) == nil })) {
+            all = await healthOfAll(maxAge: 30, enabledOnly: true)
+        }
         guard var c = BuildHostRouting.choose(all, command: command) else {
             let fits = all.filter { BuildHostRouting.cannotRunReason(command ?? "", host: $0.host, health: $0.health) == nil }
             if fits.isEmpty, !all.isEmpty, let command {
@@ -696,16 +743,25 @@ public actor BuildHostService {
     }
 }
 
-/// Waits for the lock holder's marker line, or for it to exit first.
+/// Waits for a holder's marker line (the lock, a remote simulator), or for it to exit first.
 final class LockGate: Sendable {
+    private let marker: String
+    /// `marker` alone on a line, or followed by a tab and details (`line`).
+    init(marker: String = RemoteScripts.lockedMarker) { self.marker = marker }
+    /// The marker's whole line, once it came.
+    var line: String? { state.withLock { $0.line } }
     enum Outcome: Sendable { case locked, ended(RemoteCommand.Result) }
-    private struct State { var buffer = ""; var outcome: Outcome?; var waiter: CheckedContinuation<Outcome, Never>? }
+    private struct State { var buffer = ""; var line: String?; var outcome: Outcome?; var waiter: CheckedContinuation<Outcome, Never>? }
     private let state = Mutex(State())
 
     func feed(_ chunk: Data) {
         resolve { s in
             s.buffer += String(decoding: chunk, as: UTF8.self)
-            if s.buffer.split(separator: "\n").contains(where: { $0 == RemoteScripts.lockedMarker }) { return .locked }
+            // Only whole lines: a marker with details may arrive in two pieces.
+            for l in s.buffer.split(separator: "\n", omittingEmptySubsequences: false).dropLast() where l == marker || l.hasPrefix(marker + "\t") {
+                s.line = String(l)
+                return .locked
+            }
             if s.buffer.count > 4096 { s.buffer = String(s.buffer.suffix(64)) }
             return nil
         }

@@ -26,6 +26,8 @@ extension JoinerToolRouter {
         case "sim_golden": return try await simGolden(a, session)
         case "flow_list": return try await flowList(a, session)
         case "flow_run": return try await flowRun(a, session)
+        case "flow_record": return try await flowRecord(a, session)
+        case "proof_sheet": return try await proofSheet(a, session)
         case "flow_write": return try await flowWrite(a, session)
         case "store_capture": return try await storeCapture(a, session)
         case "store_frame": return try await storeFrame(a, session)

@@ -198,6 +198,9 @@ data class Attention(
     val planMarkdown: String? = null,
     /** Set on the card the daemon raises when a chat session fails (kind "error", the session exited). Null otherwise. */
     val failure: ChatFailure? = null,
+    /** A Showcase page to look at before answering (`readPage`). Null on most cards and from older computers. */
+    val pageID: String? = null,
+    val pageTitle: String? = null,
 ) {
     /** A value this build doesn't know reads as [AttentionResponse.MESSAGE]. Null when the daemon sent none. */
     val responseMode: AttentionResponse? get() = responseCapability?.let {
@@ -251,6 +254,14 @@ data class AttentionRequest(
     val multiSelect: Boolean? = null,
     /** MCP elicitation: the server asking. */
     val mcpServer: String? = null,
+    /** The agent's own short description of the call: the card's headline. Always shown with the command. */
+    val summary: String? = null,
+    /** What the agent said right before asking. */
+    val reason: String? = null,
+    /** The exact rule "Always allow" saves. Null when there is none or the computer couldn't name it. */
+    val alwaysRule: String? = null,
+    /** The call deletes or overwrites something for good: Deny is the main button. */
+    val destructive: Boolean? = null,
 )
 
 enum class DeliveryState { SENDING, DELIVERED, NOT_DELIVERED }
@@ -334,7 +345,17 @@ data class HarnessInfo(
     val chatDriver: String? = null,
     /** New sessions of this harness start in chat. Null from older daemons. */
     val startsInChat: Boolean? = null,
-)
+    /** It can be a project's coordinator. Null from older daemons: only Claude Code can. */
+    val canCoordinate: Boolean? = null,
+) {
+    val coordinates: Boolean get() = canCoordinate ?: (id == "claude")
+}
+
+/** The agents offered for a coordinator, default first (CoordinatorHarness.choices in Swift). */
+fun coordinatorChoices(harnesses: List<HarnessInfo>): List<HarnessInfo> {
+    val order = listOf("claude", "codex", "opencode2", "pi")
+    return harnesses.filter { it.installed && it.coordinates }.sortedBy { h -> order.indexOf(h.id).let { if (it < 0) order.size else it } }
+}
 
 @Serializable
 data class SpawnRequest(
@@ -408,6 +429,8 @@ data class FullState(
     val buildHosts: List<BuildHostState>? = null,
     val remoteJobs: List<RemoteJob>? = null,
     val tasks: List<BoardTask>? = null,
+    /** When a page was last saved to the Showcase. */
+    val latestPageAt: Instant? = null,
 )
 
 /** `HostInfo` (Wire.swift): the computer that sends the state. `os` is "mac", "windows" or "linux". */
@@ -523,7 +546,10 @@ data class AgentFile(
     val written: Boolean? = null,
 )
 
-/** A page an agent saved for the owner (`listPages`); the computer keeps the copy. Open it with `readPage`. */
+/**
+ * A page an agent saved for the owner (`listPages`), shown as one item of the Showcase; the computer keeps the
+ * copy. Open it with `readPage`. The fields after [agentTitle] come from computers with [DaemonFeature.SHOWCASE].
+ */
 @Serializable
 data class SavedPage(
     val id: String,
@@ -536,4 +562,44 @@ data class SavedPage(
     val projectID: String? = null,
     val projectName: String? = null,
     val agentTitle: String? = null,
-)
+    /** plan, overview, preview, screenshots or report. A value this build doesn't know reads as a plain page. */
+    val type: String? = null,
+    /** One line about it, from the agent. */
+    val summary: String? = null,
+    /** Rises by one each time the content changes. Null from older computers. */
+    val version: Int? = null,
+    /** Every kept version, newest first, the current one included. Null when there is only one. */
+    val versions: List<Version>? = null,
+    val sessionID: String? = null,
+) {
+    @Serializable
+    data class Version(val number: Int, val at: Instant = Instant.EPOCH, val size: Long = 0)
+
+    /** "Plan", "Screenshots". Null for a plain page or a type this build doesn't know. */
+    val typeName: String? get() = type?.takeIf { it in TYPES }?.replaceFirstChar { it.uppercase() }
+
+    /** The type this build knows, else null. */
+    val knownType: String? get() = type?.takeIf { it in TYPES }
+
+    /** The version number, 1 from computers that send none. */
+    val currentVersion: Int get() = version ?: 1
+
+    /** `joiner-page://<id>`: opens the page on any client. */
+    val link: String get() = "$LINK_SCHEME://$id"
+
+    companion object {
+        /** What the list is called, in every place the phone says it. */
+        const val COLLECTION = "Showcase"
+        const val LINK_SCHEME = "joiner-page"
+        val TYPES = listOf("plan", "overview", "preview", "screenshots", "report")
+
+        /** The page a `joiner-page://<id>` link names. Ids are letters, digits and hyphens, at most 64. */
+        fun idFromLink(link: String): String? {
+            val prefix = "$LINK_SCHEME://"
+            if (!link.startsWith(prefix, ignoreCase = true)) return null
+            val id = link.substring(prefix.length).takeWhile { it != '/' && it != '?' && it != '#' }
+            if (id.isEmpty() || id.length > 64 || !id.all { it.code < 128 && (it.isLetterOrDigit() || it == '-') }) return null
+            return id
+        }
+    }
+}

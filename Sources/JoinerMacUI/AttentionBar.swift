@@ -86,15 +86,22 @@ struct AttentionCard: View {
     nonisolated static func headline(_ a: Attention, _ s: AttentionSummary) -> String {
         if a.isTerminalOnly { return "Waiting on a prompt in the terminal" }
         if a.isTrustPrompt { return a.title }
+        if a.kind == .permission, let said = a.request?.summary, !said.isEmpty { return said }
         switch (a.kind, s.body) {
-        case (.permission, .command): return "\(s.tool ?? "The agent") wants to run a command"
-        case (.permission, .file): return "\(s.tool ?? "The agent") wants to change a file"
+        case (.permission, .command(let c)): return "Run " + clipped(c)
+        case (.permission, .file(let path, _)): return "Change " + (path as NSString).lastPathComponent
         case (.permission, _): return s.tool.map { "Allow \($0)?" } ?? "The agent wants permission"
         case (.question, _): return "The agent has a question"
         case (.error, _): return "The agent stopped on an error"
         case (.resources, _): return a.title   // a status card, such as computer use's "is using <app>"
         default: return "The agent needs you"
         }
+    }
+
+    /// A command's start, for a title; the whole of it is shown under the title.
+    private nonisolated static func clipped(_ command: String) -> String {
+        let line = command.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return line.count > 70 ? String(line.prefix(69)) + "\u{2026}" : line
     }
 
     /// The filled button: the option the daemon marked as the default (Deny, on a risky approval), else

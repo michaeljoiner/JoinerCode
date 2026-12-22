@@ -740,6 +740,7 @@ struct HarnessSettings: View {
                 }
             }
             XcodeToolsCard()
+            AllowedRulesCard()
             AgentCapabilitiesCard()
             if model.store.harnesses.contains(where: { $0.id == "agy" && $0.installed }) {
                 AgyPluginCard(cliPath: model.joinerCLIPath)

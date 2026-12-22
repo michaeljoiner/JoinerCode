@@ -84,6 +84,8 @@ struct CoordinationExtras {
     /// When each worker last wrote to its coordinator itself (message_send, task_complete), so the
     /// digest doesn't repeat it.
     var toldCoordinator: [SessionID: Date] = [:]
+    /// Messages held back once because waking the worker is costly, keyed "sender|worker" (IdleWake.swift).
+    var idleWakeTold: [String: (text: String, at: Date)] = [:]
     /// When the last digest went to each project's coordinator, and the least time between two.
     var lastDigestAt: [ProjectID: Date] = [:]
     var digestMinInterval: TimeInterval = 120

@@ -35,12 +35,12 @@ import JoinerProtocol
         #expect(snap.needs.map(\.id) == ["a:att-q", "a:att-ring", "p:ship", "s:bible:b-coord", "a:att-fail", "a:att-idle", "w:b-agent1"])
     }
 
-    /// The Inbox's summary line reads like the phones': "2 waiting, 3 working".
+    /// The Inbox's summary line reads like the phones': "1 stopped, 3 working".
     @Test func summaryLineCountsWaitingAndWorking() {
         let snap = OverviewFixtures.snapshot()
         let body = OverviewBody(snapshot: snap, working: 3, actions: .none, live: OverviewFixtures.live(OverviewFixtures.sessions))
-        #expect(body.summary == "3 waiting, 3 working")
-        #expect(OverviewBody(snapshot: .empty, actions: .none, live: OverviewFixtures.live([])).summary == "0 waiting, 0 working")
+        #expect(body.summary == "1 stopped, 3 working")
+        #expect(OverviewBody(snapshot: .empty, actions: .none, live: OverviewFixtures.live([])).summary == "0 stopped, 0 working")
     }
 
     @Test func dismissedGoAheadStaysHiddenUntilANewMessage() throws {

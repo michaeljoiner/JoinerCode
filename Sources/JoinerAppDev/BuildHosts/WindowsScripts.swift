@@ -49,6 +49,11 @@ public enum WindowsScripts {
     function Say([string]$t){ W $stdout $t }
     function Warn([string]$t){ W $stderr $t }
     function Finish([int]$c){ W $stdout ([string][char]1+'JC-EXIT:'+$c+[string][char]1); exit $c }
+    # Plain .NET checks: Join-Path throws when a variable names a drive that isn't there, which failed the whole probe.
+    function Has([string]$dir,[string]$leaf){
+      if(-not $dir){ return $false }
+      try{ $p=[IO.Path]::Combine($dir,$leaf); return ([IO.Directory]::Exists($p) -or [IO.File]::Exists($p)) }catch{ return $false }
+    }
     function Expand-Root([string]$r){
       if($r.StartsWith('~/') -or $r.StartsWith('~\')){ $r=Join-Path $env:USERPROFILE $r.Substring(2) }
       return ($r -replace '/','\').TrimEnd('\')
@@ -258,6 +263,34 @@ public enum WindowsScripts {
       exit $t.ExitCode
     }
 
+    'prune' {
+      # Args: root, bytes that should be free, slug to keep. Deletes only build products (see RemoteScripts.prune).
+      $root=Expand-Root $JArgs[1]; $want=[int64]$JArgs[2]; $keep=$JArgs[3]
+      $freed=[int64]0
+      if([IO.Directory]::Exists($root)){
+        $drive=[IO.DriveInfo]::new([IO.Path]::GetPathRoot([IO.Path]::GetFullPath($root)))
+        $mirrors=@(Get-ChildItem -LiteralPath $root -Force -Directory | Where-Object { $_.Name -ne $keep -and [IO.File]::Exists([IO.Path]::Combine($_.FullName,'.joiner-sync\manifest.tsv')) } | Sort-Object { [IO.File]::GetLastWriteTimeUtc([IO.Path]::Combine($_.FullName,'.joiner-sync\manifest.tsv')) })
+        foreach($m in $mirrors){
+          if($drive.AvailableFreeSpace -ge $want){ break }
+          $tracked=@([IO.File]::ReadAllLines([IO.Path]::Combine($m.FullName,'.joiner-sync\manifest.tsv')))
+          $found=@(Get-ChildItem -LiteralPath $m.FullName -Force -Directory -Recurse -Depth 3 -ErrorAction SilentlyContinue | Where-Object {
+            if($_.Attributes -band [IO.FileAttributes]::ReparsePoint){ return $false }
+            $up=$_.Parent.FullName
+            ($_.Name -eq 'build' -and ((Has $up 'build.gradle') -or (Has $up 'build.gradle.kts'))) -or ($_.Name -eq 'target' -and (Has $up 'Cargo.toml')) -or ($_.Name -eq '.build' -and (Has $up 'Package.swift')) })
+          foreach($d in $found){
+            if(-not [IO.Directory]::Exists($d.FullName)){ continue }
+            $rel=$d.FullName.Substring($m.FullName.Length+1).Replace('\','/')+'/'
+            if($tracked | Where-Object { $_.StartsWith($rel,[StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1){ continue }
+            $before=$drive.AvailableFreeSpace
+            Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction SilentlyContinue
+            $freed+=[Math]::Max([int64]0,$drive.AvailableFreeSpace-$before)
+          }
+        }
+      }
+      Say ([string]$freed)
+      exit 0
+    }
+
     'clean' {
       $root=Expand-Root $JArgs[1]
       $bytes=0
@@ -327,9 +360,9 @@ public enum WindowsScripts {
       Tool 'gradle' 'gradle.bat' @() $false
       # Gradle builds need a JDK and the Android SDK (with a platform installed). Only the SDK the variables
       # name counts: local.properties isn't copied, so that's the one Gradle finds there.
-      if((Get-Command java.exe -CommandType Application -ErrorAction SilentlyContinue) -or ($env:JAVA_HOME -and (Test-Path -LiteralPath (Join-Path $env:JAVA_HOME 'bin\java.exe')))){ Say 'java=found' }
+      if((Get-Command java.exe -CommandType Application -ErrorAction SilentlyContinue) -or (Has $env:JAVA_HOME 'bin\java.exe')){ Say 'java=found' }
       foreach($d in @($env:ANDROID_HOME,$env:ANDROID_SDK_ROOT)){
-        if($d -and (Test-Path -LiteralPath (Join-Path $d 'platforms'))){ Say 'android=found'; break }
+        if(Has $d 'platforms'){ Say 'android=found'; break }
       }
       $vsw=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
       if(Test-Path -LiteralPath $vsw){

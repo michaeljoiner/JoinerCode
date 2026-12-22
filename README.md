@@ -19,23 +19,26 @@ answering permission prompts and restarting a Mac that ran out of memory.
 ## Features
 
 - **Real terminals.** Every agent gets a Ghostty terminal rendered on Metal. Agents run in a background
-  daemon (`joinerd`), so they keep working when the app quits, crashes or updates.
+  daemon (`joinerd`), so they keep working when the app quits, crashes or updates. Claude Code, Pi and shell
+  agents in a terminal also keep running when the daemon itself restarts.
 - **Reader.** Switch any agent from its terminal to a clean, read-only view of the conversation (⇧⌘R). The
   agent stays in its terminal, and you can answer its questions and permission prompts from either view.
 - **Any agent.** Claude Code, Codex, OpenCode, Antigravity, Pi, or a plain shell. Several accounts per agent,
   with usage and reset times for each.
 - **One view of what needs you.** Each agent shows working, waiting for input, done or blocked. Permission
-  prompts and questions collect in one place and can be answered without hunting for the right tab.
+  prompts and questions collect in one queue on the Mac and the phones, with the exact command, the agent's
+  reason and the rule that "always allow" would add.
 - **Coordinator and task board.** A coordinator agent breaks a goal into tasks with dependencies, starts
   agents for them and reviews their work. Agents claim tasks and files, message each other and finish
-  tasks with a summary that a verifier checks.
-- **Pages.** When an agent writes an HTML or Markdown report it can save it as a page, and you can open it on
-  your phone later, even offline.
+  tasks with a summary that a verifier checks. The coordinator can be Claude Code, Codex, OpenCode 2 or Pi,
+  and is kept read-only so it plans instead of editing code.
+- **Showcase.** Agents save plans, previews, reports and screenshots as pages. Browse them on the Mac, iPhone
+  or Android; pages you've opened on a phone work offline too.
 - **Worktrees and changes.** Agents can work in their own git worktree and branch. The app shows each
   agent's diff, pull request and check status.
 - **Resource control.** A build lock and admission control based on measured RAM, CPU, disk and heat. Builds,
   test runs, encodes and simulator boots wait their turn instead of crashing the machine. Builds can also go
-  to other Macs over ssh.
+  to other computers over ssh, and agents can use a simulator on another Mac.
 - **App development tools.** iOS simulators (booted in a slim mode that uses about a third of the memory),
   Android apps on an emulator or without one (through Google's apksim), a device window, a browser panel the
   agent can drive, and App Store Connect and Google Play listing tools.
@@ -52,9 +55,17 @@ answering permission prompts and restarting a Mac that ran out of memory.
 | --- | --- |
 | ![Task board with tasks and dependencies](docs/screenshots/coordinator.png) | ![Context inspector with cache, compactions and account windows](docs/screenshots/context.png) |
 
-| The same agents in the Reader | Phones |
+| The same agents in the Reader | Showcase |
 | --- | --- |
-| ![An agent's conversation in the Reader, with its edits folded into one line](docs/screenshots/reader.png) | ![Settings, Devices, with paired phones](docs/screenshots/devices.png) |
+| ![An agent's conversation in the Reader, with its edits folded into one line](docs/screenshots/reader.png) | ![Showcase panel with pages an agent saved](docs/screenshots/showcase.png) |
+
+The phone apps (iPhone Inbox and Agents, Android Inbox and Showcase):
+
+![The iPhone and Android apps](docs/screenshots/phones.png)
+
+Pairing a phone in Settings, Devices:
+
+![Settings, Devices, with paired phones](docs/screenshots/devices.png)
 
 The screenshots come from the app's demo mode with made-up projects (see [Demo mode](#demo-mode)).
 

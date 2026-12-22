@@ -47,7 +47,7 @@ extension Daemon {
         "peers_list", "task_list", "task_get", "task_create", "task_claim", "task_update", "task_complete",
         "claim_files", "release_files", "message_send", "inbox_read", "idea_propose", "propose_instruction_edit",
         "agent_spawn", "agent_stop", "changes_list", "changes_diff", "pr_status", "pr_comments", "accounts_list",
-        "lease_acquire", "lease_release", "lease_list",
+        "lease_acquire", "lease_release", "lease_list", "verify_recipe",
     ]
     static let editTools: Set<String> = ["Edit", "Write", "MultiEdit", "NotebookEdit"]
 
@@ -798,7 +798,7 @@ extension Daemon {
     /// Checks a `newSession` request before any work happens. Nil when it is fine.
     func validateNewSession(_ req: NewSessionRequest) -> String? {
         if req.role == .coordinator {
-            if req.harnessID != "claude" { return "The project coordinator runs on Claude Code." }
+            if let why = CoordinatorHarness.refusal(req.harnessID, name: harnessInfos.first { $0.id == req.harnessID }?.displayName) { return why }
             if coordinatorSession(in: req.projectID) != nil { return "This project already has a coordinator." }
         }
         if let problem = validateAccount(req) { return problem }
@@ -1513,6 +1513,7 @@ extension Daemon {
                     missing.append(ref)
                 }
             }
+            var costly: [String] = []
             var refused: [String] = [], paused: [String] = [], limited: [String] = [], digested: [String] = [], waiting: [String] = []
             targets = targets.filter { peer in
                 // Back and forth between two agents: pause the pair and tell the sender.
@@ -1530,6 +1531,11 @@ extension Daemon {
                         digested.append(peer.title)
                         return false
                     }
+                }
+                // A coordinator is told once what waking a big, long-idle worker costs (IdleWake.swift).
+                if s.isCoordinator, a["urgent"] as? Bool != true, let note = idleWakeNote(for: peer, from: sid, text: text, now: now) {
+                    costly.append(note)
+                    return false
                 }
                 let outcome = deliverMessage(text, to: peer.id, fromPeer: sid)
                 if case .rateLimited = outcome { refused.append("\(peer.title): \(outcome.message ?? "rate limited")"); return false }
@@ -1569,6 +1575,7 @@ extension Daemon {
             if !missing.isEmpty {
                 parts.append("No live agent matches " + missing.map { "\"\($0)\"" }.joined(separator: ", ") + ". Call peers_list for titles.")
             }
+            if !costly.isEmpty { parts.append(costly.joined(separator: " ") + " " + IdleWake.advice) }
             if !refused.isEmpty { parts.append("Not sent to " + refused.joined(separator: "; ") + ".") }
             if !paused.isEmpty {
                 parts.append("Paused: you and " + paused.joined(separator: ", ") + " have exchanged \(Self.maxExchanges) messages in 10 minutes."
@@ -1636,6 +1643,10 @@ extension Daemon {
             workspaceTool(c, rid, s, name, str("path"))
         case "pr_comments":
             prCommentsTool(c, rid, s)
+        case "verify_recipe":
+            let r = Self.verifyRecipeTool(root: s.cwd, action: str("action"), section: str("section"),
+                                          entry: str("entry"), content: str("content"))
+            toolResult(c, rid, ok: r.ok, r.text)
         default:
             return false
         }
@@ -1790,6 +1801,35 @@ extension Daemon {
         return workersAfterStart <= autoStartLimit(project)
     }
 
+    /// `verify_recipe`: the project's `.joiner/verify.md`, in the caller's own checkout.
+    static func verifyRecipeTool(root: String, action: String?, section: String?, entry: String?,
+                                 content: String?) -> (ok: Bool, text: String) {
+        let path = VerifyRecipe.relativePath
+        switch action ?? "read" {
+        case "read":
+            if let text = VerifyRecipe.read(root: root) { return (true, text) }
+            return (true, "No recipe yet at \(path). Here's the starter: fill it in as you build and check the app, "
+                + "then save it with action save (or add lines one at a time with action add).\n\n" + VerifyRecipe.template)
+        case "add":
+            guard let raw = section, let sec = VerifyRecipe.Section(rawValue: raw) else {
+                return (false, "section is required: " + VerifyRecipe.Section.allCases.map(\.rawValue).joined(separator: ", ") + ".")
+            }
+            guard let entry else { return (false, "entry is required: one line, such as \"Settings: open joinercode://settings\".") }
+            do {
+                return try VerifyRecipe.add(root: root, section: sec, entry: entry)
+                    ? (true, "Added to \(path) under \(sec.heading.dropFirst(3)).")
+                    : (true, "\(path) already has that line.")
+            } catch { return (false, error.description) }
+        case "save":
+            do {
+                try VerifyRecipe.save(root: root, content: content ?? "")
+                return (true, "Saved \(path). Commit it with your change so the next agent has it.")
+            } catch { return (false, error.description) }
+        default:
+            return (false, "action must be read, add or save.")
+        }
+    }
+
     private func workspaceTool(_ c: Connection, _ rid: String, _ s: Session, _ name: String, _ path: String?) {
         let cwd = s.cwd, base = s.worktree?.baseRef, branch = s.worktree?.branch
         if name == "changes_diff", !(path.map(Self.isSafeRelative) ?? false) {
@@ -1834,6 +1874,7 @@ extension Daemon {
             if let act = p.activity ?? p.lastMessage { extra.append("doing: " + String(act.prefix(120)).replacingOccurrences(of: "\n", with: " ")) }
             if let t = p.taskID.flatMap({ coord.store.tasks[$0] }) { extra.append("task: #\(t.number) \(t.title)") }
             let claims = coord.store.claims(of: p.id, now: now).map(\.pattern)
+            if me.isCoordinator, !p.isCoordinator, let w = idleWake(of: p, now: now) { extra.append(w.short) }
             if !claims.isEmpty { extra.append("claims: " + claims.joined(separator: ", ")) }
             if let m = mergeOverlapText(for: p.id) { extra.append("merge conflicts: " + m) }
             if let d = system?.devices.first(where: { $0.holderSessionID == p.id }) { extra.append("device: \(d.name)") }

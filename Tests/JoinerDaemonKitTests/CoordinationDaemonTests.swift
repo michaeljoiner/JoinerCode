@@ -298,8 +298,16 @@ import JoinerCore
         ctl.send(.hello(ClientHello(client: .mac, clientVersion: "t")))
         _ = ctl.waitEvent { if case .snapshot = $0 { return true }; return false }
         ctl.send(.upsertProject(project))
-        // Claude only.
-        #expect(newSession(ctl, project: project, title: "Boss", role: .coordinator, harness: "generic") == nil)
+        // Only agents that can be kept read-only.
+        for h in ["generic", "agy", "gemini"] {
+            #expect(newSession(ctl, project: project, title: "Boss", role: .coordinator, harness: h) == nil)
+        }
+        for h in ["codex", "opencode2", "pi"] {
+            let other = Project(name: "Proj \(h)", kind: .other, rootPath: "/tmp")
+            ctl.send(.upsertProject(other))
+            let lead = try #require(newSession(ctl, project: other, title: "Boss", role: .coordinator, harness: h))
+            #expect(lead.role == .coordinator && lead.harnessID == h)
+        }
         let boss = try #require(newSession(ctl, project: project, title: "Boss", role: .coordinator, harness: "claude"))
         #expect(boss.role == .coordinator)
         // One per project.

@@ -129,6 +129,7 @@ struct SidebarView: View {
                 .padding(.bottom, JC.z(8))
             }
             .scrollIndicators(.never)
+            SystemNoticeLine()
             footer
         }
         .padding(EdgeInsets(top: 14, leading: 12, bottom: 14, trailing: 12))

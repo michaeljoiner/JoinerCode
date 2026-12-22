@@ -1,3 +1,4 @@
+import AppKit
 import Testing
 import JoinerProtocol
 @testable import JoinerMacUI
@@ -90,5 +91,37 @@ import JoinerProtocol
         #expect(P.resolve("notifications") == .general)
         #expect(P.resolve("advanced") == .advanced)
         #expect(P.resolve("something else") == .general)
+    }
+}
+
+/// The launcher's coordinator side: which agent it starts on, and (with JOINER_SNAPSHOT_DIR set)
+/// `win-launcher-coordinator*.png`.
+@MainActor
+@Suite(.serialized) struct CoordinatorLauncherTests {
+    static func info(_ id: HarnessID, _ name: String, can: Bool?, installed: Bool = true) -> HarnessInfo {
+        var h = HarnessInfo(id: id, displayName: name, glyph: "x", colorHex: "#5B8DEF", installed: installed,
+                            statusStrategy: .hooks, supportsAccounts: false)
+        h.canCoordinate = can
+        return h
+    }
+
+    @Test func startsOnClaudeElseTheFirstThatCanCoordinate() {
+        let all = [Self.info("agy", "Antigravity", can: false), Self.info("codex", "Codex", can: true), Self.info("claude", "Claude Code", can: true)]
+        #expect(NewAgentLauncher.coordinatorHarness("codex", in: all) == "claude")
+        #expect(NewAgentLauncher.coordinatorHarness("agy", in: Array(all.prefix(2))) == "codex")
+        #expect(NewAgentLauncher.coordinatorHarness("agy", in: Array(all.prefix(1))) == "agy")
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["JOINER_SNAPSHOT_DIR"] != nil)) func snapshots() async throws {
+        let codex = Self.info("codex", "Codex", can: true), agy = Self.info("agy", "Antigravity", can: false)
+        let claude = Self.info("claude", "Claude Code", can: true)
+        for (name, list, project) in [("claude", [agy, codex, claude], "jobs"), ("codex", [agy, codex], "jobs"), ("rows", [agy, codex, claude], nil),
+                                      ("none", [agy], "jobs")] as [(String, [HarnessInfo], String?)] {
+            let h = await WindowSnapshots.host(.overview, width: 1100, height: 760) { m in
+                m.store.apply(.harnesses(list))
+                m.openLauncher(project: project, coordinator: true)
+            }
+            try await WindowSnapshots.shoot(h, "launcher-coordinator-\(name)")
+        }
     }
 }

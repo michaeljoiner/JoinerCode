@@ -13,18 +13,65 @@ public enum BuildHosts {
     private static let offered = Mutex<[String: Date]>([:])
     static let offerMemory: TimeInterval = 20 * 60
 
-    public static func install(_ s: BuildHostService?) {
+    /// False while a test uses these build Macs for its own tools only, so builds in other tests aren't sent there.
+    private static let offers = Mutex(true)
+    /// The build Macs the heavy-job gate may offer and agents are told about.
+    static var offerable: BuildHostService? { offers.withLock { $0 } ? service : nil }
+
+    public static func install(_ s: BuildHostService?, offersBuilds: Bool = true) {
+        offers.withLock { $0 = offersBuilds }
         current.withLock { $0 = s }
+        let sims = s.map { RemoteSims(service: $0) }
+        remote.withLock { $0 = s.flatMap { s in sims.map { (s, $0, AgentMoves(service: s)) } } }
+        installSimView(sims)
         ComputeHub.install(s.map { BuildCompute(service: $0) })
     }
+    /// The Mac app's live view of simulators on other Macs.
+    private static func installSimView(_ sims: RemoteSims?) {
+        guard let sims else { RemoteSimHub.install(nil); return }
+        RemoteSimHub.install { text in
+            guard let ref = RemoteSimRef(text) else { throw BuildHostError("\(text) is not a simulator on another Mac.") }
+            return records(try await sims.frames(ref, session: nil))
+        }
+        Task {
+            await sims.observe { running in
+                RemoteSimHub.publish(running.map {
+                    DeviceLease(id: $0.ref.description, platform: .ios, name: $0.name, holderSessionID: $0.session, since: $0.since, simMode: $0.mode)
+                })
+            }
+        }
+    }
+
+    /// Frames one at a time: the next is asked for once the viewer has all of the last one, so the credits on
+    /// the other Mac run out when nobody is reading here.
+    static func records(_ frames: RemoteSimFrames) -> AsyncStream<ScreencastRecord> {
+        let (stream, out) = AsyncStream<ScreencastRecord>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let pump = Task {
+            let (acks, acked) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            var taken = acks.makeAsyncIterator()
+            while !Task.isCancelled, let f = await frames.next() {
+                out.yield(ScreencastRecord(data: f, ack: { acked.yield() }))
+                guard await taken.next() != nil else { break }
+            }
+            frames.close()
+            out.finish()
+        }
+        out.onTermination = { _ in pump.cancel(); frames.close() }
+        return stream
+    }
+
     static var service: BuildHostService? { current.withLock { $0 } }
+    /// Simulators on other Macs and agent moves, for the installed service.
+    private static let remote = Mutex<(BuildHostService, RemoteSims, AgentMoves)?>(nil)
+    static var sims: RemoteSims? { remote.withLock { $0?.1 } }
+    static var moves: AgentMoves? { remote.withLock { $0?.2 } }
 
     /// Heavy-job kinds a build Mac can take: Swift and Xcode builds and tests, and generic build tools.
     /// Archives, Gradle, encodes and local models stay here.
     static func remoteKind(_ kind: HeavyJobKind) -> Bool { [.swiftBuild, .xcodebuild, .gradle, .other].contains(kind) }
 
     /// Cheap check before anything waits on a probe: a service, an enabled host, a kind that can go.
-    static func mayOffer(_ kind: HeavyJobKind, service: BuildHostService? = BuildHosts.service) -> Bool {
+    static func mayOffer(_ kind: HeavyJobKind, service: BuildHostService? = BuildHosts.offerable) -> Bool {
         guard remoteKind(kind), let s = service else { return false }
         return s.hosts().contains(where: \.enabled)
     }
@@ -32,7 +79,7 @@ public enum BuildHosts {
     /// The gate's reply when `command` would wait here and a build Mac is free. Nil when none is free, the
     /// command has to stay here, or this session was already offered it (the rerun means "wait here").
     static func offer(command: String, kind: HeavyJobKind, session: SessionID, why: String, now: Date = Date(),
-                      service: BuildHostService? = BuildHosts.service) async -> String? {
+                      service: BuildHostService? = BuildHosts.offerable) async -> String? {
         guard mayOffer(kind, service: service), let s = service else { return nil }
         // A project set to build here only never gets an offer.
         if ComputeHub.routing(forSession: session).mode == .local { return nil }
@@ -42,7 +89,7 @@ public enum BuildHosts {
             return o[key] != nil
         }
         guard !seen, BuildHostRouting.staysLocalReason(command) == nil,
-              let free = await s.freeHost(),
+              let free = await s.freeHost(command: command),
               let text = BuildHostRouting.offer(command: command, host: free.host, health: free.health, why: why) else { return nil }
         offered.withLock { $0[key] = now }
         await s.reserve(free.host.name)
@@ -53,7 +100,7 @@ public enum BuildHosts {
     /// computer now, whether or not the slot here is busy. Nil for `local` and `offer` projects, when no
     /// computer fits, and when this session already got it (the rerun means "run here").
     static func routed(command: String, kind: HeavyJobKind, session: SessionID, now: Date = Date(),
-                       service: BuildHostService? = BuildHosts.service) async -> String? {
+                       service: BuildHostService? = BuildHosts.offerable) async -> String? {
         guard mayOffer(kind, service: service), let s = service else { return nil }
         let routing = ComputeHub.routing(forSession: session)
         guard routing.mode == .prefer || routing.mode == .always else { return nil }
@@ -77,9 +124,12 @@ public enum BuildHosts {
                                             always: routing.mode == .always, waits: waits)
     }
 
-    /// A line for heavy_job_begin's queued reply, when a build Mac is free.
-    static func queuedNote() async -> String? {
-        guard let s = service, s.hosts().contains(where: \.enabled), let free = await s.freeHost() else { return nil }
+    /// A line for heavy_job_begin's queued reply, when a build Mac is free. Only a label is known here, not
+    /// the command, so only a Mac is named: it can take any build a project in JoinerCode runs, where a
+    /// Windows or Linux computer can't take an Xcode one.
+    static func queuedNote(service: BuildHostService? = BuildHosts.service) async -> String? {
+        guard let s = service, s.hosts().contains(where: \.enabled),
+              let free = await s.freeHost(command: "xcodebuild build") else { return nil }
         return BuildHostRouting.queuedNote(host: free.host, health: free.health)
     }
 
@@ -91,6 +141,8 @@ extension JoinerToolRouter {
         switch name {
         case "build_hosts": return try await buildHostsTool(a)
         case "remote_run": return try await remoteRun(a, session)
+        case "remote_sims": return try await remoteSimsTool(a)
+        case "agent_move": return try await agentMoveTool(a, session)
         default: return nil
         }
     }

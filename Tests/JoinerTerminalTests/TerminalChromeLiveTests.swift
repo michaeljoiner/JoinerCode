@@ -3,6 +3,8 @@ import CoreImage
 import Foundation
 import GhosttyTerminal
 import IOSurface
+import JoinerProtocol
+import SwiftUI
 import Testing
 @testable import JoinerTerminal
 
@@ -259,5 +261,93 @@ enum TerminalSnapshot {
             return CIContext().createCGImage(image, from: image.extent)
         }
         return nil
+    }
+}
+
+extension LiveGhosttySurfaceTests {
+    private final class Clicks {
+        var taps: [LinkTap] = [], opened: [LinkOpener.Target] = [], inApp: [URL] = [], hovered: [String] = []
+    }
+
+    /// A program that takes the mouse, as Codex and Claude Code do full screen: ⌘-click asks about what is
+    /// under the pointer and opens it, and the program hears nothing. A plain click still reaches it.
+    @Test func commandClickWorksWhileTheProgramHasTheMouse() async throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("jc-link-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let heard = dir.appendingPathComponent("heard"), script = dir.appendingPathComponent("run.sh"), page = dir.appendingPathComponent("gallery.html")
+        try Data("x".utf8).write(to: page)
+        try """
+        stty raw -echo
+        printf '\\033[2J\\033[HReview all screenshots\\r\\nsee https://example.com/docs now\\r\\n\\033]8;;https://example.com/hidden\\033\\\\The manual\\033]8;;\\033\\\\ is here\\r\\n'
+        printf '\\033[?1003h\\033[?1006hready'
+        exec cat > '\(heard.path)'
+        """.write(to: script, atomically: true, encoding: .utf8)
+
+        let seen = Clicks()
+        let launch = LinkOpener.perform
+        LinkOpener.perform = { seen.opened.append($0); return true }
+        defer { LinkOpener.perform = launch }
+        let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 800, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let root = TerminalView(sessionID: "links", attachCommand: ["/bin/sh", script.path])
+            .linkDirectory(dir.path)
+            .onHoverLink { if let l = $0 { seen.hovered.append(l) } }
+            .links(resolve: { tap in
+                seen.taps.append(tap)
+                if let a = tap.address { return .target(LinkTarget(kind: .web, url: a)) }
+                let row = tap.rows[tap.row]
+                if row.hasPrefix("Review") { return .target(LinkTarget(kind: .file, path: page.path, title: "Review all screenshots")) }
+                return row.hasPrefix("see") && tap.offset >= 4 && tap.offset < 28 ? .target(LinkTarget(kind: .web, url: "https://example.com/docs")) : .nothing
+            }, openInApp: { seen.inApp.append($0) })
+        let host = NSHostingView(rootView: root)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        func find(_ v: NSView) -> LinkClickView? { (v as? LinkClickView) ?? v.subviews.lazy.compactMap(find).first }
+        #expect(await wait(.seconds(10)) { find(host)?.chrome?.surface?.viewportText(scale: window.backingScaleFactor)?.rows.contains { $0.contains("ready") } == true })
+        let view = try #require(find(host)), surface = try #require(view.chrome?.surface)
+        #expect(await wait(.seconds(5)) { surface.isMouseCaptured })
+        let grid = try #require(surface.viewportText(scale: window.backingScaleFactor))
+
+        func event(_ type: NSEvent.EventType, _ row: Int, _ column: Int, _ flags: NSEvent.ModifierFlags) throws -> NSEvent {
+            let x = grid.origin.x + (CGFloat(column) + 0.5) * grid.cellSize.width, y = grid.origin.y + (CGFloat(row) + 0.5) * grid.cellSize.height
+            return try #require(NSEvent.mouseEvent(with: type, location: view.convert(NSPoint(x: x, y: view.bounds.height - y), to: nil), modifierFlags: flags,
+                                                   timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        func click(_ row: Int, _ column: Int, _ flags: NSEvent.ModifierFlags) async throws {
+            view.mouseMoved(with: try event(.mouseMoved, row, column, flags))
+            try await Task.sleep(for: .milliseconds(150))
+            view.mouseDown(with: try event(.leftMouseDown, row, column, flags))
+            view.mouseUp(with: try event(.leftMouseUp, row, column, flags))
+            try await Task.sleep(for: .milliseconds(200))
+        }
+
+        try await click(0, 8, .command)
+        #expect(seen.opened.map(\.url.path) == [page.path])
+        try await click(1, 10, .command)
+        #expect(seen.opened.last?.url.absoluteString == "https://example.com/docs")
+        #expect(seen.hovered.contains("https://example.com/docs"), "⌘ didn't highlight the address")
+        // OSC 8: the address isn't on screen, so it goes along.
+        try await click(2, 5, .command)
+        #expect(seen.taps.last?.address == "https://example.com/hidden" && seen.opened.last?.url.absoluteString == "https://example.com/hidden")
+        let count = seen.opened.count
+        try await click(2, 14, .command)
+        #expect(seen.opened.count == count)
+        try await click(0, 8, [.command, .shift])
+        #expect(seen.inApp == [page] && seen.opened.count == count)
+
+        // Moves are reported as they always were (button 32 and up); clicks are what must not arrive.
+        let presses = { ((try? String(contentsOf: heard, encoding: .utf8)) ?? "").matches(of: /\[<([0-9]+);([0-9]+);([0-9]+)[Mm]/).filter { (Int($0.1) ?? 0) < 32 }.map { String($0.0) } }
+        #expect(presses().isEmpty, "the program heard a ⌘-click: \(presses())")
+        try await click(0, 8, [])
+        #expect(await wait(.seconds(3)) { presses().contains("[<0;9;1M") }, "a plain click didn't reach the program")
+        #expect(seen.opened.count == count)
+
+        let before = SurfaceRetirement.freed
+        SurfaceRetirement.retire(view)
+        _ = await wait(.seconds(8)) { SurfaceRetirement.freed > before }
+        window.contentView = nil
+        window.close()
     }
 }

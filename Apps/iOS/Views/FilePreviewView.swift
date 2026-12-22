@@ -95,9 +95,28 @@ struct FilePreviewView: View {
     private let source: Source
     @State private var prepared: PreparedPreview?
     @State private var problem: String?
+    /// A saved page: the listing the shown content was loaded for, an earlier version on screen (nil: the
+    /// latest), a failed switch (the old content stays), and a counter that rebuilds the page view.
+    @State private var loaded: SavedPage?
+    @State private var viewing: Int?
+    @State private var switchProblem: String?
+    @State private var retryVersion: Int?
+    @State private var reloads = 0
 
     init(sessionID: SessionID, path: String) { source = .file(sessionID, path) }
     init(page: SavedPage) { source = .page(page) }
+
+    /// The page as the computer lists it now: events keep it current while this is open.
+    private var listed: SavedPage? {
+        guard case .page(let page) = source else { return nil }
+        return computer?.store.pages?.first { $0.id == page.id } ?? page
+    }
+
+    /// It was saved again since what's on screen was loaded.
+    private var newVersion: Bool {
+        guard viewing == nil, let listed, let loaded else { return false }
+        return ShowcaseLogic.isNewer(listed: listed, loaded: loaded)
+    }
 
     private var title: String {
         switch source {
@@ -106,7 +125,23 @@ struct FilePreviewView: View {
         }
     }
 
+    /// A session's HTML file on a computer that serves links: the page loads as it needs its parts, instead
+    /// of arriving in one piece with its pictures inlined up to a cap.
+    private var pageAddress: String? {
+        guard case .file(_, let path) = source, let computer, computer.store.supportsLinks(demo: computer.isDemo) else { return nil }
+        let ext = ComputerPath.pathExtension(path).lowercased()
+        return ext == "html" || ext == "htm" ? LinkedPageAddress.fileAddress(path: path) : nil
+    }
+
     var body: some View {
+        if let pageAddress, case .file(let sessionID, _) = source {
+            LinkedPageView(sessionID: sessionID, address: pageAddress)
+        } else {
+            classic
+        }
+    }
+
+    private var classic: some View {
         NavigationStack {
             Group {
                 if let prepared { content(prepared) }
@@ -116,11 +151,13 @@ struct FilePreviewView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(JC.bg)
+            .safeAreaInset(edge: .top, spacing: 0) { pageBar }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
                 if let url = prepared?.shareURL { ToolbarItem(placement: .topBarLeading) { ShareLink(item: url) } }
+                if let versions = listed?.versions, versions.count > 1 { ToolbarItem(placement: .topBarLeading) { versionMenu(versions) } }
             }
         }
         .presentationBackground(JC.bg)
@@ -128,12 +165,62 @@ struct FilePreviewView: View {
         .onDisappear { removeShareFile() }
     }
 
+    /// "New version" when the page was saved again, "Viewing version 2" on an earlier one.
+    @ViewBuilder
+    private var pageBar: some View {
+        if let switchProblem {
+            bar(switchProblem, action: "Try again", hint: "Loads the page again") { Task { await showVersion(retryVersion) } }
+        } else if let viewing {
+            bar("Viewing version \(viewing)", action: "Latest", hint: "Goes back to the latest version") { Task { await showVersion(nil) } }
+        } else if newVersion {
+            bar("New version", action: "Show", hint: "Shows the version the agent just saved") { Task { await showVersion(nil) } }
+        }
+    }
+
+    private func bar(_ text: String, action: String, hint: String, perform: @escaping () -> Void) -> some View {
+        HStack(spacing: QI.Metric.space2) {
+            Text(text).font(QI.Typo.secondary).foregroundStyle(QI.text).lineLimit(2)
+            Spacer(minLength: QI.Metric.space2)
+            Button(action, action: perform)
+                .font(QI.Typo.secondary.weight(.semibold)).foregroundStyle(QI.accent)
+                .accessibilityHint(hint)
+        }
+        .padding(.horizontal, QI.Metric.cardPaddingHorizontal).padding(.vertical, QI.Metric.space2)
+        .frame(maxWidth: .infinity)
+        .background(QI.panel)
+        .accessibilityElement(children: .contain)
+    }
+
+    private func versionMenu(_ versions: [SavedPage.Version]) -> some View {
+        let latest = versions.map(\.number).max()
+        let current = viewing ?? latest
+        return Menu {
+            ForEach(versions) { v in
+                let text = ShowcaseLogic.versionLabel(v) + (v.number == latest ? " (latest)" : "")
+                Button {
+                    Task { await showVersion(v.number == latest ? nil : v.number) }
+                } label: {
+                    if v.number == current { Label(text, systemImage: "checkmark") } else { Text(text) }
+                }
+            }
+        } label: {
+            Image(systemName: "clock.arrow.circlepath")
+        }
+        .accessibilityLabel("Versions")
+        .accessibilityHint("Shows an earlier version of this page")
+    }
+
+    private func showVersion(_ number: Int?) async {
+        retryVersion = number
+        if await load(version: number) { viewing = number }
+    }
+
     @ViewBuilder
     private func content(_ p: PreparedPreview) -> some View {
         let f = p.file
         switch f.kind {
         case .html:
-            HTMLView(html: f.text ?? "")
+            HTMLView(html: f.text ?? "").id(reloads).ignoresSafeArea(edges: .bottom)
         case .markdown:
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -171,12 +258,21 @@ struct FilePreviewView: View {
         try? FileManager.default.removeItem(at: dir)
     }
 
-    /// The `FilePreview` JSON. A page opened before comes from this iPhone.
-    private func fetch(_ computer: Computer) async throws -> String? {
+    /// The `FilePreview` JSON. A page opened before comes from this iPhone, but only its current version:
+    /// the copy is named for the version and time the computer lists, so an older one never passes for it.
+    private func fetch(_ computer: Computer, version: Int?) async throws -> String? {
         switch source {
         case .file(let sessionID, let path):
             return try await computer.store.request(.readFile(sessionID: sessionID, path: path), timeout: .seconds(30))
-        case .page(let page):
+        case .page(let initial):
+            let page = computer.store.pages?.first { $0.id == initial.id } ?? initial
+            let latest = page.version ?? 1
+            if let version, version != latest {
+                guard computer.isReachable else {
+                    throw ClientStore.RequestError(message: "\(computer.name) is out of reach. Earlier versions open only when it's reachable.")
+                }
+                return try await computer.store.request(.readPage(id: page.id, version: version), timeout: .seconds(60))
+            }
             let cache = computer.pageCache
             if let kept = await Task.detached(operation: { cache.content(page) }).value { return kept }
             guard computer.isReachable else {
@@ -190,12 +286,19 @@ struct FilePreviewView: View {
 
     /// Fetches, then decodes the reply, the base64 payload and the image, and writes the share file, all
     /// off the main actor. Nothing in `body` decodes or touches the disk.
-    private func load() async {
-        guard let computer else { problem = "Not connected to your computer."; return }
+    @discardableResult
+    private func load(version: Int? = nil) async -> Bool {
+        guard let computer else { problem = "Not connected to your computer."; return false }
+        // What is on screen stays while another version loads, and when that fails.
+        let showing = listed
+        switchProblem = nil
+        func fail(_ message: String) {
+            if prepared != nil { switchProblem = message } else { problem = message }
+        }
         do {
-            guard let json = try await fetch(computer) else {
-                problem = "The computer sent an empty reply."
-                return
+            guard let json = try await fetch(computer, version: version) else {
+                fail("The computer sent an empty reply.")
+                return false
             }
             let result = await Task.detached(priority: .userInitiated) { () -> PreparedPreview? in
                 guard let file = try? JoinerWire.decoder.decode(FilePreview.self, from: Data(json.utf8)) else { return nil }
@@ -214,13 +317,20 @@ struct FilePreviewView: View {
                 }
                 return out
             }.value
-            guard let result else { problem = "The file couldn't be read."; return }
+            guard let result else { fail("The file couldn't be read."); return false }
             if Task.isCancelled {
                 if let dir = result.shareDirectory { try? FileManager.default.removeItem(at: dir) }
-                return
+                return false
             }
+            removeShareFile()
             prepared = result
-        } catch { problem = error.localizedDescription }
+            loaded = showing
+            reloads += 1
+            return true
+        } catch {
+            fail(error.localizedDescription)
+            return false
+        }
     }
 }
 
@@ -249,15 +359,33 @@ private struct HTMLView: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate {
         private var loaded = false
+        private var colour: NSKeyValueObservation?
 
         // The initial `loadHTMLString` (about:blank, no base URL) is the only navigation allowed. Checking
         // the URL too stops a `<meta http-equiv="refresh">`, which runs without JavaScript, before it loads.
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
-            !loaded && navigationAction.targetFrame?.isMainFrame == true
+            // A tapped web link opens in the system browser, never inside the page.
+            if navigationAction.navigationType == .linkActivated, let url = navigationAction.request.url,
+               ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") {
+                UIApplication.shared.open(url, options: [:], completionHandler: nil)
+                return .cancel
+            }
+            return !loaded && navigationAction.targetFrame?.isMainFrame == true
                 && navigationAction.request.url?.absoluteString == "about:blank" ? .allow : .cancel
         }
 
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loaded = true }
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            loaded = true
+            // The page's own colour goes on below it, down to the bottom of the screen. It is known a moment
+            // after the load. Clear until then, so a dark app doesn't flash white.
+            colour = webView.observe(\.underPageBackgroundColor, options: [.initial, .new]) { web, _ in
+                MainActor.assumeIsolated {
+                    web.isOpaque = true
+                    web.backgroundColor = web.underPageBackgroundColor
+                    web.scrollView.backgroundColor = web.underPageBackgroundColor
+                }
+            }
+        }
     }
 }
 

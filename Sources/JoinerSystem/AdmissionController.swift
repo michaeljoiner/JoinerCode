@@ -79,6 +79,8 @@ public actor AdmissionController {
     /// The last shared process scan and what it says about jobs.
     private var scanCache: (at: Date, scan: ProcessScan)?
     private var externalJobs: [HeavyProcess] = []
+    /// What the log last said the first in line waits for (`noteBlocked`).
+    private var lineBlock: (id: UUID, key: String)?
     /// Heavy processes in agent trees that no ticket covers (harnesses without hooks): counted, not gated.
     private var untrackedJobs: [(session: SessionID?, proc: HeavyProcess)] = []
     private var swapSamples: [(at: Date, bytes: UInt64)] = []
@@ -296,9 +298,61 @@ public actor AdmissionController {
         // The session uses the slot it was granted while away: it is no longer freed as unused.
         slotTaken(slot.id)
         if announced { return .granted(slot) }
-        if nestedJob(in: slot) != nil { return .busy }
-        return .granted(admit(kind: kind, command: command, sessionID: sessionID, pid: pid, hook: hook,
-                              toolUseID: toolUseID, nestedIn: slot.id))
+        if nestedJob(in: slot) != nil || insideBlock(slot, kind: kind, command: command) != nil { return .busy }
+        // Work that runs alone doesn't go ahead of a session already waiting to do the same.
+        if nextAloneInside != nil, HeavyJobPool.weight(kind: kind, command: command, announced: false) == .exclusive { return .busy }
+        return .granted(admitInside(slot, kind: kind, command: command, sessionID: sessionID, pid: pid, hook: hook, toolUseID: toolUseID))
+    }
+
+    /// Why a command can't run inside its session's own `slot` yet, or nil. The slot already has its place in
+    /// the pool, so only one thing matters: an archive, Gradle, ffmpeg or a local model runs alone even
+    /// there, and nothing runs beside one. A slot that is exclusive itself started alone.
+    private func insideBlock(_ slot: HeavyJobTicket, kind: HeavyJobKind, command: String) -> HeavyJobPool.Block? {
+        guard policy.heavyJobMode == .shared, slot.weight != .exclusive else { return nil }
+        let others = running.values.filter { t in t.id != slot.id && (t.nestedIn.map { running[$0] == nil } ?? true) }
+        if let ex = others.first(where: { $0.weight == .exclusive }) { return .exclusiveRunning(HeavyJobClassifier.label(ex.command)) }
+        guard HeavyJobPool.weight(kind: kind, command: command, announced: false) == .exclusive else { return nil }
+        // Slots that only wait to run alone themselves don't count, or two of them would wait for each other.
+        let busy = others.filter { !waitsToRunAlone($0) }.count + externalJobs.count + untrackedJobs.count
+        return busy > 0 ? .waitsForIdle(running: busy) : nil
+    }
+
+    /// The slot has nothing running and its session waits to run something alone inside it.
+    private func waitsToRunAlone(_ slot: HeavyJobTicket) -> Bool {
+        slot.announced && slot.weight != .exclusive && slot.pid == nil && nestedJob(in: slot) == nil
+            && slot.sessionID.map { scanCache?.scan.bySession[$0]?.isEmpty ?? true } ?? true
+            && aloneInside(of: slot.sessionID) != nil
+    }
+
+    /// The session's waiter that must run alone inside the slot the session holds.
+    private func aloneInside(of session: SessionID?) -> JobWaiter? {
+        jobQueue.first { w in
+            w.sessionID == session && !w.announced
+                && HeavyJobPool.weight(kind: w.kind, command: w.command, announced: false) == .exclusive
+        }
+    }
+
+    /// The first command waiting to run alone inside its session's slot. New jobs hold back for it, or it
+    /// would never find the pool empty.
+    private var nextAloneInside: JobWaiter? {
+        guard policy.heavyJobMode == .shared else { return nil }
+        return jobQueue.first { w in
+            guard !w.announced, let slot = announcedSlot(of: w.sessionID), slot.weight != .exclusive else { return false }
+            return HeavyJobPool.weight(kind: w.kind, command: w.command, announced: false) == .exclusive
+        }
+    }
+
+    /// Admits a command inside its session's slot. Work that runs alone makes the whole slot exclusive
+    /// until it ends, so nothing starts beside it.
+    private func admitInside(_ slot: HeavyJobTicket, kind: HeavyJobKind, command: String, sessionID: SessionID?, pid: Int32?,
+                             expectedMinutes: Int? = nil, hook: Bool, toolUseID: String?) -> HeavyJobTicket {
+        if policy.heavyJobMode == .shared, slot.weight != .exclusive,
+           HeavyJobPool.weight(kind: kind, command: command, announced: false) == .exclusive {
+            running[slot.id]?.weight = .exclusive
+            log("slot: \"\(HeavyJobClassifier.label(slot.command))\" now runs alone, for \"\(HeavyJobClassifier.label(command, limit: 40))\"")
+        }
+        return admit(kind: kind, command: command, sessionID: sessionID, pid: pid, expectedMinutes: expectedMinutes,
+                     hook: hook, toolUseID: toolUseID, nestedIn: slot.id)
     }
 
     /// A pid-less hook ticket whose call never reported back and whose session can't be confirmed gone
@@ -325,7 +379,7 @@ public actor AdmissionController {
             var t = ticket
             if let pid = t.pid, !inspector.isAlive(pid: pid) {
                 claimed.remove(pid)
-                if t.callOpen { t.pid = nil } else { recordRun(t, now: now); running[id] = nil; continue }
+                if t.callOpen { t.pid = nil } else { endRun(t, "its process exited", now: now); continue }
             }
             // The call is over and its process has left the agent's tree: a build daemon the command
             // started (Gradle, Kotlin) that detached and idles for hours. The job itself ended with the call.
@@ -333,16 +387,16 @@ public actor AdmissionController {
             if !t.callOpen, let pid = t.pid, let sid = t.sessionID, s.liveRoots.contains(where: { s.rootSessions[$0] == sid }),
                !(bySession[sid]?.contains { $0.pid == pid } ?? false) {
                 claimed.remove(pid)
-                recordRun(t, now: now); running[id] = nil; continue
+                endRun(t, "its call ended and the process left the agent", now: now); continue
             }
             if t.pid == nil, let sid = t.sessionID, let p = bySession[sid]?.first(where: { !claimed.contains($0.pid) }) {
                 t.pid = p.pid
                 claimed.insert(p.pid)
             }
             if t.pid == nil {
-                if !t.callOpen { recordRun(t, now: now); running[id] = nil; continue }
-                if sessionsKnown, let sid = t.sessionID, !liveSessions.contains(sid) { recordRun(t, now: now); running[id] = nil; continue }
-                if now.timeIntervalSince(t.since) > Self.openHookBackstop { recordRun(t, now: now); running[id] = nil; continue }
+                if !t.callOpen { endRun(t, "its call ended", now: now); continue }
+                if sessionsKnown, let sid = t.sessionID, !liveSessions.contains(sid) { endRun(t, "its agent is gone", now: now); continue }
+                if now.timeIntervalSince(t.since) > Self.openHookBackstop { endRun(t, "its call never reported back", now: now); continue }
             }
             running[id] = t
         }
@@ -375,7 +429,7 @@ public actor AdmissionController {
         let candidates = open().sorted { $0.since < $1.since }
         guard let pick = candidates.first(where: { $0.pid != nil }) ?? candidates.first else { return }
         running[pick.id]?.callOpen = false
-        if let t = running[pick.id], t.pid == nil { recordRun(t); running[pick.id] = nil }
+        if let t = running[pick.id], t.pid == nil { endRun(t, "its call ended") }
         schedulePump()
     }
 
@@ -410,8 +464,7 @@ public actor AdmissionController {
             running[slot.id]?.pid = p.pid
             return []
         }
-        recordRun(slot, now: now)
-        running[slot.id] = nil
+        endRun(slot, "its agent's turn ended with nothing running", now: now)
         for (wid, t) in parked where t.id == slot.id { unpark(wid) }
         schedulePump()
         return [slot]
@@ -478,6 +531,7 @@ public actor AdmissionController {
                                  session: sessionID, snap)
             if v.level != .hold, d.block == nil, jobQueue.isEmpty,
                !(reservedSession.map { $0 != sessionID } ?? false), announcedSlot(of: sessionID) == nil {
+                logStart(kind: kind, command: command, announced: announced, given: nil)
                 return admit(kind: kind, command: command, sessionID: sessionID, pid: pid, announced: announced,
                              expectedMinutes: expectedMinutes, hook: hook, toolUseID: toolUseID, rodeAlong: d.rideAlong)
             }
@@ -645,6 +699,7 @@ public actor AdmissionController {
                                      weight: weight, session: sessionID, snap)
                 if v.level != .hold, d.block == nil, jobQueue.isEmpty,
                    !(reservedSession.map { $0 != sessionID } ?? false), announcedSlot(of: sessionID) == nil {
+                    logStart(kind: kind, command: command, announced: announced, given: weight)
                     return .granted(admit(kind: kind, command: command, sessionID: sessionID, pid: nil, announced: announced,
                                           expectedMinutes: expectedMinutes, rodeAlong: d.rideAlong, weight: weight))
                 }
@@ -890,10 +945,8 @@ public actor AdmissionController {
 
     public func release(_ ticket: HeavyJobTicket) {
         if let t = running[ticket.id] {
-            recordRun(t)
-            if t.announced { log("slot: released \"\(HeavyJobClassifier.label(t.command))\" after \(Int(Date().timeIntervalSince(t.since))) s") }
+            endRun(t, "released")
         }
-        running[ticket.id] = nil
         for (wid, t) in parked where t.id == ticket.id { unpark(wid) }
         noteHeavyState()
         schedulePump()
@@ -919,7 +972,7 @@ public actor AdmissionController {
                        nestedIn: UUID? = nil, rodeAlong: Bool = false, waited: TimeInterval? = nil,
                        weight: HeavyJobWeight? = nil) -> HeavyJobTicket {
         var t = HeavyJobTicket(id: UUID(), kind: kind, command: command, sessionID: sessionID, pid: pid, since: .now)
-        t.weight = weight ?? HeavyJobPool.weight(kind: kind, command: command, announced: announced)
+        t.weight = HeavyJobPool.weight(kind: kind, command: command, announced: announced, given: weight)
         t.rodeAlong = rodeAlong
         t.waitedSeconds = waited
         t.announced = announced
@@ -935,6 +988,19 @@ public actor AdmissionController {
         noteHeavyState()
         startMemorySampler()
         return t
+    }
+
+    /// A job that starts without waiting.
+    private func logStart(kind: HeavyJobKind, command: String, announced: Bool, given: HeavyJobWeight?) {
+        let w = Self.weightText(HeavyJobPool.weight(kind: kind, command: command, announced: announced, given: given), given: given)
+        log("slot: started \"\(HeavyJobClassifier.label(command))\" at once (\(w))"
+            + (poolMembers.isEmpty ? "" : " beside \(poolMembers.count)"))
+    }
+
+    /// "exclusive, asked for standard", so the log shows who chose the weight.
+    static func weightText(_ w: HeavyJobWeight, given: HeavyJobWeight?) -> String {
+        guard let given else { return w.rawValue }
+        return given == w ? "\(w.rawValue), as asked" : "\(w.rawValue), asked for \(given.rawValue)"
     }
 
     /// The session a freed slot is kept for, while the reservation lasts.
@@ -1063,6 +1129,7 @@ public actor AdmissionController {
     private func expireJob(_ id: UUID, tell: Bool = false) {
         guard let i = jobQueue.firstIndex(where: { $0.id == id }) else { return }
         let w = jobQueue.remove(at: i)
+        log("slot: \"\(HeavyJobClassifier.label(w.command))\" left the line after \(Int(Date().timeIntervalSince(w.queuedAt))) s without a slot")
         signalChange()
         w.slot?.resolve(.gone)
         if tell, w.promised, w.slot == nil, let sid = w.sessionID { notify(.placeExpired(command: w.command, sessionID: sid)) }
@@ -1073,10 +1140,10 @@ public actor AdmissionController {
         for (id, t) in running {
             if let pid = t.pid, !inspector.isAlive(pid: pid) {
                 // A hook call still running may start its next step: keep the slot, look for its process again.
-                if t.hook && t.callOpen { running[id]?.pid = nil } else { recordRun(t); running[id] = nil }
+                if t.hook && t.callOpen { running[id]?.pid = nil } else { endRun(t, "its process exited") }
                 continue
             }
-            if Self.overdue(t) { recordRun(t); running[id] = nil }
+            if Self.overdue(t) { endRun(t, "held far past its estimate") }
         }
         noteHeavyState()
     }
@@ -1124,6 +1191,15 @@ public actor AdmissionController {
     static let recentDepth = 12
     private var recent: [FinishedHeavyJob] = []
     public var recentJobs: [FinishedHeavyJob] { recent }
+
+    /// Frees `t`'s slot and logs how long it was held and why it ended. Work inside a session's own slot
+    /// takes no place of its own, so it isn't logged.
+    private func endRun(_ t: HeavyJobTicket, _ why: String, now: Date = Date()) {
+        recordRun(t, now: now)
+        running[t.id] = nil
+        guard t.nestedIn.map({ running[$0] == nil }) ?? true else { return }
+        log("slot: ended \"\(HeavyJobClassifier.label(t.command))\" (\(t.weight.rawValue)) after \(Int(now.timeIntervalSince(t.since))) s: \(why)")
+    }
 
     /// Notes a job that ended: in the recent list, and how long a hook job ran, for estimates of the next
     /// one like it.
@@ -2344,7 +2420,7 @@ public actor AdmissionController {
 
     private func pumpJobs() async {
         reapDeadTickets()
-        guard !jobQueue.isEmpty else { clearHold(); stalledSince = nil; return }
+        guard !jobQueue.isEmpty else { clearHold(); stalledSince = nil; lineBlock = nil; return }
         await refreshJobs()
         sampleJobMemory()
         serveInsideSlots()
@@ -2357,14 +2433,19 @@ public actor AdmissionController {
         while true {
             // Waiters of a session that holds an announced slot wait for that slot, not for a free one.
             let line = jobQueue.indices.filter { announcedSlot(of: jobQueue[$0].sessionID) == nil }
-            guard !line.isEmpty else { return }
+            guard let head = line.first else { noteBlocked(jobQueue.first, nil); return }
             let snap = await monitor.snapshot()
             recordSwap(snap)
             let v = resourceVerdict(snap, heavy: true, firstJob: poolIdle)
-            if v.level == .hold { stalledSince = nil; await noteHold(v); return }
+            if v.level == .hold { stalledSince = nil; lineBlock = nil; await noteHold(v); return }
             clearHold()
             // State may have changed while awaiting: the line is read again from here on, with no await.
-            guard let (i, rideAlong) = nextToStart(snap) else { checkStall(); return }
+            guard let (i, rideAlong) = nextToStart(snap) else {
+                noteBlocked(jobQueue.indices.contains(head) ? jobQueue[head] : jobQueue.first, snap)
+                checkStall()
+                return
+            }
+            lineBlock = nil
             stalledSince = nil
             let first = jobQueue[i]
             if let r = reservedSession, first.sessionID != r { return }
@@ -2379,7 +2460,7 @@ public actor AdmissionController {
             hand(ticket, to: first)
             noteGrant(waited: waited)
             log("slot: granted \"\(HeavyJobClassifier.label(first.command))\" after waiting \(Int(waited)) s, "
-                + "\(jobQueue.count) still queued" + (first.slot == nil ? ", agent away" : "")
+                + "\(Self.weightText(ticket.weight, given: first.weight)), \(jobQueue.count) still queued" + (first.slot == nil ? ", agent away" : "")
                 + (i > 0 ? ", ahead of \(i) that can't start yet" : "") + (rideAlong ? ", riding along" : "")
                 + (running.count > 1 ? ", \(running.count) running" : "")
                 + ", memory \(Self.gib(snap.memoryUsedBytes)) of \(Self.gibRound(snap.memoryTotalBytes)) GB used, "
@@ -2388,6 +2469,27 @@ public actor AdmissionController {
             // The session's own requests queued behind it now run inside the slot.
             if first.announced { serveInsideSlots() }
         }
+    }
+
+    /// Logs why the first in line can't start, once per change of reason, so a long wait in the log says
+    /// what it waited for. `snap` is nil when only work inside a session's own slot is waiting.
+    private func noteBlocked(_ waiter: JobWaiter?, _ snap: SystemSnapshot?) {
+        guard let w = waiter else { return }
+        let key: String, reason: String
+        if let slot = announcedSlot(of: w.sessionID) {
+            let block = insideBlock(slot, kind: w.kind, command: w.command)
+            key = "inside:" + (block?.key ?? "own")
+            reason = block?.reason ?? "An earlier job runs in its session's own slot"
+        } else if let snap {
+            guard let block = poolDecision(w, snap).block else { return }
+            (key, reason) = (block.key, block.reason)
+        } else { return }
+        guard lineBlock?.id != w.id || lineBlock?.key != key else { return }
+        lineBlock = (w.id, key)
+        log("slot: \"\(HeavyJobClassifier.label(w.command))\" is first in line and waits: \(reason). "
+            + "\(jobQueue.count) waiting, \(poolMembers.count) running, \(externalJobs.count) outside JoinerCode, "
+            + "\(untrackedJobs.count) without a slot"
+            + (snap.map { ", memory \(Self.gib($0.memoryUsedBytes)) of \(Self.gibRound($0.memoryTotalBytes)) GB used" } ?? ""))
     }
 
     /// The waiter that may start now and whether it rides along: the first in line that fits the pool,
@@ -2448,7 +2550,7 @@ public actor AdmissionController {
 
     private func poolDecision(kind: HeavyJobKind, command: String, announced: Bool, expectedMinutes: Int?, hook: Bool,
                               weight given: HeavyJobWeight? = nil, session: SessionID? = nil, _ snap: SystemSnapshot) -> (block: HeavyJobPool.Block?, rideAlong: Bool) {
-        let weight = given ?? HeavyJobPool.weight(kind: kind, command: command, announced: announced)
+        let weight = HeavyJobPool.weight(kind: kind, command: command, announced: announced, given: given)
         let quick = HeavyJobPool.isQuick(kind: kind, command: command,
                                          expected: expectedSeconds(expectedMinutes, kind: kind, command: command, hook: hook))
         return HeavyJobPool.decide(weight: weight, quick: quick, running: poolMembers,
@@ -2458,7 +2560,8 @@ public actor AdmissionController {
     }
 
     private func poolDecision(_ w: JobWaiter, _ snap: SystemSnapshot) -> (block: HeavyJobPool.Block?, rideAlong: Bool) {
-        poolDecision(kind: w.kind, command: w.command, announced: w.announced, expectedMinutes: w.expectedMinutes, hook: w.hook,
+        if let next = nextAloneInside, next.id != w.id { return (.exclusiveNext(HeavyJobClassifier.label(next.command)), false) }
+        return poolDecision(kind: w.kind, command: w.command, announced: w.announced, expectedMinutes: w.expectedMinutes, hook: w.hook,
                      weight: w.weight, session: w.sessionID, snap)
     }
 
@@ -2475,10 +2578,10 @@ public actor AdmissionController {
                 hand(slot, to: w, shared: true)
                 continue
             }
-            if nestedJob(in: slot) != nil { i += 1; continue }
+            if nestedJob(in: slot) != nil || insideBlock(slot, kind: w.kind, command: w.command) != nil { i += 1; continue }
             jobQueue.remove(at: i)
-            let t = admit(kind: w.kind, command: w.command, sessionID: w.sessionID, pid: w.pid,
-                          expectedMinutes: w.expectedMinutes, hook: w.hook, toolUseID: w.toolUseID, nestedIn: slot.id)
+            let t = admitInside(slot, kind: w.kind, command: w.command, sessionID: w.sessionID, pid: w.pid,
+                                expectedMinutes: w.expectedMinutes, hook: w.hook, toolUseID: w.toolUseID)
             hand(t, to: w)
             resetBackoff()
         }
@@ -2809,12 +2912,14 @@ public actor AdmissionController {
         let held = verdict.level == .hold && resources.level == .hold
         let resourceReason = held ? resources.reasons.first : nil
         return jobQueue.enumerated().map { i, w in
-            let weight = w.weight ?? HeavyJobPool.weight(kind: w.kind, command: w.command, announced: w.announced)
+            let weight = HeavyJobPool.weight(kind: w.kind, command: w.command, announced: w.announced, given: w.weight)
             let est = estimate(beforeIndex: i, now: now)
             let start = now.addingTimeInterval(est.seconds)
             let rounded = Date(timeIntervalSince1970: (start.timeIntervalSince1970 / 60).rounded(.up) * 60)
             let reason: String
-            if announcedSlot(of: w.sessionID) != nil {
+            if let slot = announcedSlot(of: w.sessionID), let block = insideBlock(slot, kind: w.kind, command: w.command) {
+                reason = block.reason
+            } else if announcedSlot(of: w.sessionID) != nil {
                 reason = "Runs in its session's own slot once its earlier job there ends"
             } else if let r = resourceReason {
                 reason = "Holding all heavy work: " + r

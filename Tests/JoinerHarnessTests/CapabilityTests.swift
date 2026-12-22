@@ -27,7 +27,15 @@ import JoinerProtocol
 
         func launch(_ harness: String, coordinator: Bool = false, tools: [ToolKind] = []) throws -> LaunchSpec {
             var s = makeSession(harness: harness)
-            if coordinator { s.role = .coordinator }
+            if coordinator {
+                s.role = .coordinator
+                s.cwd = root.path
+                // Codex is asked for its MCP servers before a coordinator starts.
+                if let codex = registry.resolveExecutable("codex") {
+                    try "#!/bin/sh\necho '[]'\n".write(toFile: codex, atomically: true, encoding: .utf8)
+                    chmod(codex, 0o755)
+                }
+            }
             s.tools = tools
             return try registry.launchSpec(session: s, project: makeProject(), account: nil, initialPrompt: "hi", joinerCLIPath: "/j")
         }
@@ -201,6 +209,12 @@ import JoinerProtocol
         #expect(!coord.contains("--search"))
         #expect(coord.contains(["--enable", "memories"]))
         #expect(!coord.contains(["--enable", "multi_agent_v2"]))
+    }
+
+    /// Pi only offers MCP tools through Code Mode, so a coordinator keeps it even when it's switched off.
+    @Test func aPiCoordinatorAlwaysReachesJoinerCodesTools() throws {
+        let args = try Setup(off: ["pi": [HarnessCapabilities.piCodeModeAndSearch.id]]).launch("pi", coordinator: true).arguments
+        #expect(args.contains(["--tools", "read,grep,find,ls,codemode,tool_search,mcp__joiner__*"]))
     }
 
     @Test func piGetsCodeModeToolSearchAndTheJoinerServer() throws {

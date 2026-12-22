@@ -25,6 +25,8 @@ private let commands: [Command] = [
     .readableTurns(sessionID: "s", after: nil), .subagentTurns(sessionID: "s", subagentID: "a", after: nil),
     .readableImage(sessionID: "s", subagentID: nil, imageID: "i"), .readFile(sessionID: "s", path: "a.md"),
     .listPages, .readPage(id: "p"), .removePage(id: "p"),
+    .resolveLink(sessionID: "s", tap: LinkTap(address: "a.html")), .listLinks(sessionID: "s"),
+    .listLinkedFolder(sessionID: "s", path: "/a"), .readLinked(sessionID: "s", request: LinkedRequest(address: "file:///a.html")),
     .uploadAttachment(name: "a.jpg", base64: "AA=="),
     .listTranscripts(projectID: "p", query: nil), .transcriptTurns(projectID: "p", transcriptID: "t", after: nil),
     .openTranscript(projectID: "p", transcriptID: "t", fork: false), .transcriptCheckpoints(projectID: "p", transcriptID: "t"),

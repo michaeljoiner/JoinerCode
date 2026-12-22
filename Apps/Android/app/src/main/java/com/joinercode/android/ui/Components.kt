@@ -209,6 +209,27 @@ fun NeutralButton(text: String, modifier: Modifier = Modifier, enabled: Boolean 
     }
 }
 
+/** The main answer on a card: high contrast and no color, so color stays with the status dots. */
+@Composable
+fun AnswerButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) =
+    PrimaryButton(text, modifier, tint = JC.qi.text, ink = JC.qi.bg, enabled = enabled, onClick = onClick)
+
+/** The answer that can't be undone, next to a main Deny. */
+@Composable
+fun DangerOutlineButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
+    androidx.compose.material3.OutlinedButton(onClick, modifier.heightIn(min = QI.Metric.buttonHeight), enabled = enabled,
+        shape = RoundedCornerShape(QI.Metric.radiusButton), border = androidx.compose.foundation.BorderStroke(1.dp, JC.qi.error),
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = JC.qi.errorText)) {
+        Text(text, style = QI.Typo.button, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** "now", "4m", "2h", "3d": an age in a row. */
+fun compactAge(at: Instant, now: Instant = Instant.now()): String {
+    val s = Duration.between(at, now).seconds
+    return when { s < 60 -> "now"; s < 3600 -> "${s / 60}m"; s < 86_400 -> "${s / 3600}h"; else -> "${s / 86_400}d" }
+}
+
 @Composable
 fun GhostButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
     Button(onClick, modifier.fillMaxWidth().heightIn(min = QI.Metric.buttonHeight), enabled = enabled, shape = RoundedCornerShape(QI.Metric.radiusButton),

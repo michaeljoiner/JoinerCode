@@ -221,4 +221,30 @@ final class CPUInspector: ProcessInspecting, @unchecked Sendable {
         """
         #expect(DiskRelief.avdNames(inProcessList: ps) == ["Relay_API36", "Mow_Fold"])
     }
+
+    // MARK: What the log says
+
+    @Test func theLogSaysWhatTheLineWaitsForAndHowASlotEnded() async throws {
+        let c = AdmissionController(policy: .recommended, monitor: FakeMonitor(), inspector: CPUInspector(),
+                                    recheckInterval: .milliseconds(30), deviceCacheSeconds: 0)
+        let lines = LineLog()
+        await c.setEventLog { lines.add($0) }
+        let a = try #require(await c.acquireHeavyJob(kind: .archive, command: "xcodebuild archive", sessionID: "a", timeout: .zero))
+        let next = Task { await c.acquireHeavyJob(kind: .xcodebuild, command: "xcodebuild build", sessionID: "b", timeout: .seconds(20)) }
+        try await Task.sleep(for: .milliseconds(300))   // about ten looks at the line
+        let waits = lines.all.filter { $0.contains("is first in line and waits") }
+        #expect(waits.count == 1, "one line per reason, not one per look: \(waits)")
+        #expect(waits.first?.contains("An exclusive job is running") == true && waits.first?.contains("memory") == true)
+        await c.release(a)
+        #expect(await next.value != nil)
+        #expect(lines.all.contains { $0.contains("started") && $0.contains("(exclusive)") })
+        #expect(lines.all.contains { $0.contains("ended") && $0.contains("(exclusive)") && $0.hasSuffix("released") })
+    }
+}
+
+final class LineLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lines: [String] = []
+    func add(_ s: String) { lock.lock(); lines.append(s); lock.unlock() }
+    var all: [String] { lock.lock(); defer { lock.unlock() }; return lines }
 }

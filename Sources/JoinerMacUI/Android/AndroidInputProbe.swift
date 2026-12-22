@@ -81,7 +81,7 @@ enum AndroidInputProbe {
         /// Taps at a fraction of a panel-sized view, mapped exactly as AndroidScreenView maps a click.
         func tapThroughPanel(view: CGSize, at f: CGPoint, video: CGSize, crop: CGRect?, label: String) async {
             let p = CGPoint(x: view.width * f.x, y: view.height * f.y)
-            guard let vp = AndroidPointMapper.videoPoint(p, view: view, video: video, crop: crop, fill: true) else {
+            guard let vp = AndroidPointMapper.videoPoint(p, view: view, video: video, crop: crop, fill: false) else {
                 r.fail("\(label): view point \(p) mapped outside the picture"); return
             }
             stream.touch(.down, at: vp); stream.touch(.up, at: vp)

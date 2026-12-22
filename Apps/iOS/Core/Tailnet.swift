@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import TailscaleKit
+import UIKit
 import JoinerRemoteKit
 
 /// JoinerCode's own Tailscale node, embedded in the app (userspace, no VPN profile, nothing else
@@ -27,6 +28,16 @@ final class Tailnet {
     @ObservationIgnored private var upTask: Task<Void, Never>?
     @ObservationIgnored private var waiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
     @ObservationIgnored private var lastStart = Date.distantPast
+
+    @ObservationIgnored private var suspendedAt: ContinuousClock.Instant?
+    @ObservationIgnored private var revival: Task<Void, Never>?
+    @ObservationIgnored private var lastRevival: ContinuousClock.Instant?
+    /// Away this long, the node's sockets are taken for dead. iOS usually suspends the app within
+    /// seconds of it leaving the screen, and a relay drops a client that goes quiet.
+    private static let staleAfter: Duration = .seconds(30)
+    /// Between revivals after failed dials, so a computer that is simply off doesn't keep resetting
+    /// the paths to the others.
+    private static let reviveAgainAfter: Duration = .seconds(30)
 
     var isRunning: Bool { if case .running = status { true } else { false } }
 
@@ -77,6 +88,70 @@ final class Tailnet {
     /// and does nothing while the node is starting, running or waiting for the owner to sign in.
     func recoverIfFailed() {
         guard case .failed = status, Date().timeIntervalSince(lastStart) > 8 else { return }
+        restart()
+    }
+
+    // MARK: After a suspension
+
+    /// The app left the screen (or finished a background answer) and is about to sleep. A link closed
+    /// while the app is on screen says nothing about the node.
+    func suspended() {
+        guard UIApplication.shared.applicationState == .background else { return }
+        suspendedAt = suspendedAt ?? .now
+    }
+
+    /// The app is back. Tailscale watches for sleep on computers but not in an iOS build, so after a
+    /// suspension the node still says it is running while its relay connection and UDP sockets are dead.
+    /// Dials then hung until each gave up, and were delivered all at once when the node finally noticed.
+    func resumed() {
+        guard let at = suspendedAt else { return }
+        suspendedAt = nil
+        guard isRunning, ContinuousClock.now - at >= Self.staleAfter else { return }
+        revive(dropRelay: true)
+    }
+
+    /// A dial got no answer in time: maybe the path is stale, so reopen the sockets before the next one.
+    func dialTimedOut() {
+        guard isRunning, revival == nil else { return }
+        if let last = lastRevival, ContinuousClock.now - last < Self.reviveAgainAfter { return }
+        revive(dropRelay: false)
+    }
+
+    /// Reopens the node's sockets in place (its sign-in and address stay). Dials wait for it, so their
+    /// first packets don't go out on a dead socket and sit through a five second retry. When even the
+    /// node's own local API doesn't answer, iOS took its sockets away and the node is started again.
+    private func revive(dropRelay: Bool) {
+        guard revival == nil, let node else { return }
+        lastRevival = .now
+        revival = Task {
+            defer { revival = nil }
+            var alive = await Self.debug("rebind", on: node)
+            if alive, dropRelay { alive = await Self.debug("break-derp-conns", on: node) }
+            if !alive, self.node === node { restart() }
+        }
+    }
+
+    /// One of Tailscale's local API debug actions. False only when nothing listens there any more.
+    private nonisolated static func debug(_ action: String, on node: TailscaleNode) async -> Bool {
+        guard let loopback = try? await node.loopback(),
+              let url = URL(string: "http://\(loopback.address)/localapi/v0/debug?action=\(action)") else { return false }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 2)
+        request.httpMethod = "POST"
+        request.setValue("localapi", forHTTPHeaderField: "Sec-Tailscale")
+        request.setValue("Basic " + Data("tsnet:\(loopback.localAPIKey)".utf8).base64EncodedString(), forHTTPHeaderField: "Authorization")
+        do {
+            // Any answer means the node is alive; a refusal is no reason to restart it.
+            _ = try await URLSession.shared.data(for: request)
+            return true
+        } catch let error as URLError {
+            AppLog.link.error("Reviving the Tailscale node (\(action, privacy: .public)) failed: \(error.code.rawValue, privacy: .public)")
+            return ![.cannotConnectToHost, .networkConnectionLost, .timedOut].contains(error.code)
+        } catch {
+            return true
+        }
+    }
+
+    private func restart() {
         let old = node
         node = nil; api = nil; processor = nil
         upTask?.cancel(); upTask = nil
@@ -113,6 +188,7 @@ final class Tailnet {
 
     /// Dials host:port on the tailnet and hands back the socket as a byte stream.
     func dial(host: String, port: UInt16) async throws -> any ByteStream {
+        await revival?.value
         try await waitUntilRunning()
         guard let node, let handle = await node.tailscale else { throw AppError(message: "Tailscale isn't running.") }
         let conn = try await OutgoingConnection(tailscale: handle, to: "\(host):\(port)", proto: .tcp, logger: SilentLog())
@@ -179,8 +255,15 @@ private actor BusConsumer: MessageConsumer {
 struct TailnetDialer: RemoteDialer {
     func connect(host: String, port: UInt16, timeout: Duration) async throws -> any ByteStream {
         // First start may include node bring-up, so allow extra time beyond the connect timeout.
-        try await withHardTimeout(timeout + .seconds(20), late: { $0.cancel() }) {
-            try await Tailnet.shared.dial(host: host, port: port)
+        let began = ContinuousClock.now
+        do {
+            return try await withHardTimeout(timeout + .seconds(20), late: { $0.cancel() }) {
+                try await Tailnet.shared.dial(host: host, port: port)
+            }
+        } catch {
+            // The caller gives up after `timeout` by cancelling; a dial that failed sooner was refused.
+            if ContinuousClock.now - began >= timeout * 0.8 { await Tailnet.shared.dialTimedOut() }
+            throw error
         }
     }
 }

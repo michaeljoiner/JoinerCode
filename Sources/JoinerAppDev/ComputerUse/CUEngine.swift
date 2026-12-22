@@ -1,3 +1,4 @@
+import JoinerProtocol
 import AppKit
 import ApplicationServices
 import CoreGraphics
@@ -206,7 +207,7 @@ public actor CUEngine {
             lines.append("\(t.name) (\(app.bundleIdentifier ?? "no bundle id")) pid \(t.pid)\(approved ? "" : count)" + (flags.isEmpty ? "" : " [\(flags.joined(separator: ", "))]"))
             guard approved else { continue }
             for w in windows.prefix(8) {
-                let title = w.title ?? (screen ? "(untitled)" : "(title needs Screen Recording)")
+                let title = w.title ?? (screen ? "(untitled)" : "(title needs \(DaemonAccess.Panes.screenShort))")
                 lines.append("  window \(w.id) \"\(CUTreeText.clip(title))\" \(Int(w.frame.width))x\(Int(w.frame.height))" + (w.onScreen ? "" : " off-screen"))
             }
         }

@@ -32,7 +32,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -53,8 +56,8 @@ class MacLink(val mac: PairedMac, val transport: RemoteTransport, val store: Cli
     internal var jobs: List<Job> = emptyList()
 }
 
-/** The phone tabs, in the order they show: Inbox, Agents, Settings. */
-enum class Tab { INBOX, AGENTS, SETTINGS }
+/** The phone tabs, in the order they show. */
+enum class Tab { INBOX, AGENTS, SHOWCASE, SETTINGS }
 
 enum class ViewMode(val title: String) { READER("Reader"), TERMINAL("Terminal") }
 
@@ -66,8 +69,6 @@ sealed interface Route {
     data class SubagentFeed(override val computer: String, val sessionID: String, val subagentID: String, val title: String) : Route
     /** The files an agent made, newest first. */
     data class AgentFiles(override val computer: String, val sessionID: String) : Route
-    /** The pages agents saved for the owner on this computer. */
-    data class Pages(override val computer: String) : Route
     /** The start form: an agent, or the project's coordinator, on the computer whose page it was opened from. */
     data class NewAgent(override val computer: String, val projectID: String? = null, val coordinator: Boolean = false) : Route
     /** Browse the computer's folders and add one as a project. */
@@ -119,6 +120,29 @@ class AppModel(private val app: Application) {
 
     /** Pages of this computer kept on the phone. */
     fun pageCache(computerID: String) = PageCache(app.filesDir, computerID)
+
+    /** Pictures of pages for the Showcase tab. */
+    val thumbnails by lazy { PageThumbnails(app) }
+
+    /** Per computer, the newest Showcase save the owner has seen (epoch millis). Kept for the Showcase dot. */
+    private val showcaseSeen = MutableStateFlow(prefs.all.mapNotNull { (k, v) ->
+        if (k.startsWith(SHOWCASE_SEEN) && v is Long) k.removePrefix(SHOWCASE_SEEN) to v else null
+    }.toMap())
+
+    fun showcaseSeenAt(computerID: String): java.time.Instant? = showcaseSeen.value[computerID]?.let(java.time.Instant::ofEpochMilli)
+
+    /** The newest save seen on [computerID], or null before the first time this phone saw its Showcase. */
+    fun showcaseSeen(computerID: String): Flow<java.time.Instant?> =
+        showcaseSeen.map { m -> m[computerID]?.let(java.time.Instant::ofEpochMilli) }.distinctUntilChanged()
+
+    /** Remembers that saves up to [at] were seen. Never moves back. */
+    fun markShowcaseSeen(computerID: String, at: java.time.Instant) {
+        val millis = at.toEpochMilli()
+        val old = showcaseSeen.value[computerID]
+        if (old != null && old >= millis) return
+        showcaseSeen.value = showcaseSeen.value + (computerID to millis)
+        if (!demo) prefs.edit().putLong(SHOWCASE_SEEN + computerID, millis).apply()
+    }
 
     val tab = MutableStateFlow(Tab.AGENTS)
     val routes = MutableStateFlow<List<Route>>(emptyList())
@@ -406,6 +430,8 @@ class AppModel(private val app: Application) {
         } else {
             secrets.computers.forget(id)
             scope.launch(Dispatchers.IO) { pageCache(id).clear() }
+            prefs.edit().remove(SHOWCASE_SEEN + id).apply()
+            showcaseSeen.value = showcaseSeen.value - id
             reload()
         }
         if (_links.value.isEmpty()) {
@@ -557,5 +583,6 @@ class AppModel(private val app: Application) {
     companion object {
         const val TAG = "JoinerCode"
         private const val CURRENT = "currentComputer"
+        private const val SHOWCASE_SEEN = "showcaseSeen."
     }
 }

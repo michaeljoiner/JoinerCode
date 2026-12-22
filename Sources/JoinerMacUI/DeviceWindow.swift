@@ -31,7 +31,7 @@ struct DeviceWindow: View {
     var body: some View {
         GeometryReader { g in
             if let lease, let project {
-                DeviceTile(lease: lease, scale: fit(g.size, wide: model.wideDevices.contains(lease.id)), project: project, poppedOut: true)
+                DeviceTile(lease: lease, scale: fit(g.size, device: lease.id), project: project, poppedOut: true)
                     .frame(width: g.size.width, height: g.size.height)
             } else {
                 VStack(spacing: 8) {
@@ -83,12 +83,11 @@ struct DeviceWindow: View {
     private func applyLevel() { window?.level = onTop ? .floating : .normal }
 
     /// The largest frame scale that fits the window, leaving room for the name and controls.
-    private func fit(_ size: CGSize, wide: Bool) -> CGFloat {
-        let w = wide ? DeviceFrame.wideTileWidth : DeviceFrame.screen.width + 2 * DeviceFrame.inset
-        let h = (wide ? DeviceFrame.wideScreenWidth * 9 / 19.5 : DeviceFrame.screen.height) + 2 * DeviceFrame.inset
-        let byWidth = size.width / w
-        let byHeight = (size.height - DevicesPanel.tileChrome) / h
-        return max(0.5, min(byWidth, byHeight, 4))
+    private func fit(_ size: CGSize, device: String) -> CGFloat {
+        let screen = model.deviceScreens[device] ?? DeviceFrame.screen
+        let byWidth = (size.width - 4) / (screen.width + 2 * DeviceFrame.inset)
+        let byHeight = (size.height - DevicesPanel.tileChrome - 4) / (screen.height + 2 * DeviceFrame.inset)
+        return max(0.3, min(byWidth, byHeight, 4))
     }
 }
 

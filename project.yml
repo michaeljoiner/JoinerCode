@@ -37,6 +37,7 @@ targets:
         excludes:
           - Info.plist
           - JoinerCode.entitlements
+          - Helper
       # Terminal fonts (OFL, licenses beside them), copied as Contents/Resources/Fonts and
       # registered for the process at launch (BundledFonts).
       - path: Resources/Fonts
@@ -46,22 +47,35 @@ targets:
       - package: JoinerCodePackage
         product: JoinerMacUI
     # Bundles the daemon and CLI built by `swift build -c release --product joinerd|joiner`
-    # (scripts/build-app.sh runs those first) into Contents/Helpers, ad hoc signed.
+    # (scripts/build-app.sh runs those first) into Contents/Helpers, ad hoc signed: joinerd inside its
+    # own helper app (JoinerCode Agents.app, see App/Helper/joinerd-Info.plist), joiner as a
+    # plain binary. scripts/build-app.sh re-signs both with a certificate.
     postCompileScripts:
       - name: Bundle joinerd and joiner
         basedOnDependencyAnalysis: false
         script: |
           HELPERS="${TARGET_BUILD_DIR}/${CONTENTS_FOLDER_PATH}/Helpers"
           mkdir -p "$HELPERS"
-          for bin in joinerd joiner; do
-            src="${SRCROOT}/.build/release/$bin"
-            if [ -x "$src" ]; then
-              cp -f "$src" "$HELPERS/$bin"
-              codesign --force --sign - "$HELPERS/$bin" >/dev/null 2>&1 || true
-            else
-              echo "warning: $src not found; run scripts/build-app.sh" >&2
-            fi
-          done
+          src="${SRCROOT}/.build/release/joinerd"
+          if [ -x "$src" ]; then
+            HAPP="$HELPERS/JoinerCode Agents.app"
+            rm -rf "$HELPERS/joinerd" "$HELPERS/joinerd.app" "$HAPP"
+            mkdir -p "$HAPP/Contents/MacOS" "$HAPP/Contents/Resources"
+            cp -f "${SRCROOT}/App/Helper/joinerd-Info.plist" "$HAPP/Contents/Info.plist"
+            cp -f "$src" "$HAPP/Contents/MacOS/joinerd"
+            icon="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/AppIcon.icns"
+            [ -f "$icon" ] && cp -f "$icon" "$HAPP/Contents/Resources/"
+            codesign --force --sign - "$HAPP" >/dev/null 2>&1 || true
+          else
+            echo "warning: $src not found; run scripts/build-app.sh" >&2
+          fi
+          src="${SRCROOT}/.build/release/joiner"
+          if [ -x "$src" ]; then
+            cp -f "$src" "$HELPERS/joiner"
+            codesign --force --sign - "$HELPERS/joiner" >/dev/null 2>&1 || true
+          else
+            echo "warning: $src not found; run scripts/build-app.sh" >&2
+          fi
     info:
       path: App/Info.plist
       properties:

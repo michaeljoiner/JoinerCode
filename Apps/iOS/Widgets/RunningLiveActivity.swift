@@ -12,12 +12,10 @@ struct RunningLiveActivity: Widget {
                     .font(.title3).foregroundStyle(s.needsYou > 0 ? JC.amber : JC.accent)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(Self.headline(s)).font(.headline).foregroundStyle(JC.text)
-                    if let line = s.topTitle ?? Self.detail(context) {
-                        Text(line).font(.subheadline).foregroundStyle(JC.text2).lineLimit(1)
-                    }
+                    Self.line(context).font(.subheadline).foregroundStyle(JC.text2).lineLimit(1)
                 }
                 Spacer(minLength: 0)
-                if let since = s.since, s.running > 0 {
+                if let since = s.since, s.running > 0, s.needsYou == 0 {
                     Text(since, style: .timer).font(.subheadline.monospacedDigit()).foregroundStyle(JC.text2)
                         .frame(maxWidth: 64, alignment: .trailing)
                 }
@@ -35,7 +33,7 @@ struct RunningLiveActivity: Widget {
                     Text(Self.headline(s)).font(.headline).lineLimit(1)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    if let line = s.topTitle ?? Self.detail(context) { Text(line).font(.subheadline).lineLimit(1) }
+                    Self.line(context).font(.subheadline).lineLimit(1)
                 }
             } compactLeading: {
                 Image(systemName: s.needsYou > 0 ? "exclamationmark.bubble.fill" : "sparkles")
@@ -48,9 +46,20 @@ struct RunningLiveActivity: Widget {
         }
     }
 
+    /// "1 stopped · 4 working", or how many are running when nothing waits.
     private static func headline(_ s: RunningAgentsAttributes.ContentState) -> String {
-        if s.needsYou > 0 { return s.needsYou == 1 ? "1 agent needs you" : "\(s.needsYou) agents need you" }
+        if s.needsYou > 0 { return "\(s.needsYou) stopped" + (s.running > 0 ? " · \(s.running) working" : "") }
         return s.running == 1 ? "1 agent running" : "\(s.running) agents running"
+    }
+
+    /// "Oldest: Sync fix, 1 min": the age moves on its own.
+    @ViewBuilder private static func line(_ context: ActivityViewContext<RunningAgentsAttributes>) -> some View {
+        let s = context.state
+        if s.needsYou > 0, let name = s.oldestAgent, let since = s.oldestSince {
+            Text("Oldest: \(name), \(Text(.currentDate, format: .offset(to: since, allowedFields: [.day, .hour, .minute], maxFieldCount: 1, sign: .never)))")
+        } else if let line = s.topTitle ?? detail(context) {
+            Text(line)
+        }
     }
 
     private static func detail(_ context: ActivityViewContext<RunningAgentsAttributes>) -> String? {

@@ -114,9 +114,19 @@ final class DemoTransport: DaemonTransport, Sendable {
             update(id) { $0.title = title }
         case .listPages:
             payload = (try? JoinerWire.encoder.encode(DemoData.pages())).map { String(decoding: $0, as: UTF8.self) }
-        case .readPage:
-            let page = FilePreview(path: "report.html", kind: .html, mediaType: "text/html", text: DemoData.pageHTML)
+        case .readPage(_, let version):
+            let page = FilePreview(path: "report.html", kind: .html, mediaType: "text/html",
+                                   text: version == 1 ? DemoData.pageHTMLv1 : DemoData.pageHTML)
             payload = (try? JoinerWire.encoder.encode(page)).map { String(decoding: $0, as: UTF8.self) }
+        case .resolveLink(_, let tap):
+            let target = DemoLinks.resolve(tap)
+            payload = target.flatMap { try? JoinerWire.encoder.encode($0) }.map { String(decoding: $0, as: UTF8.self) } ?? "null"
+        case .listLinks:
+            payload = (try? JoinerWire.encoder.encode(DemoLinks.list())).map { String(decoding: $0, as: UTF8.self) }
+        case .listLinkedFolder(_, let path):
+            payload = (try? JoinerWire.encoder.encode(DemoLinks.folder(path))).map { String(decoding: $0, as: UTF8.self) }
+        case .readLinked(_, let request):
+            payload = (try? JoinerWire.encoder.encode(DemoLinks.read(request))).map { String(decoding: $0, as: UTF8.self) }
         case .buildHosts:
             let hosts = box.withLock { $0.state.buildHosts ?? [] }
             payload = (try? JoinerWire.encoder.encode(hosts)).map { String(decoding: $0, as: UTF8.self) }
@@ -316,4 +326,46 @@ final class DemoBackend: AppBackend {
     }
 
     func forgetKey(of computer: PairedComputer) {}
+}
+
+/// Answers for the link commands in demo mode: one page with a picture, a folder, a web address.
+enum DemoLinks {
+    static let root = "/Users/demo/Code/app/out"
+
+    static func resolve(_ tap: LinkTap) -> LinkTarget? {
+        let text = tap.address ?? (tap.rows.indices.contains(tap.row) ? tap.rows[tap.row] : "")
+        if text.contains("localhost") { return LinkTarget(kind: .local, url: "http://localhost:3000/") }
+        if text.contains("http") { return LinkTarget(kind: .web, url: "https://example.com/docs") }
+        if text.contains("html") || text.localizedCaseInsensitiveContains("screenshots") {
+            return LinkTarget(kind: .file, path: root + "/index.html", title: "Review all screenshots", preview: .html)
+        }
+        if text.contains("out/") || text.contains("folder") { return LinkTarget(kind: .folder, path: root) }
+        return nil
+    }
+
+    static func list() -> [AgentLink] {
+        [AgentLink(target: LinkTarget(kind: .file, path: root + "/index.html", title: "Review all screenshots", preview: .html), at: .now.addingTimeInterval(-300)),
+         AgentLink(target: LinkTarget(kind: .local, url: "http://localhost:3000/"), at: .now.addingTimeInterval(-3600)),
+         AgentLink(target: LinkTarget(kind: .folder, path: root), at: .now.addingTimeInterval(-7200)),
+         AgentLink(target: LinkTarget(kind: .web, url: "https://example.com/docs", title: "Docs"), at: .now.addingTimeInterval(-86400))]
+    }
+
+    static func folder(_ path: String) -> LinkedFolder {
+        LinkedFolder(path: path, entries: [
+            .init(name: "img", path: path + "/img", isFolder: true, size: 0, modified: .now),
+            .init(name: "index.html", path: path + "/index.html", isFolder: false, size: 412, modified: .now, kind: .html),
+            .init(name: "notes.md", path: path + "/notes.md", isFolder: false, size: 96, modified: .now, kind: .markdown)])
+    }
+
+    static func read(_ r: LinkedRequest) -> LinkedData {
+        let page = "<!doctype html><meta name=viewport content=\"width=device-width\"><body style=\"font:17px -apple-system;padding:24px\"><h2>Demo page</h2><p>Loaded on demand from the computer.</p><p><a href=\"notes.md\">Notes</a></p>"
+        let body: Data
+        let type: String
+        if r.address.hasSuffix(".html") || r.address.hasSuffix("/") { body = Data(page.utf8); type = "text/html; charset=utf-8" }
+        else if r.address.hasSuffix(".md") { body = Data("# Notes\n\nA demo note.".utf8); type = "text/markdown; charset=utf-8" }
+        else { return LinkedData(status: 404, mediaType: "text/plain", data: "", offset: 0, total: 0) }
+        let start = min(r.offset, body.count)
+        let part = body[start..<min(body.count, start + r.length)]
+        return LinkedData(status: 200, mediaType: type, data: part.base64EncodedString(), offset: start, total: body.count)
+    }
 }

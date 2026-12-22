@@ -79,6 +79,98 @@ final class ToolTapInput: SimInputRoute {
     }
 }
 
+/// Input for a simulator on another Mac, through the tools: taps, drags, typed text and the buttons `sim_home`
+/// takes. Each call crosses the network, so they run one at a time, in order; text typed while one is under
+/// way goes as one piece.
+@MainActor
+final class RemoteSimInput: SimInputRoute {
+    typealias Call = @MainActor (_ tool: String, _ arguments: [String: any Sendable]) async -> Void
+    enum Action: Equatable {
+        case tap(CGPoint), swipe(CGPoint, CGPoint, seconds: Double), text(String), key(UInt32), button(String)
+    }
+    let isDirect = false
+    private let id: String
+    private let call: Call
+    private var queue: [Action] = []
+    private var worker: Task<Void, Never>?
+    private var start: (point: CGPoint, at: ContinuousClock.Instant)?
+    private var last: CGPoint?
+    private var moved = false
+    private var modifiers: Set<UInt32> = []
+    private var capsLock = false
+    /// Actions past this are dropped: on a dead connection they would all land at once later.
+    static let maxWaiting = 24
+
+    init(id: String, call: @escaping Call) { self.id = id; self.call = call }
+
+    func touch(_ phase: SimTouchPhase, at point: SimTouchPoint) {
+        guard let p = point.points else { return }
+        switch phase {
+        case .began: start = (p, .now); last = p; moved = false
+        case .moved:
+            last = p
+            if let s = start?.point, hypot(p.x - s.x, p.y - s.y) > ToolTapInput.slop { moved = true }
+        case .ended:
+            defer { start = nil }
+            guard let s = start else { return }
+            guard moved, let end = last else { add(.tap(s.point)); return }
+            let t = (ContinuousClock.now - s.at) / .seconds(1)
+            add(.swipe(s.point, end, seconds: min(1.5, max(0.1, t))))
+        }
+    }
+
+    func key(usage: UInt32, down: Bool) {
+        if (0xE0...0xE7).contains(usage) {
+            if down { modifiers.insert(usage) } else { modifiers.remove(usage) }
+            return
+        }
+        guard down else { return }
+        if usage == 0x39 { capsLock.toggle(); return }
+        // Shortcuts need two keys held at once, which the tools can't do.
+        guard modifiers.isDisjoint(with: [0xE0, 0xE3, 0xE4, 0xE7]) else { return }
+        let shift = !modifiers.isDisjoint(with: [0xE1, 0xE5])
+        if let c = SimKeys.character(usage: usage, shift: shift, capsLock: capsLock) { add(.text(String(c))) } else { add(.key(usage)) }
+    }
+
+    func press(_ button: SimButton) -> Bool {
+        switch button {
+        case .home, .lock, .shake: add(.button(button.rawValue)); return true
+        case .volumeUp, .volumeDown: return false
+        }
+    }
+
+    /// Drops what hasn't been sent (control was given back).
+    func cancel() { queue = [] }
+
+    private func add(_ a: Action) {
+        switch (queue.last, a) {
+        case (.text(let old)?, .text(let new)): queue[queue.count - 1] = .text(old + new)
+        default:
+            guard queue.count < Self.maxWaiting else { return }
+            queue.append(a)
+        }
+        guard worker == nil else { return }
+        worker = Task { [self] in
+            while !queue.isEmpty {
+                let (tool, arguments) = Self.request(queue.removeFirst(), id: id)
+                await call(tool, arguments)
+            }
+            worker = nil
+        }
+    }
+
+    static func request(_ a: Action, id: String) -> (tool: String, arguments: [String: any Sendable]) {
+        switch a {
+        case .tap(let p): ("ui_tap", ["device": id, "platform": "ios", "x": Double(p.x), "y": Double(p.y)])
+        case .swipe(let a, let b, let s):
+            ("sim_swipe", ["udid": id, "fromX": Double(a.x), "fromY": Double(a.y), "toX": Double(b.x), "toY": Double(b.y), "durationSeconds": s])
+        case .text(let t): ("sim_type", ["udid": id, "text": t])
+        case .key(let k): ("sim_type", ["udid": id, "keycode": Int(k)])
+        case .button(let b): ("sim_home", ["udid": id, "button": b])
+        }
+    }
+}
+
 /// Direct input routes per simulator, made the first time the owner takes control.
 @Observable @MainActor
 final class SimInputHub {

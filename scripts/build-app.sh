@@ -1,9 +1,12 @@
 #!/bin/zsh
 # Builds build/JoinerCode.app (Debug configuration compiled with -O, release helpers). Run through the lock:
 #   scripts/with-build-lock.sh scripts/build-app.sh
-# The app bundles joinerd (the daemon) and joiner (the CLI shim) in Contents/Helpers.
+# The app bundles joinerd (the daemon, in its own helper app "JoinerCode Agents.app") and joiner (the CLI shim) in
+# Contents/Helpers. BUILD_APP_OUT picks another output (build/JoinerCode-next.app beside a running copy).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+OUT="${BUILD_APP_OUT:-build/JoinerCode.app}"
+[[ $OUT == build/*.app ]] || { echo "build-app: BUILD_APP_OUT must be build/<name>.app" >&2; exit 1; }
 
 # The terminal engines are gitignored binaries. A fresh checkout builds them once; later builds skip this.
 # BUILD_APP_DRY_RUN=1 prints what would run and stops before any build.
@@ -35,8 +38,8 @@ xcodebuild -scheme JoinerCode -configuration Debug -derivedDataPath build/Derive
 
 APP="build/DerivedData/Build/Products/Debug/JoinerCode.app"
 [[ -d "$APP" ]] || { echo "build-app: $APP missing" >&2; exit 1; }
-rm -rf build/JoinerCode.app
-cp -R "$APP" build/JoinerCode.app
+rm -rf "$OUT"
+cp -R "$APP" "$OUT"
 
 # Sign with a real certificate, not ad hoc. macOS remembers permissions (Local Network, Files and Folders,
 # keychain "Always Allow") by the code's designated requirement; an ad hoc signature's is its hash, so every
@@ -60,42 +63,61 @@ sign() {
   out=$(codesign --force --sign "$SIGN" --timestamp=none "$@" 2>&1) || { print -r -- "$out" >&2; return 1; }
 }
 
-HELPERS="build/JoinerCode.app/Contents/Helpers"
-mkdir -p "$HELPERS" build/dSYMs
+HELPERS="$OUT/Contents/Helpers"
+mkdir -p "$HELPERS" build/dSYMs build/helpers-staging
+# Keep symbols for crash reports: SwiftPM writes a dSYM next to release binaries; make one if it didn't.
 for bin in joinerd joiner; do
   src=".build/release/$bin"
   [[ -x "$src" ]] || { echo "build-app: $src missing" >&2; exit 1; }
-  # Keep symbols for crash reports: SwiftPM writes a dSYM next to release binaries; make one if it didn't.
   rm -rf "build/dSYMs/$bin.dSYM"
   if [[ -d "$src.dSYM" ]]; then
     cp -R "$src.dSYM" "build/dSYMs/$bin.dSYM"
   else
     xcrun dsymutil "$src" -o "build/dSYMs/$bin.dSYM"
   fi
-  # Build the copy beside the old one and swap it in with a rename: the daemon may be running from the
-  # old file, and copying over it in place once failed halfway and left a truncated joinerd.
-  # Prepared outside the bundle: copying straight into Helpers sometimes failed with an I/O error
-  # partway through, while the same copy elsewhere on the disk worked.
-  mkdir -p build/helpers-staging
-  tmp="build/helpers-staging/$bin"
-  rm -f "$tmp" "$HELPERS/.$bin.new"
-  cp "$src" "$tmp"
-  # Drop local symbols from the shipped copy (joinerd 36.5 to 27.1 MB). Strip before signing.
-  xcrun strip -x "$tmp"
-  # A fixed identifier: the linker's ad hoc one ("joinerd-<uuid>") changed with every build.
-  sign --identifier "com.joinercode.$bin" "$tmp"
-  mv -f "$tmp" "$HELPERS/$bin"
 done
+# Prepared outside the bundle and moved in with a rename: copying straight into Helpers sometimes failed
+# with an I/O error partway through, while the same copy elsewhere on the disk worked. Strip local
+# symbols from the shipped copies (joinerd 36.5 to 27.1 MB) before signing.
+
+# joinerd lives in its own helper app (App/Helper/joinerd-Info.plist). As a bare binary, macOS filed its
+# permissions under its path: a row from an older build stayed "on" in System Settings but no longer
+# matched, and tccutil couldn't reset it. As com.joinercode.joinerd it gets one named row per permission.
+# No Helpers/joinerd link beside it: one dragged into a privacy list made a second, path-based row. A
+# launchd job still naming that path is reloaded by the app (LoginItems.restartDaemon).
+# Folder name = the name System Settings shows for the row (it ignores the Info.plist names).
+HELPER_APP="JoinerCode Agents.app"
+stage="build/helpers-staging/$HELPER_APP"
+rm -rf "$stage"
+mkdir -p "$stage/Contents/MacOS" "$stage/Contents/Resources"
+cp App/Helper/joinerd-Info.plist "$stage/Contents/Info.plist"
+[[ -f "$OUT/Contents/Resources/AppIcon.icns" ]] && cp "$OUT/Contents/Resources/AppIcon.icns" "$stage/Contents/Resources/"
+cp .build/release/joinerd "$stage/Contents/MacOS/joinerd"
+xcrun strip -x "$stage/Contents/MacOS/joinerd"
+sign "$stage"
+rm -rf "$HELPERS/joinerd" "$HELPERS/joinerd.app" "$HELPERS/$HELPER_APP"
+mv "$stage" "$HELPERS/$HELPER_APP"
+
+tmp="build/helpers-staging/joiner"
+rm -f "$tmp"
+cp .build/release/joiner "$tmp"
+xcrun strip -x "$tmp"
+# A fixed identifier: the linker's ad hoc one ("joiner-<uuid>") changed with every build.
+sign --identifier com.joinercode.joiner "$tmp"
+mv -f "$tmp" "$HELPERS/joiner"
 
 # Inside out: the helpers above, then the bundle (no --deep, which would re-sign them).
-sign --entitlements App/JoinerCode.entitlements build/JoinerCode.app
-codesign --verify --strict build/JoinerCode.app
-for bin in joinerd joiner; do
+sign --entitlements App/JoinerCode.entitlements "$OUT"
+codesign --verify --strict "$OUT"
+codesign --verify --strict "$HELPERS/$HELPER_APP"
+for bin in "$HELPER_APP/Contents/MacOS/joinerd" joiner; do
   [[ -x "$HELPERS/$bin" ]] || { echo "build-app: $HELPERS/$bin missing" >&2; exit 1; }
 done
+
 # xcodebuild registers its DerivedData copy with Launch Services, and macOS then sometimes opened that
 # copy (for a notification or a link) beside build/JoinerCode.app. Only build/ should be known.
 LSREG=/System/Library/Frameworks/CoreServices.framework/Versions/Current/Frameworks/LaunchServices.framework/Versions/Current/Support/lsregister
-"$LSREG" -u "$APP" >/dev/null 2>&1 || true
-"$LSREG" -f build/JoinerCode.app >/dev/null 2>&1 || true
-echo "Built build/JoinerCode.app (helpers: joinerd, joiner)"
+for b in "$APP/Contents/Helpers/$HELPER_APP" "$APP"; do "$LSREG" -u "$b" >/dev/null 2>&1 || true; done
+# The helper app too, so tccutil (Settings > Repair) finds com.joinercode.joinerd by its bundle id.
+for b in "$OUT" "$OUT/Contents/Helpers/$HELPER_APP"; do "$LSREG" -f "$b" >/dev/null 2>&1 || true; done
+echo "Built $OUT (helpers: $HELPER_APP with joinerd, joiner)"

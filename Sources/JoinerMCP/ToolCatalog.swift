@@ -47,7 +47,7 @@ func makeTool(
 
 public enum ToolCatalog {
     public static let all: [ToolDefinition] = (system + ios + android + xcode + browser + appStore + joiner
-        + coordination + storeStudio + appDevExtra + browserExtra + workspace + computerUse + buildHosts + phone).map(decorated).map(withForce)
+        + coordination + storeStudio + appDevExtra + browserExtra + workspace + computerUse + buildHosts + phone).map(decorated).map(withForce).map(withSettle)
 
     /// The `waitId` parameter of the tools that wait for the heavy-job lock in slices.
     static let waitId = str("waitId", "The waitId from an earlier queued reply of this tool or from the slot-granted message. Takes up that place instead of joining the line again.")
@@ -60,7 +60,7 @@ public enum ToolCatalog {
         "emu_shutdown", "emu_install", "emu_launch", "emu_screenshot", "emu_type", "emu_swipe", "emu_key", "emu_open_url",
         "emu_snapshot", "emu_animations", "emu_rotate", "emu_record",
         "ui_tree", "ui_tap", "ui_type", "ui_wait_for", "ui_assert", "app_logs", "device_appearance", "crash_list", "crash_read",
-        "perf_trace", "flow_run", "store_capture", "xcode_build", "xcode_test",
+        "perf_trace", "flow_run", "flow_record", "store_capture", "proof_sheet", "xcode_build", "xcode_test",
     ]
     static let force = bool("force", "Act on a device another agent holds. Only when the user or your coordinator asked for it; otherwise the call is refused and names the holder.")
 
@@ -72,6 +72,21 @@ public enum ToolCatalog {
         schema["properties"] = .object(props)
         var out = t
         out.inputSchema = .object(schema)
+        return out
+    }
+
+    /// Actions that wait for the screen and return what changed (ui_tap and ui_type name `settle` themselves).
+    static let settlingTools: Set<String> = ["sim_type", "sim_swipe", "sim_open_url", "emu_type", "emu_swipe", "emu_key", "emu_open_url"]
+
+    static func withSettle(_ t: ToolDefinition) -> ToolDefinition {
+        guard settlingTools.contains(t.name), case .object(var schema) = t.inputSchema,
+              case .object(var props)? = schema["properties"] else { return t }
+        props[settle.name] = settle.schema
+        schema["properties"] = .object(props)
+        var out = t
+        out.inputSchema = .object(schema)
+        out.description += " Returns what changed on screen."
+        out.timeoutSeconds = max(t.timeoutSeconds, 60)
         return out
     }
 
@@ -107,7 +122,7 @@ public enum ToolCatalog {
                                                        "blockedBy": "array", "assignee": "string", "note": "string"],
                                        required: ["number", "title", "status"]))
         // Screenshots are base64 images; Claude Code would otherwise save big ones to a file.
-        case "sim_screenshot", "emu_screenshot", "browser_screenshot", "cu_screenshot", "phone_screenshot": return t.maxResultChars(2_000_000)
+        case "sim_screenshot", "emu_screenshot", "browser_screenshot", "cu_screenshot", "phone_screenshot", "proof_sheet": return t.maxResultChars(2_000_000)
         case "perf_trace", "browser_trace", "crash_read", "browser_snapshot", "ui_tree", "cu_snapshot", "phone_tree": return t.maxResultChars(200_000)
         default: return t
         }
@@ -174,7 +189,7 @@ public enum ToolCatalog {
               int("timeoutSeconds", "Max seconds to wait in total, across calls. Default 3600."),
               str("waitId", "The waitId from a queued result. Not needed: your place is kept."),
               int("expected_minutes", "About how long you'll hold it. Others waiting see it; a slot held far past it is freed."),
-              str("weight", "light (SwiftPM target build, filtered tests), standard (default: app builds and tests), or exclusive (archives, UI tests with a simulator, Gradle, 4K ffmpeg, Blender, local ML): runs alone.",
+              str("weight", "light (SwiftPM target build, filtered tests), standard (default: app builds and tests, UI tests too), or exclusive (archives, Gradle, ffmpeg, Blender, local ML): runs alone.",
                   oneOf: ["light", "standard", "exclusive"])],
              .mutating, timeout: 150),
         makeTool("heavy_job_end", "End heavy job", .system,
@@ -438,20 +453,30 @@ public enum ToolCatalog {
 
     static let joiner: [ToolDefinition] = [
         makeTool("notify_user", "Notify user", .joiner,
-             "Shows a macOS notification (and a phone push if paired). Only for finished long jobs or results the user is waiting on, never progress. choices add buttons but this call does not wait; use ask_user to wait for an answer.",
-             [str("title", "Short title.", req: true), str("body", "One or two sentences."), strs("choices", "Optional action button labels.")],
+             "Shows a notification on the Mac and phone. Only for finished long jobs or results the user is waiting on, never progress. choices add buttons, but only ask_user waits for an answer.",
+             [str("title", "Short.", req: true), str("body", "One or two sentences."), strs("choices", "Button labels.")],
              .mutating, timeout: 30),
         makeTool("ask_user", "Ask user", .joiner,
-             "Raises an Attention for the human with options and waits for the answer from the Mac app or phone. Use when you are blocked on a decision only they can make. Returns the chosen option label or typed text. Each call waits at most about 95 s: if the user hasn't answered, it returns still_waiting with the question's attentionId and the question stays up; call ask_user again with just attentionId to keep waiting (an answer given in between is returned at once). After timeoutSeconds from the first call it returns timed_out.",
-             [str("question", "The question, self-contained. Not needed when attentionId is given.", req: false),
-              str("attentionId", "Keep waiting on a question an earlier ask_user call returned still_waiting for.", req: false),
+             "Asks the human a question and waits for the answer from their Mac or phone. Use when blocked on a decision only they can make. Returns the label or typed text. Each call waits about 95 s at most, then returns still_waiting and an attentionId; the question stays up, so call again with just attentionId. After timeoutSeconds it returns timed_out.",
+             [str("question", "Self-contained. Not needed with attentionId.", req: false),
+              str("attentionId", "From still_waiting.", req: false),
+              str("pageId", "page_save id to show with it.", req: false),
               prop("array", "options", "Answer choices as objects with id and label.", req: false,
                    extra: ["items": .object(["type": .string("object"), "properties": .object(["id": .object(["type": .string("string")]), "label": .object(["type": .string("string")])]), "required": .array([.string("id"), .string("label")])])]),
-              bool("allowText", "Also allow a free-text answer."), int("timeoutSeconds", "Default 1800, max 86400, counted from the first call.")],
+              bool("allowText", "Also allow typed text."), int("timeoutSeconds", "Default 1800, max 86400.")],
              .mutating, timeout: 130),
-        makeTool("page_save", "Save page for the owner", .joiner,
-             "Keeps a copy of an HTML or Markdown file in the owner's Pages, to open on their phone any time. Call it for every page or report they ask for, and after each change.",
-             [str("path", "The file.", req: true)],
+        makeTool("page_save", "Save to Showcase", .joiner,
+             "Puts a plan, preview, report or screenshots in the owner's Showcase, on their Mac and phone. Use it whenever they ask for one, and after each change. Give path, content or images. Returns an id and a link for your reply.",
+             [str("path", "HTML or Markdown file."), str("content", "Or Markdown, or a whole HTML page."),
+              strs("images", "Or pictures: \"path\" or \"path | caption\"."),
+              str("title", "Title."), str("type", "plan, overview, preview, screenshots or report."),
+              str("summary", "One line."), str("id", "Page to update.")],
              .idempotentMutating, timeout: 60),
+        makeTool("page_list", "List Showcase", .joiner,
+             "This project's saved pages with their ids and versions.", [], .readOnlyTool, timeout: 20),
+        makeTool("page_read", "Read a saved page", .joiner,
+             "A saved page's Markdown or HTML, pictures left out.",
+             [str("id", "From page_save or page_list.", req: true), int("version", "An earlier version.")],
+             .readOnlyTool, timeout: 20),
     ]
 }

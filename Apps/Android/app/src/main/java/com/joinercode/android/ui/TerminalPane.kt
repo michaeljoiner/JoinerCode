@@ -79,6 +79,11 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import kotlinx.coroutines.withTimeoutOrNull
+import com.joinercode.android.terminal.TerminalLinks
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
@@ -137,6 +142,20 @@ fun rememberTerminalParts(model: AppModel, link: MacLink, session: Session,
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val view = LocalView.current
+    val opener = LocalLinkOpener.current
+    val tapLink: (TerminalRow, Int) -> Boolean = tap@{ row, offset ->
+        val hit = TerminalLinks.hit(row, offset) ?: return@tap false
+        val o = opener ?: return@tap false
+        val rows = mirror.state.value.rows
+        val index = rows.indexOfFirst { it.id == row.id }
+        if (index < 0) return@tap false
+        if (!o.busy) {
+            if (hit != TerminalLinks.Hit.Text) view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+            o.tapTerminal(rows, index, offset, hit)
+        }
+        // On plain text the tap still does what it always did, such as ending a selection.
+        hit != TerminalLinks.Hit.Text
+    }
     fun type(bytes: String) {
         if (!link.transport.connected.value || link.transport.readOnly.value || !session.isRunning) return
         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
@@ -174,7 +193,7 @@ fun rememberTerminalParts(model: AppModel, link: MacLink, session: Session,
                 SelectionContainer {
                     LazyColumn(Modifier.fillMaxSize(), state = listState, reverseLayout = true,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)) {
-                        items(s.rows.asReversed(), key = { it.id }) { row -> TerminalLineText(row, fontSize) }
+                        items(s.rows.asReversed(), key = { it.id }) { row -> TerminalLineText(row, fontSize, tapLink) }
                     }
                 }
                 if (s.rows.isEmpty()) {
@@ -290,15 +309,29 @@ private fun KeyRow(ctrl: Boolean, onCtrl: () -> Unit, key: (TerminalKeys.Key) ->
 }
 
 @Composable
-private fun TerminalLineText(row: TerminalRow, fontSize: Float) {
+private fun TerminalLineText(row: TerminalRow, fontSize: Float, onTap: (TerminalRow, Int) -> Boolean) {
     val text = remember(row) { TerminalColors.annotated(row) }
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val tap = rememberUpdatedState(onTap)
+    // A short press that ends where it began, on a link, opens it. Everything else (scrolling, a long press
+    // that selects, a pinch, a tap on plain text) is left alone: the tap isn't consumed unless it hit a link.
+    val linkTap = if (row.isBlank || row.isRule) Modifier else Modifier.pointerInput(row) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val up = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) { waitForUpOrCancellation() } ?: return@awaitEachGesture
+            if ((up.position - down.position).getDistance() > viewConfiguration.touchSlop) return@awaitEachGesture
+            val l = layout ?: return@awaitEachGesture
+            val offset = TerminalColors.offsetAt(l, up.position) ?: return@awaitEachGesture
+            if (tap.value(row, offset)) up.consume()
+        }
+    }
     if (row.isRule) {
         // Rules and box edges are drawn the Mac's width: one clipped line, never three wrapped ones.
         Text(text, Modifier.fillMaxWidth(), color = TerminalColors.foreground, fontFamily = FontFamily.Monospace,
             fontSize = fontSize.sp, lineHeight = (fontSize * 1.25f).sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip)
     } else {
-        Text(if (text.isEmpty()) AnnotatedString(" ") else text, Modifier.fillMaxWidth(), color = TerminalColors.foreground,
-            fontFamily = FontFamily.Monospace, fontSize = fontSize.sp, lineHeight = (fontSize * 1.25f).sp)
+        Text(if (text.isEmpty()) AnnotatedString(" ") else text, Modifier.fillMaxWidth().then(linkTap), color = TerminalColors.foreground,
+            fontFamily = FontFamily.Monospace, fontSize = fontSize.sp, lineHeight = (fontSize * 1.25f).sp, onTextLayout = { layout = it })
     }
 }
 
@@ -326,8 +359,18 @@ object TerminalColors {
         else -> { val i = c - 16; Color(levels[i / 36], levels[(i / 6) % 6], levels[i % 6]) }
     }
 
+    /** The character under [p] in a laid out row, or null when the touch is beside the text. */
+    fun offsetAt(layout: TextLayoutResult, p: Offset): Int? {
+        if (layout.layoutInput.text.isEmpty() || p.y < 0f || p.y > layout.size.height) return null
+        val line = layout.getLineForVerticalPosition(p.y)
+        if (p.x < layout.getLineLeft(line) || p.x > layout.getLineRight(line)) return null
+        return layout.getOffsetForPosition(p).takeIf { it < layout.layoutInput.text.length }
+    }
+
     fun annotated(row: TerminalRow): AnnotatedString = buildAnnotatedString {
         append(row.text)
+        // Hyperlinks the agent marked read as links: underlined.
+        for (l in row.links) addStyle(SpanStyle(textDecoration = TextDecoration.Underline), l.start, l.end)
         for (span in row.spans) {
             var fg = color(span.fg)
             var bg = color(span.bg)
